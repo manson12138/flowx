@@ -22,7 +22,7 @@ function body(value: unknown) {
 export const inject = ['server', 'pluginInstaller']
 
 export function apply(ctx: Context, config: unknown) {
-  const { dataDir, configDir } = config as { dataDir: string; configDir: string }
+  const { dataDir } = config as { dataDir: string }
   const db = openFlowxDatabase(dataDir)
   db.exec(`CREATE TABLE IF NOT EXISTS marketplace_repositories (
     id TEXT PRIMARY KEY, url TEXT NOT NULL, ref TEXT NOT NULL, dir TEXT NOT NULL, UNIQUE(url, ref, dir)
@@ -42,8 +42,7 @@ export function apply(ctx: Context, config: unknown) {
   }
 
   const notify = () => ctx.emit('flowx/client-invalidate', 'marketplace')
-  const updates = new MarketUpdates(ctx.storage,
-    (repo, signal, previous) => catalog(repo, configDir, signal, previous), notify)
+  const updates = new MarketUpdates(ctx.storage, catalog, notify)
   ctx.provide('marketplaceSearch', (query: string, signal: AbortSignal) =>
     updates.search(repositories, query, operation(signal)))
   submissions(ctx, installer, dataDir, updates, lifetime.signal)
@@ -71,7 +70,7 @@ export function apply(ctx: Context, config: unknown) {
     const duplicate = new HttpError(409, 'MARKET_EXISTS', '该市场仓库已添加')
     if (repositories().some(item => item.url === repo.url && item.ref === repo.ref && item.dir === repo.dir)) throw duplicate
     const signal = operation(request.signal)
-    const result = await catalog(repo, configDir, signal)
+    const result = await catalog(repo, signal)
     signal.throwIfAborted()
     withTransaction(db, () => {
       const added = db.prepare('INSERT OR IGNORE INTO marketplace_repositories (id, url, ref, dir) VALUES (?, ?, ?, ?)')
@@ -128,7 +127,7 @@ export function apply(ctx: Context, config: unknown) {
       const signal = operation(request.signal)
       const previous = updates.revision(repo.id)
       const preview = action === 'preview'
-      return withRepository(repo, configDir, signal, revision, async snapshot => {
+      return withRepository(repo, signal, revision, async snapshot => {
         const reviewed = preview ? { revision: snapshot.revision, source: snapshot.source } : {}
         const entries = new Map(snapshot.plugins.map(entry => [entry.name, entry]))
         const results = []

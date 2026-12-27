@@ -6,7 +6,6 @@ import { dirname, join, parse, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { skillFiles } from '../packages/discovery/src/skills.ts'
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
-import { defaultRepository, parseIndex } from '../packages/marketplace/src/catalog.ts'
 import { buildTmm, nativeDir, nativeFile } from './build-tmm.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -93,11 +92,6 @@ export async function assembleCli(dest: string) {
   copy(process.execPath, 'bin/node')
   copy(resolve(process.execPath, '../../LICENSE'), 'bin/LICENSE')
   copy('flowx.config.json')
-  const index = join(defaultRepository.dir, 'index.jsonl')
-  copy(index)
-  for (const { image } of parseIndex(readFileSync(index, 'utf8'))) {
-    if (image && !image.startsWith('https://')) copy(join(defaultRepository.dir, image))
-  }
   copy('scripts/flowx', 'flowx')
   chmodSync(join(dest, 'flowx'), 0o755)
 }

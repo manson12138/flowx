@@ -203,7 +203,7 @@ Agent 只展示当前 Flowx 数据目录中的聊天。普通项目聊天和工�
 
 ### 创建和更新外部插件
 
-外部插件的测试代码只能放在该插件自己的源码目录内，单独运行。根目录的 `pnpm test` 只运行框架和首方插件测试。例如，在 `examples/external-plugins/flowx-city-weather` 目录执行 `node --test tests/*.test.ts` 可检查天气页面。
+外部插件的测试代码只能放在该插件自己的源码目录内，单独运行。根目录的 `pnpm test` 只运行框架和首方插件测试。例如，在 `../flowx-marketplace/flowx-city-weather` 目录执行 `node --test tests/*.test.ts` 可检查天气页面。
 
 直接描述需求，例如「新增一个 Markdown 转纯文本的节点」。首页的 **创建插件** 只填入一句普通文本。Agent 可使用 `flowx_read` 读取 `skill:plugin-development`，传入 `args.name` 和 `args.type`（`page`、`node` 或 `mixed`）同时取得同名插件信息和所选模板。例如 `{"id":"skill:plugin-development","args":{"name":"my-notes","type":"page"}}`。返回的 `existing` 为 null 表示未在当前目录找到该插件，写入前仍需检查已有源码。节点插件还可传 `args.node`，通过 `existingNode` 核对同名节点及归属。纯页面开发无需搜索节点。按需阅读[运行时存储规范](extensions.md#插件存储)。开发目录为 `<dataDir>/plugin-dev/<name>`，安装副本位于 `<dataDir>/plugins/<name>`。开发目录不参与自动安装。
 

@@ -8,7 +8,6 @@ import { createInterface } from 'node:readline'
 import test, { type TestContext } from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
-import { defaultRepository, parseIndex } from '../packages/marketplace/src/catalog.ts'
 import { assembleCli } from '../scripts/build-cli.ts'
 import { nativeDir, nativeFile } from '../scripts/build-tmm.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
@@ -92,11 +91,7 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.match(readFileSync(join(skills, 'workflow-development/SKILL.md'), 'utf8'), /workflow\.validate/)
   assert.ok(existsSync(join(skills, 'plugin-development/templates/page-plugin/client.js')))
   assert.ok(!existsSync(join(bundle, 'data')))
-  const market = join(bundle, defaultRepository.dir)
-  for (const { image, dir } of parseIndex(readFileSync(join(market, 'index.jsonl'), 'utf8'))) {
-    if (image && !image.startsWith('https://')) assert.ok(existsSync(join(market, image)), image)
-    assert.ok(!existsSync(join(market, dir, 'plugin.json')))
-  }
+  assert.ok(!existsSync(join(bundle, 'index.jsonl')))
   const plugin = join(dir, 'probe')
   mkdirSync(plugin)
   writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({

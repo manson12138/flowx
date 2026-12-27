@@ -78,9 +78,9 @@ Codex 需要你选择城市、通知渠道等信息时，可以在输入框上�
 
 想仔细看一条推荐，可以点横幅右下角的暂停按钮。用键盘聚焦推荐时，轮播会停在当前项，点「继续自动轮播」才会重新播放。
 
-安装[软件包管理](examples/external-plugins/flowx-package-viewer)后，在「软件包」页查看 Homebrew、Cargo、npm、pnpm 和 uv 的本机清单。可以在后台检查版本、更新或卸载单个包，也可以一键更新筛选结果。只有确认管理器自身有新版时，分组才显示更新按钮和版本变化。
+安装[软件包管理](https://github.com/wwog/flowx-marketplace/tree/main/flowx-package-viewer)后，在「软件包」页查看 Homebrew、Cargo、npm、pnpm 和 uv 的本机清单。可以在后台检查版本、更新或卸载单个包，也可以一键更新筛选结果。只有确认管理器自身有新版时，分组才显示更新按钮和版本变化。
 
-装上「城市天气」，侧栏多了天气页，画布也多了查询天气的节点。开发好自己的插件后，点「提交插件」，用 GitHub 账号[向默认市场投稿](docs/extensions.md#向默认市场投稿)。维护者合并 PR 后，其他人就能在市场安装。
+装上「城市天气」，侧栏多了天气页，画布也多了查询天气的节点。[默认市场](https://github.com/wwog/flowx-marketplace)由独立仓库维护。开发好自己的插件后，在 **插件 → 插件市场 → 提交插件** 用 GitHub 账号[投稿或升级](docs/extensions.md#向默认市场投稿)。维护者合并 PR 后，其他人就能在市场安装。
 
 Flowx 的[自研内核](docs/kernel.md)采用 **Cordis 式的插件设计**。从一个工作流节点到一整页应用，都可以做成插件，按需安装、停用或分享。
 

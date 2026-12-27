@@ -1,7 +1,7 @@
 import type { PluginStorage } from '@flowx/kernel'
 import { isNewer } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
-import type { Listing, Repository } from './catalog.ts'
+import { defaultRepository, type Listing, type Repository } from './catalog.ts'
 import type { Catalog } from './repository.ts'
 
 type Candidate = Pick<Listing, 'name' | 'title' | 'description' | 'types' | 'version'>
@@ -27,7 +27,12 @@ export class MarketUpdates {
   }
 
   private cached(id: string) {
-    return this.storage.get('catalog:' + id) as Catalog | undefined
+    const cached = this.storage.get('catalog:' + id) as Catalog | undefined
+    if (cached && id === defaultRepository.id) {
+      const { url, ref, dir } = cached.repository
+      if (url !== defaultRepository.url || ref !== defaultRepository.ref || dir !== defaultRepository.dir) return
+    }
+    return cached
   }
 
   // Only a cold read waits for Git. Closing a view never cancels the host's refresh.

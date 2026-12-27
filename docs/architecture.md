@@ -121,7 +121,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 ### Telegram 连接
 
-[flowx-telegram](../examples/external-plugins/flowx-telegram/index.mjs) 是默认市场中的热加载外部插件。安装事务提交时即发布 Apps 连接器、`apps.view.telegram`、消息触发器和五个工作流节点。Apps 在主机上用 `getMe` 核验 Bot Token，并检查 Webhook 冲突。Apps 在扫码、令牌、OAuth 和本机连接成功后统一打开对应详情。Telegram 详情自动获取一次性私聊链接。本人点击 Start 确认用户 ID 后使用默认 Flowx 项目创建只读会话，群组另由本机授权。令牌只进入 Apps 加密授权，含令牌的 URL、上游响应和网络异常不进入工作流或浏览器。
+[flowx-telegram](https://github.com/wwog/flowx-marketplace/blob/main/flowx-telegram/index.mjs) 是默认市场中的热加载外部插件。安装事务提交时即发布 Apps 连接器、`apps.view.telegram`、消息触发器和五个工作流节点。Apps 在主机上用 `getMe` 核验 Bot Token，并检查 Webhook 冲突。Apps 在扫码、令牌、OAuth 和本机连接成功后统一打开对应详情。Telegram 详情自动获取一次性私聊链接。本人点击 Start 确认用户 ID 后使用默认 Flowx 项目创建只读会话，群组另由本机授权。令牌只进入 Apps 加密授权，含令牌的 URL、上游响应和网络异常不进入工作流或浏览器。
 
 每个有效绑定使用一个长轮询。主机 `ctx.storage` 保存绑定标识、群组、游标和消息处理进度。处理完一条更新才推进游标。回调校验用户、聊天、消息、随机标识及当前绑定。等待用 `resumeKey` 限定恢复方，按登记顺序独占匹配消息。插件在下载前固定接收方，附件写入 blobs。匹配触发器的工作流按绑定、聊天、消息和工作流 ID 生成稳定的运行 ID，启动前核对 revision。记录运行时遇到临时写入故障，保留游标和投递目标，重试时按运行 ID 去重。画布校验失败则提示检查配置，继续接收后续更新。发送、编辑、删除和发起确认均为 `external`。
 
@@ -131,17 +131,17 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 [GitHub 连接器](../packages/app-github/src/index.ts)通过 Apps 注册设备 OAuth，固定请求 `public_repo`，只在主机轮询设备码、处理降速和刷新令牌。Apps 和插件投稿页共用一次性代码弹窗。桌面端由本机主机打开连接器核验过的授权地址，网页端在点击时打开新标签页，收到代码后跳转。Apps 保存加密连接，换绑、断开和卸载使旧票据失效。账号和访问范围在授权和续期时核验。主机按需取得 GitHub 会话，逐次请求检查绑定是否仍有效。连接器不注册工作流节点，也不向页面暴露通用 GitHub 写接口。
 
-[投稿服务](../packages/marketplace/src/submissions.ts)与市场浏览分开，主机 `ctx.storage` 保存本机文案草稿和按账号数字 ID 分区的投稿记录。静态检查通过后从 GitHub 读取官方 `main` 的文件树和真实索引，不使用安装缓存或本地示例。确认票据在内存保存 15 分钟，绑定账号、基准提交、文件清单及内容、索引和 PR 文案。提交时重新检查同一份内容，每个账号的同名投稿互斥。
+[投稿服务](../packages/marketplace/src/submissions.ts)与市场浏览分开，主机 `ctx.storage` 保存本机文案草稿和按目标仓库、账号数字 ID 分区的投稿记录。静态检查通过后从 GitHub 读取 `wwog/flowx-marketplace:main` 的文件树和根目录索引。确认票据在内存保存 15 分钟，绑定账号、基准提交、文件清单及内容、索引和 PR 文案。提交时重新检查同一份内容，每个账号的同名投稿互斥。
 
-[GitHub 投稿](../packages/marketplace/src/github.ts)通过 Git 对象 API 写入指定 Fork 的独立分支。官方仓库所有者直接在同仓创建投稿分支。分支名、预期提交和 PR 编号分步保存，断线后核对分支与已有 PR，再继续未完成的步骤。更新以最新官方树生成单插件变更，保留原投稿分支历史，禁止强制推送。
+[GitHub 投稿](../packages/marketplace/src/github.ts)通过 Git 对象 API 写入指定 Fork 的独立分支。仓库所有者使用界面投稿时在同仓创建分支，也可通过 Git 直接推送到市场的 `main`。分支名、预期提交和 PR 编号分步保存，断线后核对分支与已有 PR，再继续未完成的步骤。更新以最新官方树生成单插件变更，保留原投稿分支历史，禁止强制推送。
 
-主机与 [PR 检查器](../scripts/check-marketplace.ts)共用[投稿规则](../packages/marketplace/src/publication.ts)。首次投稿只能在未占用的同名目录新增文件，索引末尾追加一行，`maintainers` 只登记首次投稿人的 GitHub 数字 ID。升级以主分支原索引的唯一 ID 为准，原清单名称和版本须与索引一致，新版本须更高。只允许在该目录增加或修改文件并更新对应的一行，禁止删除、改名、修改文件权限或变更归属。主机在预览和提交时向 GitHub 复核当前账号。CI 按 GitHub 事件核对 PR 作者、来源仓库所有者和事件发起人，检查合并结果相对基准提交的全部文件差异，并逐字节核对预期索引。
+主机与 [PR 检查器](https://github.com/wwog/flowx-marketplace/blob/main/.github/check-marketplace.ts)共用[投稿规则](../packages/marketplace/src/publication.ts)。首次投稿只能在未占用的同名目录新增文件，索引末尾追加一行，`maintainers` 只登记首次投稿人的 GitHub 数字 ID。升级以主分支原索引的唯一 ID 为准，原清单名称和版本须与索引一致，新版本须更高。只允许在该目录增加或修改文件并更新对应的一行，禁止删除、改名、修改文件权限或变更归属。主机在预览和提交时向 GitHub 复核当前账号。CI 按 GitHub 事件核对 PR 作者、来源仓库所有者和事件发起人，检查合并结果相对基准提交的全部文件差异，并逐字节核对预期索引。
 
 维护者在 GitHub 审核和合并。投稿页可见时每 30 秒同步，合并后须在默认市场 Git 索引看到相同投稿人的目标版本或更高版本才标为已上架。
 
 ### 插件市场
 
-内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [ui-plugins](../plugins/ui-plugins/client.js) 放入插件侧栏。进入插件页时默认打开市场，从数据管理定位插件时优先打开对应详情。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场指向 `wwog/flowx` 的 `main` 分支和 `examples/external-plugins` 子目录。启动和恢复工作流无需等待市场响应。
+内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [ui-plugins](../plugins/ui-plugins/client.js) 放入插件侧栏。进入插件页时默认打开市场，从数据管理定位插件时优先打开对应详情。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场读取独立仓库 [wwog/flowx-marketplace](https://github.com/wwog/flowx-marketplace) 的 `main` 分支根目录。投稿与投稿管理入口仅在插件市场提供。启动和恢复工作流无需等待市场响应。
 
 添加或刷新仓库时，[市场插件](../packages/marketplace/src/repository.ts) 在临时目录浅克隆仓库，读取 [index.jsonl](extensions.md#插件市场与仓库格式) 和仓库内的缩略图。主机通过 `ctx.storage` 按仓库 ID 将完整列表、来源和 revision 写入 `flowx.db`。添加和移除仓库时，配置和缓存随同一事务提交。移除仓库会取消待处理的刷新，保留已安装的插件。
 
@@ -153,7 +153,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 主机按插件名比较市场和当前安装副本的版本，仅当市场版本更高时返回 `updateFrom`。版本比较结果不写入列表缓存。主机为每个插件选取可用的最高版本，相同版本按仓库配置顺序选取。两个入口的角标使用同一列表的长度。系统插件和外部目录不参与更新。
 
-预览时按仓库 ID 和插件名重新查索引。若仓库提交已变化，主机直接用本次下载的快照更新缓存并通知页面，按新索引定位插件，返回实际预览的 revision 和来源。后台检测与预览写回前都检查缓存版本，避免覆盖并发请求已保存的列表。默认市场无远端索引时可使用随附索引。若远端缺少对应插件目录，或仓库不可达且没有远端缓存，源码版可展示完整的本地示例。页面标明来源，预览和安装不能在本地与远端文件之间自动切换。
+预览时按仓库 ID 和插件名重新查索引。若仓库提交已变化，主机直接用本次下载的快照更新缓存并通知页面，按新索引定位插件，返回实际预览的 revision 和来源。后台检测与预览写回前都检查缓存版本，避免覆盖并发请求已保存的列表。Flowx 源码和发行包均不包含默认市场索引、缩略图或外部插件。只有仓库地址、分支和目录匹配时才复用默认市场缓存。预览与安装需要成功读取 Git 快照。
 
 [安装队列](../packages/marketplace/src/index.ts)允许不同插件同时下载。每组用 Git `read-tree -u` 取回选中目录的文件，进入 `pluginInstaller` 后逐个预检和提交。页面按插件名跟踪进度与审批，同名操作不会重复提交。具体交互见[插件目录与详情](workbench.md#插件目录与详情)。
 
@@ -173,7 +173,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 RSS 订阅器保存来源、最近的文章和已读状态。天气插件按经纬度合并并发请求，成功结果由页面和工作流共享 60 分钟。所选城市经页面存储接口写入主机，预报只在主机缓存，切换城市或重新打开页面不会延长有效期。
 
-[软件包管理](../examples/external-plugins/flowx-package-viewer)通过热加载插件提供「软件包」页面和 `/api/package-viewer` 路由。首次刷新时启动一个独立的 Node.js 子进程，负责调用本机管理器、解析清单、检查新版本和编码结果。首次加载分批展示已返回的清单，后续刷新保留上次结果直至本次扫描完成。子进程分块传输编码后的快照，主机收到完整快照后在内存中复用该响应。页面在任务期间轮询 `/api/package-viewer/status`，仅在快照版本变化时读取完整清单。长列表只渲染视口附近和键盘导航所需的行。
+[软件包管理](https://github.com/wwog/flowx-marketplace/tree/main/flowx-package-viewer)通过热加载插件提供「软件包」页面和 `/api/package-viewer` 路由。首次刷新时启动一个独立的 Node.js 子进程，负责调用本机管理器、解析清单、检查新版本和编码结果。首次加载分批展示已返回的清单，后续刷新保留上次结果直至本次扫描完成。子进程分块传输编码后的快照，主机收到完整快照后在内存中复用该响应。页面在任务期间轮询 `/api/package-viewer/status`，仅在快照版本变化时读取完整清单。长列表只渲染视口附近和键盘导航所需的行。
 
 页面提交清单版本和包或管理器标识，后台进程按管理器重新读取清单并构造命令参数，直接启动可执行文件。只有检测到管理器自身的新版本才接受对应的更新请求。更新和卸载串行执行，完成后重新读取版本。插件停用或后台进程异常退出时清理在途命令，重启后不重试。
 

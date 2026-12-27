@@ -1,14 +1,13 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { device, type GitHub } from '../packages/app-github/src/index.ts'
 import { defaultRepository } from '../packages/marketplace/src/catalog.ts'
 import { indexPath, review, type Submission } from '../packages/marketplace/src/github.ts'
-import { blobId, inspectFiles, publication, readSource } from '../packages/marketplace/src/publication.ts'
-import { checkSubmission } from '../scripts/check-marketplace.ts'
+import { blobId, inspectFiles, publication } from '../packages/marketplace/src/publication.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 import { makeTempDir, sleep, waitFor } from './helpers.ts'
 
@@ -18,7 +17,7 @@ const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
 const manifest = { version: '1.0.0', name: 'demo', entry: './index.mjs' }
 const fields = { title: '测试', description: '简介', types: ['页面'], notes: '首次发布', image: '' }
 const auth = { access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 28800, scope: 'public_repo' }
-const repo = '/repos/wwog/flowx'
+const repo = '/repos/wwog/flowx-marketplace'
 
 function fixture() {
   const dir = makeTempDir('submission-')
@@ -29,8 +28,6 @@ function fixture() {
     git('-c', 'user.name=Flowx', '-c', 'user.email=test@example.com', 'commit', '-qm', 'market')
     return git('rev-parse', 'HEAD')
   }
-  mkdirSync(join(dir, defaultRepository.dir), { recursive: true })
-  mkdirSync(join(dir, 'plugins'))
   writeFileSync(join(dir, indexPath), '')
   const sha = commit()
   return { dir, sha, commit }
@@ -96,7 +93,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   let published: any[] = []
   let index = Buffer.from('')
   const pull = () => ({ number: 8 + creates, user: { id: 123 }, head: { ref: branch, sha: head, repo: { owner: { id: 123 } } },
-    state: merged ? 'closed' : 'open', merged, mergeable: !conflict, base: { repo: { full_name: 'wwog/flowx' }, ref: 'main' } })
+    state: merged ? 'closed' : 'open', merged, mergeable: !conflict, base: { repo: { full_name: 'wwog/flowx-marketplace' }, ref: 'main' } })
   const missing = () => new Response('', { status: 404 })
   const writes: string[] = []
   mockProvider(t, (path, method, body) => {
@@ -112,15 +109,15 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     const original = published.find(f => path === repo + '/git/blobs/' + blobId(Buffer.from(f.content)))
     if (original) return ok({ content: Buffer.from(original.content).toString('base64') })
     if (path === repo + '/pulls' && method === 'GET') return ok(creates && branch ? [pull()] : [])
-    if (path === repo + '/forks') { forked = true; return ok({ owner: { id: 123 }, name: 'flowx' }) }
-    const own = '/repos/author/flowx'
-    if (path === own) return forked ? ok({ owner: { id: 123 }, parent: { full_name: 'wwog/flowx' } }) : missing()
+    if (path === repo + '/forks') { forked = true; return ok({ owner: { id: 123 }, name: 'flowx-marketplace' }) }
+    const own = '/repos/author/flowx-marketplace'
+    if (path === own) return forked ? ok({ owner: { id: 123 }, parent: { full_name: 'wwog/flowx-marketplace' } }) : missing()
     if (path === own + '/git/ref/heads/main') return ok({})
     if (path.startsWith(own + '/git/ref/heads/marketplace/')) return head ? ok({ object: { sha: head } }) : missing()
     if (path === own + '/git/trees') {
       assert.equal(body.base_tree, 'root')
       files = body.tree
-      assert.ok(files.every(f => f.path === indexPath || f.path.startsWith(defaultRepository.dir + '/demo/')))
+      assert.ok(files.every(f => f.path === indexPath || f.path.startsWith('demo/')))
       return ok({ sha: blobId(Buffer.from(JSON.stringify(files))) })
     }
     if (path === own + '/git/commits/' + head) return ok({ tree: { sha: tree } })
@@ -223,7 +220,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   assert.equal((await request(base + '/preview', forged, 403)).error.code, 'PLUGIN_AUTHOR_MISMATCH')
   await request(base + '/submit', forged, 403)
   index = originalIndex
-  published.push({ path: defaultRepository.dir + '/demo/extra', content: 'keep', mode: '100644' })
+  published.push({ path: 'demo/extra', content: 'keep', mode: '100644' })
   await request(base + '/submit', approved, 400)
   published.pop()
   assert.equal(writes.length, beforeUpgrade)
@@ -233,7 +230,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   writeFileSync(join(source, 'more.mjs'), 'export const updated = true')
   assert.equal((await submit()).number, 10)
   assert.notEqual(branch, firstBranch)
-  assert.deepEqual(files.map(f => f.path), [indexPath, ...['more.mjs', 'plugin.json'].map(f => defaultRepository.dir + '/demo/' + f)])
+  assert.deepEqual(files.map(f => f.path), [indexPath, ...['more.mjs', 'plugin.json'].map(f => 'demo/' + f)])
   assert.ok(files.every(f => f.sha !== null))
   assert.deepEqual(JSON.parse(files[0].content).maintainers, [123])
   assert.equal(JSON.parse(files[0].content).version, '1.1.0')
@@ -250,42 +247,12 @@ test('a lost PR response can be recovered after merge from the pull list', async
   await review({ id: 123, login: 'author', async request(path) {
     assert.match(path, /pulls\?state=all&base=main&head=author%3Amarketplace%2Fdemo-lost$/)
     return [{
-      number: 23, user: { id: 123 }, base: { ref: 'main', repo: { full_name: 'wwog/flowx' } },
+      number: 23, user: { id: 123 }, base: { ref: 'main', repo: { full_name: 'wwog/flowx-marketplace' } },
       head: { ref: row.branch, sha: row.head, repo: null }, state: 'closed', merged_at: '2026-12-26T12:00:00Z',
     }]
   } }, row)
   assert.equal(row.status, 'merged')
   assert.equal(row.number, 23)
-})
-
-test('trusted-base CI reads blobs without executing plugins and rejects unauthorized edits', async () => {
-  const { dir, sha, commit } = fixture()
-  const path = join(dir, defaultRepository.dir, 'demo')
-  mkdirSync(path)
-  writeFileSync(join(path, 'plugin.json'), JSON.stringify(manifest))
-  writeFileSync(join(path, 'index.mjs'), 'throw new Error("must not execute")')
-  const files = readSource(path)
-  assert.throws(() => inspectFiles(files, ['demo']), /系统插件/)
-  const snapshot = inspectFiles(files, [])
-  const before = publication('', 123, snapshot, fields).index
-  writeFileSync(join(dir, indexPath), before)
-  const next = commit()
-  await checkSubmission(dir, sha, next, 123)
-  await assert.rejects(checkSubmission(dir, sha, next, 124), /维护者/)
-  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ ...manifest, version: '1.1.0' }))
-  const revised = inspectFiles(readSource(path), [])
-  assert.throws(() => publication(before, 124, revised, fields), /原投稿人/)
-  writeFileSync(join(dir, indexPath), publication(before, 123, revised, fields).index)
-  const update = commit()
-  await checkSubmission(dir, next, update, 123)
-  writeFileSync(join(dir, 'unrelated'), 'outside')
-  await assert.rejects(checkSubmission(dir, next, commit(), 123), /其他目录/)
-  symlinkSync(join(path, 'index.mjs'), join(path, 'link'))
-  assert.throws(() => readSource(path), /链接/)
-  assert.throws(() => inspectFiles([...files, { path: '.env', data: Buffer.from('secret') }], []), /凭据/)
-  assert.throws(() => inspectFiles([...files, { path: '../outside', data: Buffer.from('') }], []), /无效/)
-  assert.throws(() => inspectFiles([...files, { path: 'token.txt', data: Buffer.from('ghp_' + 'a'.repeat(32)) }], []), /密钥/)
-  assert.equal(readFileSync(join(path, 'index.mjs'), 'utf8'), 'throw new Error("must not execute")')
 })
 
 test('only the unique original submitter can upgrade, even if a PR rewrites ownership or a version alias', () => {
@@ -304,57 +271,6 @@ test('only the unique original submitter can upgrade, even if a PR rewrites owne
   const alias = JSON.stringify({ ...first.entry, name: 'neighbor', dir: 'demo/subdir' })
   assert.throws(() => publication(alias, 123, snapshot, fields), /同名插件或目录/)
   assert.throws(() => publication(first.index, 123, { ...snapshot, name: 'Demo' }, fields), /同名插件或目录/)
-})
-
-test('CI enforces one new directory, one index row and the authenticated PR and branch identities', async () => {
-  const { dir, sha, commit } = fixture()
-  const root = join(dir, defaultRepository.dir)
-  const path = join(root, 'demo')
-  const index = join(dir, indexPath)
-  const origin = { owner: 123, sender: 123, branch: 'marketplace/demo-publish' }
-  writeFileSync(join(dir, 'README.md'), 'unrelated')
-  const outside = commit()
-  await checkSubmission(dir, sha, outside, 123)
-  await assert.rejects(checkSubmission(dir, sha, outside, 123, origin), /索引文件/)
-  const other = JSON.stringify({ name: 'other', dir: 'other', version: '1.0.0', maintainers: [456] }) + '\n'
-  writeFileSync(index, other)
-  mkdirSync(join(root, 'other'))
-  writeFileSync(join(root, 'other', 'file'), 'unmodified')
-  const baseline = commit()
-  mkdirSync(path)
-  writeFileSync(join(path, 'index.mjs'), 'export function apply() {}')
-  const occupied = commit()
-  writeFileSync(join(path, 'plugin.json'), JSON.stringify(manifest))
-  const first = publication(other, 123, inspectFiles(readSource(path), []), fields)
-  writeFileSync(index, first.index)
-  const submitted = commit()
-  await checkSubmission(dir, baseline, submitted, 123, origin)
-  await assert.rejects(checkSubmission(dir, occupied, submitted, 123), /目录已存在/)
-  await assert.rejects(checkSubmission(dir, baseline, submitted, 123, { ...origin, sender: 456 }), /同一 GitHub/)
-  await assert.rejects(checkSubmission(dir, baseline, submitted, 123, { ...origin, owner: 456 }), /同一 GitHub/)
-  writeFileSync(index, first.index.replace('[456]', '[123]'))
-  await assert.rejects(checkSubmission(dir, baseline, commit(), 123), /只能追加/)
-  writeFileSync(index, first.index)
-  writeFileSync(join(root, 'other', 'file'), 'tampered')
-  await assert.rejects(checkSubmission(dir, baseline, commit(), 123), /其他目录/)
-  writeFileSync(join(root, 'other', 'file'), 'unmodified')
-  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ ...manifest, version: '2.0.0' }))
-  const updated = publication(first.index, 123, inspectFiles(readSource(path), []), fields)
-  writeFileSync(index, updated.index)
-  const upgrade = commit()
-  await checkSubmission(dir, submitted, upgrade, 123, origin)
-  await assert.rejects(checkSubmission(dir, submitted, upgrade, 456), /原投稿人/)
-  writeFileSync(index, updated.index.replace('[123]', '[456]'))
-  const takeover = commit()
-  await assert.rejects(checkSubmission(dir, submitted, takeover, 456), /原投稿人/)
-  await assert.rejects(checkSubmission(dir, submitted, takeover, 123), /只能追加/)
-  writeFileSync(index, updated.index)
-  renameSync(join(path, 'index.mjs'), join(path, 'moved.mjs'))
-  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ ...manifest, version: '2.0.0', entry: './moved.mjs' }))
-  await assert.rejects(checkSubmission(dir, submitted, commit(), 123), /不能删除或重命名/)
-  writeFileSync(index, first.index)
-  const inconsistent = commit()
-  await assert.rejects(checkSubmission(dir, inconsistent, upgrade, 123), /原清单与索引不一致/)
 })
 
 test('GitHub refresh rejects scope expansion and account swaps and never sends a client secret', async t => {

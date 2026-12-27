@@ -6,7 +6,7 @@ import { pluginNamePattern } from '@flowx/host'
 import type { GitHub, GitHubSession } from '@flowx/app-github'
 import { isNewer, parseUploadedFiles, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
-import { defaultRepository } from './catalog.ts'
+import { defaultRepository, marketplaceSlug } from './catalog.ts'
 import { imageTypes } from './repository.ts'
 import { filePreview, prepare, publish, review, terminal, type Submission } from './github.ts'
 import { inspectFiles, invalid, metadata, readSource, submissionAuthor, syntaxCheck, type Metadata } from './publication.ts'
@@ -14,6 +14,7 @@ import type { MarketUpdates } from './updates.ts'
 
 type Draft = { name: string; version: string; fields: Metadata; source: string; updated: number }
 const base = '/api/marketplace/submissions'
+const submissionRoot = 'submission:' + marketplaceSlug + ':'
 type Input = Partial<Metadata> & { source?: string; name?: string; path?: string; files?: unknown; ticket?: string; confirm?: boolean }
 
 export function submissions(ctx: Context, installer: PluginInstaller, dataDir: string, updates: MarketUpdates, lifetime: AbortSignal) {
@@ -23,7 +24,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
   const notify = () => ctx.emit('flowx/client-invalidate', 'submissions')
   ctx.on('flowx/bindings-changed', () => { tickets.clear(); notify() })
   const service = () => ctx.get<GitHub>('github')
-  const history = (id: number) => ctx.storage.entries('submission:' + id + ':').map(([, value]) => value as Submission)
+  const history = (id: number) => ctx.storage.entries(submissionRoot + id + ':').map(([, value]) => value as Submission)
   function sources() {
     const systems: string[] = []
     const dirs = new Map<string, string>()
@@ -59,7 +60,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
   const lock = (id: number, name: string) => id + ':' + name
   const save = (row: Submission) => {
     row.updated = Date.now()
-    ctx.storage.set('submission:' + row.author + ':' + row.id, row)
+    ctx.storage.set(submissionRoot + row.author + ':' + row.id, row)
     notify()
   }
 

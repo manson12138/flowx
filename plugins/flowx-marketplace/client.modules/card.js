@@ -27,7 +27,6 @@ const css = `
 
 function sourceLabel(market) {
   if (!market) return '市场不可用'
-  if (market.revision?.startsWith('local-')) return 'Flowx 本地示例'
   const { id, url, ref, dir } = market.repository
   if (id === 'flowx') return 'Flowx 默认市场'
   const name = url.startsWith('file:')

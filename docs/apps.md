@@ -43,7 +43,7 @@
 
 ## Telegram
 
-1. 在 **插件 → 插件市场** 安装 [Telegram](../examples/external-plugins/flowx-telegram)，安装后立即出现在 **Apps → 即时通讯**。启用插件白名单时加入 `flowx-telegram`、Apps、服务器和工作流基础插件。收取附件需要 `flowx-blobs`，连接 Codex 需要 `flowx-agent` 和 `flowx-agent-codex`。
+1. 在 **插件 → 插件市场** 安装 [Telegram](https://github.com/wwog/flowx-marketplace/tree/main/flowx-telegram)，安装后立即出现在 **Apps → 即时通讯**。启用插件白名单时加入 `flowx-telegram`、Apps、服务器和工作流基础插件。收取附件需要 `flowx-blobs`，连接 Codex 需要 `flowx-agent` 和 `flowx-agent-codex`。
 2. 在 [@BotFather](https://t.me/BotFather) 发送 `/newbot`，创建专用机器人。在 Apps 中点击 **Telegram → 连接**，粘贴 Bot Token 并验证。令牌由 Apps 加密保存在本机。不要把令牌填入工作流。每个数据目录连接一个机器人。
 3. 验证成功后详情页会自动生成私聊绑定链接。用本人账号点 **打开 Telegram → Start**。也可复制页面中的完整 `/start` 指令，私发给机器人。链接在 5 分钟内有效，重新生成会让旧链接失效。持有链接的人可以绑定账号，请勿转发。核对页面显示的用户和 ID。
 4. 如需群组，将机器人加入群组，用本人账号发送页面提示的 `/flowx@机器人名`，回到 Apps 核对群名和 ID 并点击 **授权**。默认只接收绑定本人发来的消息和按钮选择。群内其他成员能看到机器人发到群里的内容。开启群隐私模式时建议用明确发给机器人的命令或回复。

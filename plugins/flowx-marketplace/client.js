@@ -13,9 +13,8 @@ function marketRequest(apiRequest, signal, market, action, data) {
   })
 }
 
-function origin({ repository, source, revision }) {
-  if (source === 'local') return 'Flowx 本地示例'
-  return [repository.url, repository.ref, repository.dir, revision.slice(0, 8), source === 'local-index' && '随附索引']
+function origin({ repository, revision }) {
+  return [repository.url, repository.ref, repository.dir, revision.slice(0, 8)]
     .filter(Boolean).join(' · ')
 }
 
@@ -92,7 +91,7 @@ export function apply(ctx) {
     }
   })
   ctx.provide('pluginMarketplace', ({
-    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer, readFileBase64, submissionSource,
+    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer, readFileBase64,
   }) => {
     let catalog
     let featured = []
@@ -297,7 +296,7 @@ export function apply(ctx) {
         const market = showingUpdates ? item : catalog
         const viewDetails = current && !item.updateFrom
         const action = item.updateFrom ? '更新' : viewDetails ? '查看详情'
-          : market.source === 'local' ? '安装本地示例' : '安装'
+          : '安装'
         rows.push(grid.update(item, {
           image: showingUpdates ? images.get(item.repository.id + '/' + item.name) : item.image,
           current: current?.source, phase, message: message?.repository === market.repository.id ? message : undefined,
@@ -315,8 +314,6 @@ export function apply(ctx) {
         return catalog ? '刷新失败，当前显示上次保存的插件列表。' : '无法读取市场索引，请刷新重试。'
       }
       if (current?.checking && !current.revision) return '正在读取市场索引…'
-      if (catalog?.source === 'local') return '远端市场暂不可用或尚未发布全部插件，当前显示源码中的本地示例。'
-      if (catalog?.source === 'local-index') return '正在使用随附的市场索引，插件将从上方 Git 仓库下载。'
       return ''
     }
 
@@ -358,7 +355,7 @@ export function apply(ctx) {
         })) }
       }
       const repo = current?.repository
-      info.textContent = repo ? [repo.url, repo.ref, repo.dir, catalog && catalog.source !== 'local' && catalog.revision.slice(0, 8)]
+      info.textContent = repo ? [repo.url, repo.ref, repo.dir, catalog && catalog.revision.slice(0, 8)]
         .filter(Boolean).join(' · ') : ''
       source.title = info.textContent
       hint.textContent = catalogHint(current, entry)
@@ -430,7 +427,7 @@ export function apply(ctx) {
           groups.set(repository.id, { market: { repository, revision, source }, choices: [], approved: [] })
         }
         groups.get(repository.id).choices.push({ name: item.name, updateFrom: item.updateFrom })
-        pending.set(item.name, source === 'local' ? '读取中' : '下载中')
+        pending.set(item.name, '下载中')
         messages.delete(item.name)
       }
       const first = groups.values().next().value
@@ -520,7 +517,6 @@ export function apply(ctx) {
     }
 
     switchList(false)
-    if (submissionSource) openPosts(submissionSource)
     return h('section', { class: 'fx-market' },
       h('style', { text: styles }),
       h('header', { class: 'fx-plugin-heading' }, h('h1', { text: '插件市场' }),

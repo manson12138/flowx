@@ -80,48 +80,26 @@ test('market indexes validate each line, repository addresses and relative paths
   assert.deepEqual(repositoryInput({ url: url + '/' }), { url, ref: '', dir: '' })
 })
 
-test('the default market distinguishes a bundled index from a fully local installation', async () => {
-  const { input, commit, index } = repository(defaultRepository.dir)
+test('the default market reads the remote root index and requires the approved revision', async () => {
+  const { input, commit, index } = repository()
   const repo = { ...defaultRepository, ...input }
-  const config = makeTempDir('market-config-')
-  const local = join(config, repo.dir, listing.dir)
-  mkdirSync(local, { recursive: true })
-  writeFileSync(join(config, repo.dir, 'index.jsonl'), JSON.stringify(listing))
-  writeFileSync(join(local, 'plugin.json'), JSON.stringify({ name: listing.name, version: '1', client: 'client.js' }))
-  writeFileSync(join(local, 'client.js'), 'export function apply() { /* local */ }')
   const signal = new AbortController().signal
   commit()
-  const bundled = await readCatalog(repo, config, signal)
-  assert.equal(bundled.source, 'local-index')
-  assert.equal(bundled.plugins.length, 1)
-  const readClient = async (source: typeof repo, revision: string) =>
-    withRepository(source, config, signal, revision, async snapshot => {
-      const folder = await snapshot.pluginDirectory(listing.dir)
-      return readFileSync(join(folder, 'client.js'), 'utf8')
-    })
-  assert.equal(await readClient(repo, bundled.revision), 'export function apply() {}')
-  const offline = { ...repo, url: pathToFileURL(join(config, 'missing')).href }
-  await assert.rejects(readClient(offline, bundled.revision), /无法下载市场仓库/)
-  const preview = await readCatalog(offline, config, signal)
-  assert.equal(preview.source, 'local')
-  assert.match(await readClient(offline, preview.revision), /local/)
-  const extra = join(config, repo.dir, 'extra')
-  mkdirSync(extra)
-  writeFileSync(join(extra, 'plugin.json'), JSON.stringify({ name: 'extra', client: 'client.js' }))
-  writeFileSync(join(extra, 'client.js'), 'export function apply() {}')
-  const indexPath = join(config, repo.dir, 'index.jsonl')
-  writeFileSync(indexPath, JSON.stringify(listing) + '\n' + JSON.stringify({ name: 'extra', dir: 'extra' }))
-  const unpublished = await readCatalog(repo, config, signal)
-  assert.equal(unpublished.source, 'local')
-  assert.equal(unpublished.plugins.length, 2)
-  assert.match(await readClient(repo, unpublished.revision), /local/)
-  writeFileSync(indexPath, JSON.stringify(listing))
-  commit(index)
-  const published = await readCatalog(repo, config, signal)
+  await assert.rejects(readCatalog(repo, signal), /index\.jsonl/)
+  const revision = commit(index)
+  const published = await readCatalog(repo, signal)
   assert.equal(published.source, 'git')
-  assert.equal(await readCatalog(repo, config, signal, published), published)
-  await assert.rejects(readCatalog(offline, config, signal, published), /无法下载市场仓库/)
-  await assert.rejects(readClient(repo, bundled.revision), /仓库已更新/)
+  assert.equal(published.revision, revision)
+  assert.equal(await readCatalog(repo, signal, published), published)
+  const readClient = () => withRepository(repo, signal, revision, async snapshot => {
+    const folder = await snapshot.pluginDirectory(listing.dir)
+    return readFileSync(join(folder, 'client.js'), 'utf8')
+  })
+  assert.equal(await readClient(), 'export function apply() {}')
+  const offline = { ...repo, url: pathToFileURL(join(makeTempDir(), 'missing')).href }
+  await assert.rejects(readCatalog(offline, signal, published), /无法下载市场仓库/)
+  commit(JSON.stringify(listing))
+  await assert.rejects(readClient(), /仓库已更新/)
 })
 
 test('a Git market installs only the selected plugin, publishes the client and persists across restart', async t => {
@@ -131,7 +109,7 @@ test('a Git market installs only the selected plugin, publishes the client and p
   const { url, dataDir } = first
   const initial = (await (await url(base)).json()).repositories
   assert.deepEqual(initial, [{
-    id: 'flowx', url: 'https://github.com/wwog/flowx.git', ref: 'main', dir: 'examples/external-plugins',
+    id: 'flowx', url: 'https://github.com/wwog/flowx-marketplace.git', ref: 'main', dir: '',
   }])
   assert.equal((await url(base + '/flowx', { method: 'DELETE' })).status, 403)
   const { plugins } = await (await url('/api/plugins')).json()
@@ -274,6 +252,18 @@ test('market reads share a pending refresh and removal discards its result', asy
   await sleep(0)
   assert.equal(saved.size, 0)
   assert.equal(market.summary(new Map(), []).checking, false)
+})
+
+test('the default market never shows cached plugins from a different repository, ref or directory', async () => {
+  for (const changed of [{ url: 'https://example.org/another.git' }, { ref: 'other' }, { dir: 'elsewhere' }]) {
+    const stale = { repository: { ...defaultRepository, ...changed }, revision: 'stale', source: 'git', plugins: [listing] }
+    const market = new MarketUpdates({
+      get: () => stale, set: () => {}, delete: () => false, entries: () => [],
+    }, async () => { throw new Error('offline') }, () => {})
+    const result = market.summary(new Map(), [defaultRepository])
+    assert.equal(result.catalogs[0].revision, undefined)
+    await assert.rejects(market.getCatalog(defaultRepository.id), /无法读取市场索引/)
+  }
 })
 
 test('a late background check cannot replace a previewed catalog or mark it as failed', async () => {

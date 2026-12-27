@@ -5,7 +5,7 @@ import { dirname, extname, join } from 'node:path'
 import { probePlugin, validatePluginDirectory } from '@flowx/host'
 import { isNewer, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, registrations, validVersion } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
-import { defaultRepository, parseIndex, type Listing } from './catalog.ts'
+import { parseIndex, type Listing } from './catalog.ts'
 import { imageTypes } from './repository.ts'
 
 export type File = { path: string; data: Buffer }
@@ -144,13 +144,11 @@ export type TreeFile = { path: string; mode: string; sha: string; size: number }
 // Compare with main, never with the fork or a previous revision of the PR.
 export async function publicationFiles(snapshot: Snapshot, previous: string, tree: TreeFile[],
   read: (sha: string) => Buffer | Promise<Buffer>) {
-  const root = defaultRepository.dir + '/'
   const { name, files } = snapshot
-  const prefix = root + name + '/'
+  const prefix = name + '/'
   const old = new Map<string, TreeFile>()
   for (const item of tree) {
-    if (!item.path.startsWith(root)) continue
-    const dir = item.path.slice(root.length).split('/')[0]
+    const dir = item.path.split('/')[0]
     if (dir.toLowerCase() !== name.toLowerCase()) continue
     if (!previous || dir !== name) invalid('该市场目录已存在，不能覆盖')
     if (item.mode === '040000') continue

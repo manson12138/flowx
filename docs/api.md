@@ -135,7 +135,7 @@
 
 市场预览和更新也接受批量请求 `{ revision, items: [...] }`，每个元素包含单项参数中除 `revision` 外的字段，名称不可重复。批量预览返回 `{ revision, source, results }`，批量更新返回 `{ results }`，按请求顺序逐项返回结果或 `{ name, error: { code, message } }`。
 
-列表的 `source` 表示取用的内容。`git` 表示索引和插件均来自仓库，`local-index` 表示随附索引与远端插件，`local` 表示源码中的本地示例。预览传入列表的 `revision`。若仓库有新提交，主机用本次快照更新缓存并继续预览同名插件。用户批准后，安装和更新须提交**预览返回的** `revision` 和每个插件的 `fingerprint`。若仓库再次变化，主机同步缓存并返回 409 `MARKET_CHANGED`，整组须重新预览。直接调用安装接口可省略指纹，此时调用方自行确认来源。
+列表的 `source` 为 `git`，默认市场从 [wwog/flowx-marketplace](https://github.com/wwog/flowx-marketplace) 的 `main` 分支根目录读取索引和插件。预览传入列表的 `revision`。若仓库有新提交，主机用本次快照更新缓存并继续预览同名插件。用户批准后，安装和更新须提交**预览返回的** `revision` 和每个插件的 `fingerprint`。若仓库再次变化，主机同步缓存并返回 409 `MARKET_CHANGED`，整组须重新预览。直接调用安装接口可省略指纹，此时调用方自行确认来源。
 
 ### 默认市场投稿
 
@@ -150,7 +150,7 @@
 | `/submit` | 重新提交原输入，增加 `ticket` 和 `confirm: true`。只有取得用户明确授权后才可调用。重复、过期或内容变化须重新确认 |
 | `/refresh` | 同步当前账号的 PR、检查、审核意见及合并状态，按需触发默认市场刷新 |
 
-预览和提交均以 GitHub 当前账号及官方 `main` 为准。首次投稿只能新增目录并追加一行索引。升级仅限原投稿人，须提高版本并保留已有文件。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
+预览和提交均以 GitHub 当前账号及 `wwog/flowx-marketplace:main` 为准。首次投稿只能新增目录并追加一行索引。升级仅限原投稿人，须提高版本并保留已有文件。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
 
 ## 市场插件的接口
 

@@ -82,7 +82,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
         h('div', {}, h('strong', { text: row.fields.title || row.name }),
           h('span', { text: ' · ' + row.version }), h('p', { text: row.name + ' · ' + labels[row.status] }),
           row.detail && h('small', { text: row.detail })),
-        actions(row.number && link('查看 PR #' + row.number, 'https://github.com/wwog/flowx/pull/' + row.number),
+        actions(row.number && link('查看 PR #' + row.number, 'https://github.com/wwog/flowx-marketplace/pull/' + row.number),
           draft && button('删除草稿', () => run(async () => { await post('discard', { name: row.name }); await load() })),
           row.status === 'published' && button('查看市场', () => showMarket(row.name)),
           !['submitting', 'merged'].includes(row.status) && button(edit, () => choose(row))))
@@ -268,7 +268,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
         preview.filesCount + ' 个文件 · ' + Math.ceil(preview.size / 1024) + ' KiB' }),
       h('small', { text: (previous ? '已核对原投稿人，只更新本插件和对应索引行。' : '仅新增本插件目录，并追加一行索引。') +
         '请复核源码中是否含有密钥。' + preview.warnings.join('。') }),
-      h('details', { open: true }, h('summary', { text: '文件变化 · examples/external-plugins/' + entry.name }),
+      h('details', { open: true }, h('summary', { text: '文件变化 · ' + entry.name }),
         h('pre', { text: changes.map(c => c.action + '  ' + c.path + '  (' + c.size + ' B)').join('\n') })),
       actions(file, inspect), contents,
       h('details', {}, h('summary', { text: '注册内容（静态分析）' }),
@@ -278,12 +278,12 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
         h('pre', { text: JSON.stringify(entry, null, 2) + '\n\n' + preview.title + '\n\n' + body })),
       h('h2', { text: '4 · 确认公开提交' }),
       h('p', { text: '将以 @' + preview.account + ' 的身份' + (preview.account.toLowerCase() === 'wwog' ?
-        '创建或更新同仓投稿分支' : '创建或复用公开 Fork 并推送投稿分支') + '，向 wwog/flowx 的 main 提交 PR。合并后才会上架。' }),
+        '创建或更新同仓投稿分支' : '创建或复用公开 Fork 并推送投稿分支') + '，向 wwog/flowx-marketplace 的 main 提交 PR。合并后才会上架。' }),
       h('label', { class: 'fx-post-consent' }, agree, '我已检查文件，确认有权公开发布以上内容'), actions(back, submit)))
   }
 
-  function open(source) {
-    if ((!source && stage === 'history') || (source && stage && stage !== 'history')) return
+  function open(start) {
+    if ((!start && stage === 'history') || (start && stage && stage !== 'history')) return
     close()
     editor = undefined
     const revision = generation
@@ -291,7 +291,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     run(async () => {
       await load()
       if (revision !== generation) return
-      if (source) choose(source === true ? undefined : { source })
+      if (start) choose()
       else { schedule(); return load(true) }
     }, '正在读取投稿…')
   }

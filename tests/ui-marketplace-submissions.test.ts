@@ -62,9 +62,17 @@ test('market submissions retain draft edits, require public confirmation and pre
   find('[data-nav=plugins]').click()
   await waitFor(() => find('[data-plugin-name=demo]'))
   find('[data-plugin-name=demo]').click()
-  find('[data-action=submit-plugin]').click()
+  assert.ok(find('[data-action=export-plugin]'))
+  assert.equal(find('[data-action=submit-plugin]'), null)
+  assert.doesNotMatch(document.body.textContent, /提交到默认市场/)
+  find('[data-action=show-marketplace]').click()
+  await waitFor(() => button('提交插件'))
+  button('提交插件').click()
   await waitFor(() => button('下一步'))
   await ready()
+  const picker = find('select[aria-label=投稿来源]') as HTMLSelectElement
+  picker.value = 'external:demo'
+  picker.dispatchEvent(new window.Event('change'))
   button('下一步').click()
   await waitFor(() => button('保存草稿'))
   await ready()
@@ -105,7 +113,7 @@ test('market submissions retain draft edits, require public confirmation and pre
   const article = await waitFor(() => find('.fx-post-list article'))
   await ready()
   assert.equal(submits, 1)
-  assert.equal(article.querySelector('a')!.href, 'https://github.com/wwog/flowx/pull/42')
+  assert.equal(article.querySelector('a')!.href, 'https://github.com/wwog/flowx-marketplace/pull/42')
   root.scrollTop = 166
   button('我的投稿').click()
   button('刷新').click()

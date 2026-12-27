@@ -1078,7 +1078,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
         .filter(p => p.version === '3' && (p.name !== item.name || !updates)).map(p => [p.name, '2']))
       return Response.json({
         count: Object.keys(updateFrom).length, repositories: {}, catalogs: [
-          { repository: builtin, revision: 'local-123', updateFrom: {} },
+          { repository: builtin, revision: 'acbd6789', updateFrom: {} },
           ...(added ? [{ repository: custom, revision: remote.revision, updateFrom }] : []),
         ],
       })
@@ -1087,7 +1087,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
     if (url === '/api/nodes') return Response.json({ nodes: [] })
     calls++
     if (url === base + '/flowx/plugins') return Response.json({
-      repository: builtin, plugins: [{ name: 'builtin-example', title: '<b>本地示例</b>' }], revision: 'local-123', source: 'local',
+      repository: builtin, plugins: [{ name: 'builtin-example', title: '<b>默认插件</b>' }], revision: 'acbd6789', source: 'git',
     })
     if (url === base && init.method === 'POST') {
       const { id, ...fields } = custom
@@ -1141,10 +1141,10 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.equal(market().getAttribute('aria-current'), 'page')
   await waitFor(() => result(), 'default repository')
   assert.equal(calls, 1)
-  assert.equal(action(), '安装本地示例')
+  assert.equal(action(), '安装')
   assert.equal(document.querySelector('.fx-market-panel button'), null)
   assert.equal(document.querySelector('.fx-market-installed'), null)
-  assert.equal(document.querySelector('.fx-market-item h2')?.textContent, '<b>本地示例</b>')
+  assert.equal(document.querySelector('.fx-market-item h2')?.textContent, '<b>默认插件</b>')
   assert.equal(document.querySelector('.fx-market-item b'), null)
   assert.ok(button('.fx-market .fx-btn-danger').hidden)
   button('.fx-market [aria-expanded]').click()
@@ -1152,7 +1152,8 @@ test('the marketplace switches Git sources, filters listings and opens installed
   input('市场分支或标签').value = custom.ref
   input('市场根目录').value = custom.dir
   button('.fx-market-form button').click()
-  await waitFor(() => action() === '安装', 'custom repository')
+  await waitFor(() => input('市场仓库').value === 'custom' && action() === '安装' &&
+    document.querySelector('.fx-market-item h2')?.textContent === item.title, 'custom repository')
   assert.equal(input('市场仓库').value, 'custom')
   assert.equal(document.querySelector('.fx-market-item img')?.getAttribute('src'), item.image)
   const search = input('搜索市场插件')
@@ -1221,7 +1222,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.ok(added)
   button('.fx-market .fx-btn-danger').click()
   button('dialog.fx-modal .fx-btn-danger').click()
-  await waitFor(() => action() === '安装本地示例', 'market removed')
+  await waitFor(() => input('市场仓库').value === 'flowx' && action() === '安装', 'market removed')
   assert.equal(added, false)
   assert.equal(input('市场仓库').value, 'flowx')
   assert.ok(document.querySelector('[data-plugin-name="demo-market"]'))
@@ -1231,7 +1232,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.equal(document.querySelector('.fx-market'), null)
   button('[data-nav=main]').click()
   button('[data-nav=plugins]').click()
-  await waitFor(() => action() === '安装本地示例', 'ordinary navigation returns to the market')
+  await waitFor(() => action() === '安装', 'ordinary navigation returns to the market')
 })
 
 test('market tiles show read-only information on hover and focus, combine type and text filters and rotate at most three picks', async t => {

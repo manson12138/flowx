@@ -8,11 +8,12 @@ export interface Repository {
   dir: string
 }
 
+export const marketplaceSlug = 'wwog/flowx-marketplace'
 export const defaultRepository: Repository = {
   id: 'flowx',
-  url: 'https://github.com/wwog/flowx.git',
+  url: 'https://github.com/' + marketplaceSlug + '.git',
   ref: 'main',
-  dir: 'examples/external-plugins',
+  dir: '',
 }
 
 export interface Listing {

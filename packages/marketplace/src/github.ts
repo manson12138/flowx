@@ -1,12 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { GitHubSession } from '@flowx/app-github'
 import { HttpError } from '@flowx/server'
-import { defaultRepository } from './catalog.ts'
+import { marketplaceSlug } from './catalog.ts'
 import { blobId, digest, invalid, publication, publicationFiles, type Metadata, type Snapshot, type TreeFile } from './publication.ts'
 
-const repo = 'repos/wwog/flowx'
-const root = defaultRepository.dir + '/'
-export const indexPath = root + 'index.jsonl'
+const repo = 'repos/' + marketplaceSlug
+export const indexPath = 'index.jsonl'
 export type Submission = {
   id: string; author: number; name: string; version: string; fields: Metadata; source: string
   branch: string; fork?: string; number?: number; head?: string; pendingHead?: string
@@ -73,11 +72,11 @@ export async function filePreview(gh: GitHubSession, snapshot: Snapshot, proposa
 async function fork(gh: GitHubSession, row: Submission, save: () => void, signal: AbortSignal) {
   if (gh.login.toLowerCase() === 'wwog') return repo
   const own = 'repos/' + gh.login + '/'
-  let target = row.fork || 'flowx'
+  let target = row.fork || 'flowx-marketplace'
   const get = () => gh.request(own + target, undefined, undefined, true)
   let result = await get()
-  if (!row.fork && result && result.parent?.full_name !== 'wwog/flowx') {
-    target = 'flowx-marketplace'
+  if (!row.fork && result && result.parent?.full_name !== marketplaceSlug) {
+    target = 'flowx-marketplace-fork'
     result = await get()
   }
   if (!result && !row.fork) {
@@ -89,7 +88,7 @@ async function fork(gh: GitHubSession, row: Submission, save: () => void, signal
   }
   for (let i = 0; i < 10; i++) {
     result ??= await get()
-    if (result && (result.owner.id !== gh.id || result.parent?.full_name !== 'wwog/flowx')) {
+    if (result && (result.owner.id !== gh.id || result.parent?.full_name !== marketplaceSlug)) {
       invalid('同名仓库不属于默认市场的 Fork，请先在 GitHub 检查')
     }
     if (result && await gh.request(own + target + '/git/ref/heads/main', undefined, undefined, true)) {
@@ -104,7 +103,7 @@ async function fork(gh: GitHubSession, row: Submission, save: () => void, signal
 
 function verifyPull(pr: any, row: Submission) {
   if (pr.user.id !== row.author || pr.head.ref !== row.branch || pr.base.ref !== 'main' ||
-      pr.base.repo.full_name !== 'wwog/flowx' || ((pr.state === 'open' || pr.head.repo) && pr.head.repo?.owner.id !== row.author)) {
+      pr.base.repo.full_name !== marketplaceSlug || ((pr.state === 'open' || pr.head.repo) && pr.head.repo?.owner.id !== row.author)) {
     stale('PR 的作者、分支或目标已更改，请前往 GitHub 核对')
   }
 }
@@ -112,7 +111,7 @@ function verifyPull(pr: any, row: Submission) {
 export async function publish(gh: GitHubSession, row: Submission, proposal: Proposal, snapshot: Snapshot,
   save: () => void, signal: AbortSignal) {
   if (row.author !== gh.id || proposal.entry.maintainers[0] !== gh.id ||
-      row.name !== snapshot.name || proposal.entry.name !== row.name || proposal.prefix !== root + row.name + '/') stale()
+      row.name !== snapshot.name || proposal.entry.name !== row.name || proposal.prefix !== row.name + '/') stale()
   const checkBase = async () => {
     if ((await gh.request(repo + '/git/ref/heads/main')).object.sha !== proposal.base) stale()
   }

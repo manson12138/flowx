@@ -175,7 +175,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
         : data !== empty && button('添加项目', () => open({ type: 'add' }), undefined, { className: 'ag-primary' }),
         project && (project.self ? h('p', null, '你可以',
           button('创建工作流', () => suggest('帮我创建一个工作流，')), '、',
-          button('创建插件', () => suggest('/创建插件 ')), '，或排查并修复 flowx 自身的问题。')
+          button('创建插件', () => suggest('帮我创建一个插件，')), '，或排查并修复 flowx 自身的问题。')
           : h('p', null, '可以了解项目代码、实现新功能、修复问题或运行测试。'))),
     (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
       !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
@@ -186,7 +186,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
     !queue && project && !disconnected && h(Composer, { key, project, projects: data.projects, FilePicker,
-      commands: project.self && !chat?.channel ? data.commands : [], settings, select, open, draft, change, provider, models,
+      settings, select, open, draft, change, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
       greeting: !chat && festival?.greeting,
       busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),

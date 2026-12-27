@@ -6,6 +6,7 @@ import { fieldMode, parseSmartValue, sameValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
 import { renderPaletteListOnly } from '../views/palette.js'
 import { updateRetrySummary } from '../views/retry.js'
+import { clearFieldError, setJsonError } from '../views/field-errors.js'
 
 function editField(app, apply) {
   return editNode(app, apply, { cancel: () => renderSidebarOnly(app) })
@@ -50,18 +51,13 @@ function parseConfigInput(app, target, node) {
   } else if (kind === 'enum' || kind === 'optional-string') {
     value = target.value || undefined
   } else if (kind === 'json' || kind === 'smart') {
-    const errorLabel = target.parentElement?.querySelector('[data-field-error]')
     const parsed = parseSmartValue(target.value)
     if ('error' in parsed) {
-      target.classList.add('invalid')
-      if (errorLabel) {
-        errorLabel.textContent = `请输入 {{node.path}} 模板或有效 JSON：${parsed.error instanceof Error ? parsed.error.message : String(parsed.error)}`
-      }
-      return
+      return setJsonError(app.state.workflow, node.id, target,
+        `请输入 {{node.path}} 模板或有效 JSON：${parsed.error instanceof Error ? parsed.error.message : String(parsed.error)}`)
     }
     value = parsed.value
-    target.classList.remove('invalid')
-    if (errorLabel) errorLabel.textContent = ''
+    setJsonError(app.state.workflow, node.id, target)
   }
   const label = target.dataset.optionLabel
   const renamed = label && node.fieldLabels?.[key]?.label !== label
@@ -81,6 +77,7 @@ function updateConfig(app, target, node, { key, value, previous, label, kind, ch
     node.fieldLabels[key] = { value: config[key], label }
   } else if (node.fieldLabels) delete node.fieldLabels[key]
   function clear(name) {
+    clearFieldError(app.state.workflow, node.id, name)
     delete config[name]
     if (node.fieldLabels) delete node.fieldLabels[name]
   }
@@ -104,8 +101,7 @@ function updateConfig(app, target, node, { key, value, previous, label, kind, ch
       field.dispatchEvent(new target.ownerDocument.defaultView.Event('reset-option'))
       const dependent = field.querySelector('[data-config-key]').dataset.configKey
       if (String(config[dependent]).includes('{{')) continue
-      delete config[dependent]
-      if (node.fieldLabels) delete node.fieldLabels[dependent]
+      clear(dependent)
     }
   }
   refreshNodeCard(app, node.id)
@@ -145,14 +141,12 @@ export function onInput(app, event) {
     return
   }
   if (target.matches('[data-config-json]')) {
-    const errorLabel = target.parentElement?.querySelector('[data-field-error]')
     try {
       const parsed = JSON.parse(target.value || '{}')
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('config 必须是一个 JSON 对象')
       }
-      target.classList.remove('invalid')
-      if (errorLabel) errorLabel.textContent = ''
+      setJsonError(state.workflow, node.id, target)
       if (sameValue(node.config ?? {}, parsed)) return
       return editField(app, () => {
         node.config = parsed
@@ -160,8 +154,7 @@ export function onInput(app, event) {
         scheduleAutosave(app, { defer: true })
       })
     } catch (error) {
-      target.classList.add('invalid')
-      if (errorLabel) errorLabel.textContent = `JSON 无效：${error instanceof Error ? error.message : String(error)}`
+      setJsonError(state.workflow, node.id, target, `JSON 无效：${error instanceof Error ? error.message : String(error)}`)
     }
   }
 }

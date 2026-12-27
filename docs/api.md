@@ -137,6 +137,19 @@
 
 列表的 `source` 表示取用的内容。`git` 表示索引和插件均来自仓库，`local-index` 表示随附索引与远端插件，`local` 表示源码中的本地示例。预览传入列表的 `revision`。若仓库有新提交，主机用本次快照更新缓存并继续预览同名插件。用户批准后，安装和更新须提交**预览返回的** `revision` 和每个插件的 `fingerprint`。若仓库再次变化，主机同步缓存并返回 409 `MARKET_CHANGED`，整组须重新预览。直接调用安装接口可省略指纹，此时调用方自行确认来源。
 
+### 默认市场投稿
+
+`GET /api/marketplace/submissions` 返回可选源码、草稿、当前连接账号及其投稿记录。下列 POST 均以 `/api/marketplace/submissions` 为前缀，使用 JSON 和 `X-Flowx-Apps: 1`。主机检查请求来源。收到 `invalidate` 的 `submissions` 通知后重新读取本机状态。
+
+| 路径 | 用法 |
+| --- | --- |
+| `/inspect` | 传入 `source`，选择列表中的 `dev:名称`、`external:名称`、`installed:名称`，或 `folder` 和 `files: [{path, contentBase64}]`，静态读取名称、版本、可用图片及注册项 |
+| `/draft`、`/discard` | 保存来源与文案 `{title, description, types, image, notes}`，或用 `{name}` 删除草稿 |
+| `/preview` | 提交来源和文案，返回文件差异、索引项、PR 标题及正文、账号和一次性 `ticket` |
+| `/file` | 带上原输入、`ticket` 和列表中的 `path`，核对后可查看不超过 512 KiB 的文本文件，修改项同时展示原版 |
+| `/submit` | 重新提交原输入，增加 `ticket` 和 `confirm: true`。只有取得用户明确授权后才可调用。重复、过期或内容变化须重新确认 |
+| `/refresh` | 同步当前账号的 PR、检查、审核意见及合并状态，按需触发默认市场刷新 |
+
 ## 市场插件的接口
 
 下列接口随[对应插件](extensions.md#市场插件的节点和页面)启用。GET 使用查询参数，POST 使用 JSON 请求体。
@@ -146,9 +159,6 @@
 | GET | `/api/rss` | 返回包含来源、文章、已读状态和上次刷新错误的 `{ feeds }` |
 | POST | `/api/rss/feeds`、`/api/rss/refresh`、`/api/rss/read` | 分别用 `{ url }` 添加订阅、无参数刷新所有来源、用 `{ ids, read }` 修改阅读状态。返回更新后的 `{ feeds }` |
 | DELETE | `/api/rss/feeds/:id` | 移除一个来源，返回 `{ feeds }` |
-| GET | `/api/github/repositories` | 返回本地关注列表 `repos` 和主机是否配置令牌 `authenticated` |
-| POST、DELETE | `/api/github/repositories` | POST 提交 `{ repo }` 验证并关注仓库，DELETE 传查询参数 `repo` 取消关注。都只修改本地列表 |
-| GET | `/api/github/repository`、`/api/github/issues`、`/api/github/pulls`、`/api/github/releases` | 必填 `repo`。列表可传 `limit`，Issue 和 PR 支持 `state`，发布版本支持 `stableOnly` |
 | GET | `/api/city-weather/search` | 用 `name` 搜索城市，返回 `{ results }` |
 | GET | `/api/city-weather/forecast` | 用 `city` 查询，可同时指定 `latitude` 和 `longitude`。返回当前天气、七天预报和获取时间 |
 
@@ -192,7 +202,7 @@
 | POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/quotas` | 需 `X-Flowx-Apps: 1`。按需返回支持订阅查询的已连接应用数组。每项含 `id`、`name` 及 `quota`，其中 `plan`、`balance` 可选，`windows` 含周期分钟数、已用百分比和重置时间戳（毫秒）。登录方式不支持时 `quota` 为 null，提供方失败时返回 `unavailable: true` |
 | POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。OAuth 返回 `url` 和查询用的 `ticket`。本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，只返回 `ticket`。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。GitHub 设备 OAuth 返回 `url`、`userCode` 和 `ticket`。回调式 OAuth 返回 `url` 和查询用的 `ticket`。回调式 OAuth 在本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，只返回 `ticket`。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
 | GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |

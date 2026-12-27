@@ -16,6 +16,7 @@ import { renderPaletteListOnly } from '../views/palette.js'
 import { refreshCatalogCards } from '../views/node-card.js'
 import { nodeWarnings } from '../model/diagnostics.js'
 import { truncate } from '../shared/format.js'
+import { selectNode } from './selection.js'
 
 // A catalog change must not replace the graph, selection or an in-progress form.
 export async function refreshNodes(app) {
@@ -169,15 +170,22 @@ async function saveTriggerSwitch(app, workflow, enabled) {
   }
 }
 
+function hasInvalidFields(app, workflow) {
+  const invalidNode = workflow.invalidFields?.keys().next().value
+  const current = workflow === app.state.workflow && !app.state.history.open
+  if (current && invalidNode) selectNode(app, invalidNode)
+  const invalid = current && app.rootEl.querySelector('[data-sidebar] .invalid')
+  if (!invalid && !invalidNode) return false
+  if (invalid) invalid.focus()
+  showToast(app, '请先修正节点配置中的格式错误', 'error')
+  return true
+}
+
 async function ensureSaved(app, workflow, action) {
-  const invalid = workflow === app.state.workflow && app.rootEl.querySelector('[data-sidebar] .invalid')
-  if (invalid) {
-    invalid.focus()
-    showToast(app, '请先修正节点配置中的格式错误', 'error')
-    return false
-  }
+  if (hasInvalidFields(app, workflow)) return false
   if (workflow.edit?.error?.retryable) workflow.edit.error = null
   while (workflow.edit && !workflow.edit.error) await flushAutosave(app, workflow)
+  if (workflow.invalidFields?.size && hasInvalidFields(app, workflow)) return false
   if (workflow.edit?.error) {
     showToast(app, `无法${action}，当前改动未保存：${workflow.edit.error.message}`, 'error')
     return false

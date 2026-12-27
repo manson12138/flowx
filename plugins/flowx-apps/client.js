@@ -17,6 +17,7 @@ const CSS = `
 .fx-apps-row { display: flex; align-items: center; gap: 14px; padding: 18px 0; }
 .fx-apps-row + .fx-apps-row { border-top: 1px solid var(--fx-border); }
 .fx-apps-icon { flex: none; width: 42px; height: 42px; object-fit: contain; }
+.fx-apps-icon[src="/api/apps/github/icon"] { background: #fff; border-radius: 50%; }
 .fx-apps-info { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .fx-apps-info strong { font-size: 15px; font-weight: 600; }
 .fx-apps-info p { margin: 2px 0 0; font-size: 13px; }
@@ -259,7 +260,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       if (app.qr && app.token && app.method) {
         form.append(el('p', '', '连接方式 · ' + ({ qr: '扫码', token: '访问令牌', oauth: 'OAuth 网页授权' })[app.method]))
       }
-      if ((app.qr && app.method === 'qr') || app.method === 'local' || (app.method === 'token' && app.token)) {
+      if (app.device || (app.qr && app.method === 'qr') || app.method === 'local' || (app.method === 'token' && app.token)) {
         form.append(button('重新检测', 'fx-apps-wide', () => change(app, 'probe')))
       }
       actions.append(button('断开连接', 'fx-btn-danger', () => showDialog(app, 'disconnect')),
@@ -558,7 +559,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     return { ok: response.ok, result, headers: response.headers }
   }
 
-  async function waitForAuthorization(app, { ticket, url }) {
+  async function waitForAuthorization(app, { ticket, url, userCode }) {
     const title = h('h2', { id: 'fx-apps-dialog-title', text: '连接 ' + app.name })
     const hint = el('p', '', (url ? '请登录 ' : '请在系统默认浏览器中登录 ') + app.name
       + ' 并确认授权。完成后，连接状态会自动更新。')
@@ -571,6 +572,10 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       actions.replaceChildren()
       hint.textContent = '正在取消授权…'
       wake?.()
+    }
+    if (userCode) {
+      hint.textContent = '请在 GitHub 输入以下一次性代码，确认应用为 Flowx Marketplace。只在本人发起连接时使用。'
+      hint.append(el('h2', '', userCode), el('span', '', app.description))
     }
     actions.append(button('取消授权', '', cancelAuthorization))
     if (url) actions.append(externalLink(url, '前往授权', 'fx-btn fx-btn-primary'))

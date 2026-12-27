@@ -1,0 +1,145 @@
+import type { Context } from '@flowx/kernel'
+import {
+  checkWorkflow, commitGraphSave, externalTriggerIds, inspectCanvas, planGraphSave, setWorkflowTriggers,
+  type DefinitionRecord, type SaveGraphSpec,
+} from '@flowx/runtime'
+import type { Args, Approve } from '../types.ts'
+import { fields, id, preview } from './helpers.ts'
+
+function snapshot(ctx: Context, record: DefinitionRecord) {
+  const { id, revision, title, description } = record
+  return { id, revision, title, description, triggersEnabled: ctx.definitions.triggersEnabled(id),
+    hasExternalTrigger: externalTriggerIds(ctx).has(id) }
+}
+
+function current(ctx: Context, workflowId: string, revision?: string) {
+  const record = ctx.definitions.get(workflowId, revision)
+  if (!record) throw new Error('Workflow or revision not found')
+  return record
+}
+
+function guard(ctx: Context, workflowId: string) {
+  function version() {
+    const record = ctx.definitions.get(workflowId)
+    return record && JSON.stringify(snapshot(ctx, record))
+  }
+  const expected = version()
+  return () => {
+    if (version() !== expected) throw new Error('Workflow changed. Read it again.')
+  }
+}
+
+export async function start(ctx: Context, key: string, input: unknown, approve: Approve, expectedRevision?: string) {
+  const record = current(ctx, key)
+  if (expectedRevision !== undefined && record.revision !== expectedRevision) throw new Error('Workflow changed. Read it again.')
+  const { incompleteReason, graph } = ctx.definitions.load(record)
+  if (incompleteReason) throw new Error(incompleteReason)
+  const check = guard(ctx, key)
+  await approve('运行工作流', key + ' 将实际执行，可能产生外部副作用。\n' + JSON.stringify({ input, graph }, null, 2))
+  check()
+  return ctx.workflows.start(key, input, { trigger: { type: 'manual', source: 'agent' } })
+}
+
+// Stop waiting after a short interval. A started run belongs to the runtime.
+async function runSaved(ctx: Context, record: DefinitionRecord, input: unknown, approve: Approve, signal: AbortSignal) {
+  let runId: string | undefined
+  try {
+    runId = (await start(ctx, record.id, input, approve, record.revision)).runId
+    const timeout = AbortSignal.timeout(1000)
+    try {
+      await ctx.workflows.waitForIdle(new Set([runId]), AbortSignal.any([signal, timeout]))
+    } catch (error) {
+      if (!timeout.aborted) throw error
+    }
+    signal.throwIfAborted()
+    const view = await ctx.workflows.get(runId)
+    if (!view) throw new Error('Run not found')
+    return { runId, status: view.status, output: preview(view.output), error: preview(view.error, 2048) }
+  } catch (error) {
+    signal.throwIfAborted()
+    return { runId, status: runId ? 'unknown' : 'not_started', error: error instanceof Error ? error.message : 'Run failed' }
+  }
+}
+
+export async function workflow(ctx: Context, action: string, args: Args, approve: Approve, signal: AbortSignal) {
+  const definitions = ctx.definitions
+  const key = id(args.id, 'id')
+  if (action === 'get') {
+    const record = current(ctx, key, args.revision === undefined ? undefined : id(args.revision, 'revision'))
+    const { graph, incompleteReason } = definitions.load(record)
+    return { ...snapshot(ctx, record), graph, incompleteReason }
+  }
+  const previous = definitions.get(key)
+  const check = guard(ctx, key)
+  if (action === 'create') {
+    if (previous) throw new Error('Workflow exists. Use get before update.')
+  } else if (action !== 'validate') {
+    if (!previous || previous.revision !== args.revision) throw new Error('Use get and supply the current revision')
+  }
+  if (action === 'delete' || action === 'triggers') {
+    if (action === 'delete') {
+      await approve('删除工作流', key + ' ' + (previous?.title ?? '') + '\n将删除画布文件，保留运行历史。')
+      check()
+      definitions.deleteGraph(key)
+      return { deleted: key }
+    }
+    if (typeof args.enabled !== 'boolean') throw new Error('enabled must be boolean')
+    await approve(args.enabled ? '开启自动触发' : '关闭自动触发', key + ' ' + (previous?.title ?? ''))
+    check()
+    setWorkflowTriggers(ctx, key, args.enabled)
+    return { id: key, triggersEnabled: args.enabled }
+  }
+  const graph = action === 'update' && args.graph === undefined && previous
+    ? definitions.load(previous).graph : args.graph
+  if (!graph || typeof graph !== 'object' || !('nodes' in graph) || !('edges' in graph) ||
+      !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) throw new Error('Provide complete graph.nodes and graph.edges arrays')
+  if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title must be a string')
+  if (args.description !== undefined && typeof args.description !== 'string') throw new Error('description must be a string')
+  const spec: SaveGraphSpec = { id: key, title: args.title, description: args.description, nodes: graph.nodes, edges: graph.edges }
+  const diagnostics = (definition: ReturnType<typeof inspectCanvas>) => {
+    const check = checkWorkflow(ctx.nodes, definition, { locale: 'en' })
+    const missing = new Set(check.issues.filter(i => i.kind === 'plugin').map(i => i.nodeId))
+    const missingNodes = [...new Set(spec.nodes.filter(n => missing.has(n.id)).map(n => n.type))]
+    return { ...check, missingNodes }
+  }
+  if (action === 'validate') return diagnostics(inspectCanvas(spec))
+  if (args.verify !== undefined && typeof args.verify !== 'boolean') throw new Error('verify must be boolean')
+  const run = args.run
+  if (run !== undefined) {
+    if (!run || typeof run !== 'object' || Array.isArray(run)) throw new Error('run must be an object')
+    fields(run as Args, 'input')
+    if (args.verify === false) throw new Error('Validation is required before execution')
+  }
+  const verify = args.verify || run !== undefined
+  if (Buffer.byteLength(JSON.stringify(spec)) > 126 * 1024) throw new Error('Reduce workflow size to 126 KiB or less')
+  const plan = await planGraphSave(ctx, spec)
+  const info = diagnostics(plan.next)
+  if (verify && (info.issues.length || info.incompleteReason)) return { ok: false, saved: false, ...info }
+  // A new timer must not start just because an agent saved its configuration.
+  const disableTriggers = plan.disableTriggers || (!previous && externalTriggerIds(ctx).has(key)) ||
+    (plan.next.triggers.some(t => t.type !== 'manual') &&
+      (!previous || !definitions.load(previous).triggers.some(t => t.type !== 'manual')))
+  check()
+  await approve(action === 'create' ? '创建工作流' : '更新工作流', [
+    key, disableTriggers && '将关闭自动触发', plan.stop.length && '将停止运行 ' + plan.stop.join(', '),
+    JSON.stringify(spec, null, 2),
+  ].filter(Boolean).join('\n'))
+  check()
+  const latest = await planGraphSave(ctx, spec)
+  signal.throwIfAborted()
+  check()
+  if (latest.disableTriggers !== plan.disableTriggers || JSON.stringify(latest.stop) !== JSON.stringify(plan.stop)) {
+    throw new Error('Active runs changed. Submit again.')
+  }
+  if (verify) {
+    const checked = diagnostics(latest.next)
+    if (checked.issues.length || checked.incompleteReason) return { ok: false, saved: false, ...checked }
+  }
+  const record = await commitGraphSave(ctx, spec, { ...latest, disableTriggers })
+  const saved = { ...snapshot(ctx, record), ...info, stopped: plan.stop.length }
+  if (!run) return saved
+  const result = await runSaved(ctx, record, (run as Args).input, approve, signal)
+  const ok = ['completed', 'running', 'waiting', 'retry_wait'].includes(result.status)
+  return { ...saved, saved: true, run: result, ok }
+}
+

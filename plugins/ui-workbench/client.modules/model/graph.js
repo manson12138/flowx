@@ -8,6 +8,20 @@ export function isLoopNodeType(type) {
   return type === 'flow.loop' || type === 'flow.foreach'
 }
 
+export function nodeOutputs(type) {
+  return type === 'flow.if'
+    ? [
+        { port: 'out:true', edgePort: 'true', label: '是', title: '条件为真 (true) 时走这里' },
+        { port: 'out:false', edgePort: 'false', label: '否', title: '条件为假 (false) 时走这里' },
+      ]
+    : isLoopNodeType(type)
+      ? [
+          { port: 'out:body', edgePort: 'body', label: '循环体', title: '每次迭代执行的 body 分支' },
+          { port: 'out:done', edgePort: 'done', label: '完成', title: '循环结束后的 done 分支' },
+        ]
+      : [{ port: 'out', edgePort: undefined, label: '', title: '拖到目标节点左侧的输入端口' }]
+}
+
 export function nodeCardWidth(type) {
   if (type === 'bash') return 343
   return type.startsWith('trigger.') ? 226 : 264

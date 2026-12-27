@@ -2,17 +2,20 @@ import { h } from '@flowx/client-modules/ui'
 import { flushDrafts, retryAutosaves } from './actions/autosave.js'
 import { commitTitle } from './actions/title.js'
 import { discoverWorkflows } from './actions/sync.js'
-import { connectEvents, refreshRuns } from './actions/runs.js'
+import { connectEvents, needsRunRefresh, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
+import { moveNode } from './actions/graph.js'
+import { revealCanvasControl } from './canvas/viewport.js'
+import { nodeMoves } from './canvas/layout.js'
 import { openHistory } from './actions/history.js'
 import { acceptImports, browseRuns, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
 import { droppedFiles } from './transfer/files.js'
 import { reviewImports } from './transfer/dialog.js'
-import { clearConnection } from './canvas/edges.js'
 import { onClick } from './events/click.js'
 import { onChange, onInput } from './events/forms.js'
 import { onEdgeHover } from './events/hover.js'
 import {
+  cancelGesture,
   onDoubleClick,
   onPointerDown,
   onPointerMove,
@@ -32,6 +35,7 @@ const POLL_MS = 2000
 function onEditorKeyDown(app, event) {
   const { state } = app
   if (event.key !== 'Escape' || event.isComposing || !app.rootEl?.isConnected || document.querySelector('dialog[open]')) return
+  if (app.connectState || app.dragState) return cancelGesture(app)
   if (closeToolbarMenu(app) || closeNodeMenu(app) || closeWorkflowMenu(app, true) || state.history.open) return
   if (state.runPanelOpen) {
     state.runPanelOpen = false
@@ -40,8 +44,7 @@ function onEditorKeyDown(app, event) {
     return
   }
   window.clearTimeout(app.pendingInsert)
-  if (app.connectState) clearConnection(app)
-  else clearSelection(app)
+  clearSelection(app, true)
 }
 
 export function createWorkbench(ctx) {
@@ -145,6 +148,9 @@ export function createWorkbench(ctx) {
     navigation?.appendChild(app.tree)
     if (app.rootEl) {
       // A plugin change may have updated card heights while the canvas was detached.
+      window.clearTimeout(app.runRefreshTimer)
+      app.runRefreshTimer = null
+      app.retryNodes = false
       void refreshNodes(app).catch(() => { app.retryNodes = true })
       if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
       else void refreshRuns(app, { silent: true })
@@ -173,6 +179,15 @@ export function createWorkbench(ctx) {
     listen(root, 'wheel', closeNodeMenu, { passive: true })
     listen(root, 'contextmenu', openNodeMenu)
     listen(root, 'pointerdown', onPointerDown)
+    listen(root, 'focusin', (app, event) => {
+      if (event.target.matches('[data-action="select-node"], .fx-next-step')) revealCanvasControl(app, event.target)
+    })
+    listen(root, 'keydown', (app, event) => {
+      if (!event.target.matches('[data-action="select-node"]') || !Object.hasOwn(nodeMoves, event.key) ||
+          event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+      event.preventDefault()
+      moveNode(app, event.target.closest('.fx-node').dataset.nodeId, event.key)
+    })
     listen(root, 'click', onClick)
     listen(root, 'dblclick', onDoubleClick)
     listen(root, 'pointerover', onEdgeHover)
@@ -188,20 +203,27 @@ export function createWorkbench(ctx) {
     listen(window, 'pointermove', onPointerMove)
     listen(window, 'pointerup', onPointerUp)
     listen(window, 'pointercancel', onPointerUp)
+    listen(root, 'lostpointercapture', (app, event) => {
+      if (event.target === root) onPointerUp(app, event)
+    })
+    listen(window, 'blur', cancelGesture)
     app.ready = loadAll(app)
     if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
     connectEvents(app, () => {
       void refreshNodes(app).catch(() => { app.retryNodes = true })
     })
-    app.pollTimer = window.setInterval(() => {
-      if (!document.hidden) {
-        if (app.retryNodes) {
-          app.retryNodes = false
-          void refreshNodes(app).catch(() => { app.retryNodes = true })
-        }
-        void refreshRuns(app, { silent: true })
+    function poll() {
+      if (!needsRunRefresh(app)) return
+      if (app.retryNodes) {
+        app.retryNodes = false
+        void refreshNodes(app).catch(() => { app.retryNodes = true })
       }
-    }, POLL_MS)
+      void refreshRuns(app, { silent: true })
+    }
+    listen(document, 'visibilitychange', () => {
+      if (!document.hidden) poll()
+    })
+    app.pollTimer = window.setInterval(poll, POLL_MS)
     return root
   }
 

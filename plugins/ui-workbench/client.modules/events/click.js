@@ -1,4 +1,4 @@
-import { addNode, deleteEdge, deleteNode, openNextStep } from '../actions/graph.js'
+import { addNode, createEdge, deleteEdge, deleteNode, moveNode, openNextStep } from '../actions/graph.js'
 import { closeHistory, openHistory, refreshHistoryDetail } from '../actions/history.js'
 import {
   historyClearSelection,
@@ -10,7 +10,7 @@ import {
   selectHistoryNode,
 } from '../actions/playback.js'
 import { refreshRuns } from '../actions/runs.js'
-import { clearSelection, selectNode } from '../actions/selection.js'
+import { clearSelection, focusNode, selectEdge, selectNode } from '../actions/selection.js'
 import {
   browseRuns,
   cancelRun,
@@ -33,7 +33,7 @@ import { fitView, revealSelectedNode, worldEl } from '../canvas/viewport.js'
 import { selectedEdge, selectedNode } from '../model/graph.js'
 import { editNode, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
-import { renderSidebarOnly } from '../views/inspector.js'
+import { renderSidebarOnly, toggleNodeHelp } from '../views/inspector.js'
 import { closeWorkflowMenu } from '../views/workflow-tree.js'
 import { closeToolbarMenu } from '../views/world.js'
 
@@ -116,6 +116,20 @@ export async function onClick(app, event) {
     await cloneWorkflow(app, actionEl.dataset.id)
   } else if (action === 'delete-workflow') {
     await deleteWorkflow(app, actionEl.dataset.id)
+  } else if (action === 'select-node') {
+    selectNode(app, actionEl.closest('.fx-node').dataset.nodeId)
+    revealSelectedNode(app)
+    app.rootEl.querySelector('.fx-node-controls summary')?.focus({ preventScroll: true })
+  } else if (action === 'move-node') {
+    moveNode(app, state.selectedNodeId, actionEl.dataset.direction)
+  } else if (action === 'inspect-edge') {
+    selectEdge(app, actionEl.dataset.id)
+    app.rootEl.querySelector('.fx-back-btn')?.focus({ preventScroll: true })
+  } else if (action === 'connect-node') {
+    const to = actionEl.parentElement.querySelector('.fx-dropdown').value
+    if (createEdge(app, state.selectedNodeId, to, actionEl.dataset.fromPort)) {
+      app.rootEl.querySelector('.fx-back-btn')?.focus({ preventScroll: true })
+    }
   } else if (action === 'next-step') {
     const card = actionEl.closest('.fx-node')
     if (!(card instanceof HTMLElement)) return
@@ -150,10 +164,7 @@ export async function onClick(app, event) {
     const search = app.rootEl.querySelector('[data-palette-search]')
     if (search) search.focus()
   } else if (action === 'toggle-help') {
-    const id = state.selectedNodeId
-    if (!id) return
-    state.helpNodeId = state.helpNodeId === id ? null : id
-    renderSidebarOnly(app)
+    toggleNodeHelp(state, actionEl)
   } else if (action === 'fit') {
     fitView(app)
   } else if (action === 'toggle-runpanel') {
@@ -170,9 +181,11 @@ export async function onClick(app, event) {
   } else if (action === 'delete-node') {
     deleteNode(app, actionEl.dataset.node)
   } else if (action === 'delete-edge') {
-    deleteEdge(app, selectedEdge(state))
+    const edge = selectedEdge(state)
+    deleteEdge(app, edge)
+    focusNode(app, edge?.from)
   } else if (action === 'back') {
-    clearSelection(app)
+    clearSelection(app, true)
   } else if (action === 'reload') {
     void loadAll(app)
   }

@@ -148,6 +148,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
               if (!current || chatId || section === 'queue') select(p.id)
             }, [icon(expanded ? 'open' : 'folder'), scrollTitle(p.name)], {
               className: 'ag-label', 'aria-expanded': !!expanded, title: undefined,
+              'aria-label': p.name + '，' + p.cwd,
               ref(node) { if (node) titleDetails.set(node, () => [['项目目录', p.cwd]]) },
             }),
             !p.self && button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),

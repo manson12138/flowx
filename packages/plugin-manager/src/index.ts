@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import {
   cpSync,
   existsSync,
@@ -27,10 +27,16 @@ import { MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, packPlugin } from './transfer.ts'
 import { isNewer } from './version.ts'
 import { pauseDisabledWorkflows, stopPlan, stopWorkflows } from './workflows.ts'
 
-export { isNewer }
+export { isNewer, registrations, parseUploadedFiles, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES }
+export { validVersion } from './version.ts'
 const execFileAsync = promisify(execFile)
 
 type PluginManifest = ReturnType<typeof readPluginManifest>
+
+interface Verification {
+  approve(detail: string): Promise<boolean>
+  expected?: unknown
+}
 
 export type PluginSource = 'system' | 'external' | 'installed'
 
@@ -83,6 +89,7 @@ interface Review {
 }
 
 export interface PluginInstaller {
+  submissionSources(): Array<{ name: string; source: PluginSource; dir: string }>
   exportForNodes(types: string[]): ReturnType<typeof packPlugin>[]
   installedVersions(): Map<string, string>
   installDirectory(
@@ -532,6 +539,8 @@ class PluginManager {
     }
   }
 
+  private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal?: AbortSignal): Promise<InstallResult>
+  private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal: AbortSignal, review: Review): Promise<InstallResult | Preview>
   private async finalizeStagedPlugin(
     stagingRoot: string, stagedDir: string, signal?: AbortSignal, review: Review = {},
   ): Promise<InstallResult | Preview> {
@@ -703,44 +712,69 @@ class PluginManager {
   async develop(
     action: 'check' | 'test' | 'install' | 'reload', name: string, node: string | undefined, input: unknown,
     signal: AbortSignal, approve: (detail: string) => Promise<boolean>,
+    verify?: Verification,
   ) {
-    if (!['check', 'test', 'install', 'reload'].includes(action) || !pluginNamePattern.test(name)) throw new Error('无效的插件名')
-    if (this.system.some(item => item.name === name)) throw new Error('系统插件不可修改')
+    if (!['check', 'test', 'install', 'reload'].includes(action) || !pluginNamePattern.test(name)) throw new Error('Invalid plugin name')
+    if (this.system.some(item => item.name === name)) throw new Error('System plugins cannot be modified')
     const external = this.externalManifests().find(item => item.name === name)
-    if (external && action === 'install') throw new Error('不能覆盖配置的外部插件')
+    if (external && action === 'install') throw new Error('Cannot overwrite a configured external plugin')
     const source = external?.dir ?? join(this.dataDir, 'plugin-dev', name)
     if (!external && realpathSync(source) !== join(realpathSync(this.dataDir), 'plugin-dev', name)) {
-      throw new Error('开发目录不能使用链接')
+      throw new Error('Plugin source must not be a symlink')
     }
     return this.withStaging(async (staging, dir) => {
       copyRevision(source, dir)
       const manifest = validateStagedPlugin(dir)
-      if (manifest.name !== name) throw new Error('插件目录与清单名称不匹配')
+      if (manifest.name !== name) throw new Error('Plugin directory and manifest names differ')
       if (action === 'check') return probePlugin(dir, 'check', { signal })
       const testing = action === 'test'
-      if (!testing && manifest.entry && !manifest.hotReload) throw new Error('该主机插件需通过插件页安装并重启')
-      const detail = testing ? '在临时进程中测试' + (node ? '节点 ' + node : '插件') :
-        action === 'install' ? '安装并加载插件' : external ? '重新加载外部插件' : '覆盖已安装副本并重新加载插件'
-      if (!await approve(detail + ' ' + name + ' v' + manifest.version + '\n' + source +
-          '\n插件代码可访问本机文件和网络。仅允许可信代码。')) throw new Error('用户未批准操作')
-      signal.throwIfAborted()
-      if (testing) return probePlugin(dir, 'test', { signal, node, input })
-      return this.exclusive(async () => {
+      if (!testing && manifest.entry && !manifest.hotReload) throw new Error('Use the Plugins page to install this host plugin and restart')
+      const confirm = async (ask: typeof approve, detail: string) => {
+        signal.throwIfAborted()
+        if (!await ask(detail + ' ' + name + ' v' + manifest.version + '\n' + source +
+            '\n插件代码可访问本机文件和网络。仅允许可信代码。')) throw new Error('User declined the action')
+        signal.throwIfAborted()
+      }
+      // Keep one immutable source snapshot across both reviews. The test worker
+      // gets its own copy. The publication path still performs its final checks.
+      if (verify && !testing) {
+        if (node && (input === undefined || verify.expected === undefined)) throw new Error('Supply input and expected output')
+        const check = await probePlugin(dir, 'check', { signal })
+        if (!check.ok) return check
+      }
+      let output: unknown
+      if (testing || verify) {
+        await confirm(verify?.approve ?? approve, '在临时进程中测试' + (node ? '节点 ' + node : '插件'))
+        const report = await probePlugin(dir, 'test', { signal, node, input })
+        if (testing || !report.ok) return report
+        output = report.output
+        if (node && !isDeepStrictEqual(output, verify?.expected)) {
+          return { ok: false, phase: 'compare', plugin: name, node, output, error: 'Node output differs from expected. Publication stopped.' }
+        }
+      }
+      await confirm(approve, action === 'install' ? '安装并加载插件' :
+        external ? '重新加载外部插件' : '覆盖已安装副本并重新加载插件')
+      const published = await this.exclusive(async () => {
         const existing = this.list().plugins.find(p => p.name === name)
         if (external) {
           if (!this.revisions.hasRevision(name) || existing?.source !== 'external' || !existing.enabled || !manifest.hotReload) {
-            throw new Error('仅能重载运行中且声明 hotReload 的外部主机插件')
+            throw new Error('External host plugin must be active and declare hotReload')
           }
           await this.revisions.change(name, manifest, () => {}, { signal, installedDir: source })
           this.external = undefined
           return { ok: true, plugin: name, active: true, restartRequired: false }
         }
         if (action === 'install' ? !!existing : existing?.source !== 'installed' || !existing.active) {
-          throw new Error('安装仅限新插件，重载仅限运行中的已安装插件')
+          throw new Error('Install requires a new plugin. Reload requires an active installed plugin.')
         }
-        if (!this.describe(manifest, 'installed').enabled) throw new Error('插件未获准启用')
+        if (!this.describe(manifest, 'installed').enabled) throw new Error('Plugin is not permitted to start')
         return this.finalizeStagedPlugin(staging, dir, signal)
       })
+      const active = 'installedDir' in published ? published.plugin.active : published.active
+      const entry = node && verify ? this.ctx.nodes?.entry(node) : undefined
+      return { ok: true, plugin: name, active, restartRequired: published.restartRequired,
+        ...verify && { checked: true, tested: true, clientRegistered: !!this.ctx.clientModules?.entry(name),
+          ...node && { node, output, nodeRegistered: entry?.plugin === name && !entry.unavailable } } }
     })
   }
 
@@ -773,19 +807,25 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     return result
   })
   ctx.provide('pluginInstaller', {
+    submissionSources: () => manager.list().plugins.map(({ name, source, dir }) => ({ name, source, dir })),
     exportForNodes: types => manager.exportForNodes(types),
     installedVersions: () => new Map(manager.list().plugins.filter(p => p.source === 'installed').map(p => [p.name, p.version])),
     installDirectory: (dir, expected, signal, review) => change(() =>
       manager.installDirectory(dir, expected, operation(signal), review)),
   } satisfies PluginInstaller)
   ctx.provide('pluginDev', {
+    // Public metadata only. Development paths remain scoped to a selected external plugin.
+    catalog: () => manager.list().plugins.map(({ name, version, description, source, enabled, active,
+      hasHostEntry, hasClient, hotReloadable }) => ({
+      name, version, description: description.slice(0, 256), source, enabled, active, hasHostEntry, hasClient, hotReloadable,
+    })),
+    sourceRoot: join((rawConfig as PluginManagerConfig).dataDir, 'plugin-dev'),
     list: () => manager.developmentCatalog(),
     async run(action: Parameters<PluginManager['develop']>[0], name: string, node: string | undefined, input: unknown,
-      signal: AbortSignal, approve: (detail: string) => Promise<boolean>) {
-      const result = await manager.develop(action, name, node, input, operation(signal), approve)
+      signal: AbortSignal, approve: (detail: string) => Promise<boolean>, verify?: Verification) {
+      const result = await manager.develop(action, name, node, input, operation(signal), approve, verify)
       if ('restartRequired' in result) ctx.emit('flowx/plugins-changed')
-      if (!('installedDir' in result)) return result
-      return { ok: true, plugin: name, active: result.plugin.active, restartRequired: result.restartRequired }
+      return result
     },
   })
   ctx.server.route('GET', '/api/plugins/:name/export', request => {

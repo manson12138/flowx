@@ -1,0 +1,6 @@
+{
+  "name": "flowx-discovery",
+  "version": "0.1.0",
+  "description": "按需发现运行时能力、开发规范和工具",
+  "entry": "./src/index.ts"
+}

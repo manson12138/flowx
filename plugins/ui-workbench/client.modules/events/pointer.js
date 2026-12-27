@@ -1,7 +1,7 @@
 import { beginConnect, endConnect, updateTempEdge } from './connection.js'
 import { deleteEdge } from '../actions/graph.js'
 import { clearActiveSelection, selectEdge, selectNode } from '../actions/selection.js'
-import { drawEdges } from '../canvas/edges.js'
+import { positionCard } from '../canvas/edges.js'
 import { applyTransform, canvasEl, clamp, followLiveStep, revealSelectedNode, setZoom } from '../canvas/viewport.js'
 import { activeGraph, nodeById } from '../model/graph.js'
 import { scheduleAutosave } from '../actions/autosave.js'
@@ -18,11 +18,13 @@ function beginPan(app, event, canvas) {
   const { state } = app
   app.dragState = {
     kind: 'pan',
+    pointerId: event.pointerId,
     canvas,
     startX: event.clientX,
     startY: event.clientY,
     panX: state.panX,
     panY: state.panY,
+    fitOnPanelClose: state.fitOnPanelClose,
     moved: false,
   }
   canvas.classList.add('panning')
@@ -43,10 +45,10 @@ export function onDoubleClick(app, event) {
 export function onPointerDown(app, event) {
   const { state } = app
   if (!app.rootEl || event.button !== 0 || event.ctrlKey) return
-  if (app.connectState || (!state.history.open && !state.draft)) return
+  if (app.dragState || app.connectState || event.isPrimary === false || (!state.history.open && !state.draft)) return
   const target = event.target
   if (!(target instanceof Element)) return
-  if (target.closest('[data-action], .fx-step-picker, .fx-terminal')) return
+  if (target.closest('[data-action]:not([data-action="select-node"]), .fx-step-picker, .fx-terminal')) return
   if (target.closest('.fx-topbar, .fx-sidebar, .fx-runpanel, .fx-zoom-bar, .fx-playbar')) return
 
   const canvas = target.closest('.fx-canvas')
@@ -70,7 +72,7 @@ export function onPointerDown(app, event) {
   const edgeEl = target.closest('[data-edge-id]')
   if (edgeEl) {
     event.preventDefault()
-    selectEdge(app, edgeEl.getAttribute('data-edge-id'), event.clientX)
+    selectEdge(app, edgeEl.getAttribute('data-edge-id'), event.clientX, event.clientY)
     return
   }
   const nodeEl = target.closest('.fx-node')
@@ -80,6 +82,7 @@ export function onPointerDown(app, event) {
     event.preventDefault()
     app.dragState = {
       kind: 'node',
+      pointerId: event.pointerId,
       node,
       nodeEl,
       startX: event.clientX,
@@ -94,28 +97,31 @@ export function onPointerDown(app, event) {
   if (canvas) beginPan(app, event, canvas)
 }
 
+function dragPosition(drag, event, zoom) {
+  return {
+    x: Math.round(drag.initial.x + (event.clientX - drag.startX) / zoom),
+    y: Math.round(drag.initial.y + (event.clientY - drag.startY) / zoom),
+  }
+}
+
 export function onPointerMove(app, event) {
   const { state } = app
+  if ((app.connectState || app.dragState)?.pointerId !== event.pointerId) return
   if (app.connectState) {
     updateTempEdge(app, event.clientX, event.clientY)
     return
   }
   if (!app.dragState) return
   if (app.dragState.kind === 'node') {
-    const dx = (event.clientX - app.dragState.startX) / state.zoom
-    const dy = (event.clientY - app.dragState.startY) / state.zoom
-    if (!app.dragState.moved && Math.abs(event.clientX - app.dragState.startX) + Math.abs(event.clientY - app.dragState.startY) > 2) {
-      app.dragState.moved = true
-    }
-    if (!app.dragState.moved) return
+    const drag = app.dragState
+    if (!drag.moved && Math.abs(event.clientX - drag.startX) + Math.abs(event.clientY - drag.startY) <= 2) return
+    drag.moved = true
     // Preview in the DOM so a pending field save can't capture a partial drag.
-    app.dragState.position = {
-      x: Math.round(app.dragState.initial.x + dx),
-      y: Math.round(app.dragState.initial.y + dy),
-    }
-    app.dragState.nodeEl.style.left = `${app.dragState.position.x}px`
-    app.dragState.nodeEl.style.top = `${app.dragState.position.y}px`
-    drawEdges(app)
+    drag.position = dragPosition(drag, event, state.zoom)
+    drag.frame ??= window.requestAnimationFrame(() => {
+      drag.frame = null
+      if (app.dragState === drag && app.rootEl?.contains(drag.nodeEl)) positionCard(app, drag.nodeEl, drag.position)
+    })
   } else if (app.dragState.kind === 'pan') {
     const dx = event.clientX - app.dragState.startX
     const dy = event.clientY - app.dragState.startY
@@ -128,6 +134,7 @@ export function onPointerMove(app, event) {
 }
 
 export function onPointerUp(app, event) {
+  if ((app.connectState || app.dragState)?.pointerId !== event.pointerId) return
   if (app.connectState) {
     endConnect(app, event)
     return
@@ -136,15 +143,14 @@ export function onPointerUp(app, event) {
   const current = app.dragState
   app.dragState = null
   if (current.kind === 'node') {
+    if (current.frame != null) window.cancelAnimationFrame?.(current.frame)
     current.nodeEl.classList.remove('dragging')
     if (!app.rootEl?.contains(current.nodeEl)) return
     if (current.moved) {
-      const { initial, position } = current
-      if (event.type === 'pointercancel') {
-        current.nodeEl.style.left = `${initial.x}px`
-        current.nodeEl.style.top = `${initial.y}px`
-        drawEdges(app)
-      } else if (position.x !== initial.x || position.y !== initial.y) {
+      const { initial } = current
+      const position = event.type === 'pointerup' ? dragPosition(current, event, app.state.zoom) : initial
+      positionCard(app, current.nodeEl, position)
+      if (position.x !== initial.x || position.y !== initial.y) {
         current.node.position = position
         scheduleAutosave(app)
       }
@@ -154,9 +160,22 @@ export function onPointerUp(app, event) {
     }
   } else if (current.kind === 'pan') {
     current.canvas.classList.remove('panning')
-    if (!current.moved) clearActiveSelection(app)
+    if (event.type !== 'pointerup') {
+      app.state.panX = current.panX
+      app.state.panY = current.panY
+      app.state.fitOnPanelClose = current.fitOnPanelClose
+      applyTransform(app)
+    } else if (!current.moved) clearActiveSelection(app)
     else followLiveStep(app)
   }
+}
+
+export function cancelGesture(app) {
+  const gesture = app.connectState || app.dragState
+  if (!gesture) return
+  const { pointerId } = gesture
+  onPointerUp(app, { type: 'pointercancel', pointerId })
+  if (app.rootEl.hasPointerCapture?.(pointerId)) app.rootEl.releasePointerCapture(pointerId)
 }
 
 export function onWheel(app, event) {

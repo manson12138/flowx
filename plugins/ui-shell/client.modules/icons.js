@@ -144,25 +144,10 @@ function rssIcon() {
   }
 }
 
-function githubIcon() {
-  const trunk = path('M6 8v8M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0m0 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0')
-  const branch = path('M6 14c0-6 12-1 12-6', { 'stroke-dasharray': 20 })
-  const commit = path('M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0', { style: { transformOrigin: '18px 5px' } })
-  return {
-    node: svg(trunk, branch, commit),
-    play: () => [
-      branch.animate({ strokeDashoffset: [20, 0] }, { duration: 380, easing: 'ease-in-out' }),
-      commit.animate({ transform: ['scale(0)', 'scale(1.3)', 'scale(1)'] },
-        { duration: 300, delay: 290, fill: 'backwards', easing: 'ease-out' }),
-    ],
-  }
-}
-
 export function pageIcon(owner, id, iconPath, icon) {
   if (owner === 'flowx-agent' && id === 'agent') return agentIcon()
   if (owner === 'flowx-apps' && id === 'apps') return appsIcon()
   if (owner === 'flowx-city-weather' && id === 'city-weather' && iconPath) return weatherIcon(iconPath)
   if (owner === 'flowx-rss' && id === 'rss') return rssIcon()
-  if (owner === 'flowx-github' && id === 'github') return githubIcon()
   return { node: iconPath ? navIcon(iconPath) : icon }
 }

@@ -1,0 +1,457 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import type { Context } from '@flowx/kernel'
+import type { DiscoverySession, SessionOptions } from '../packages/discovery/src/types.ts'
+import { development } from '../packages/discovery/src/providers/plugins.ts'
+import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
+import { probePlugin } from '../packages/host/src/index.ts'
+import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { makeTempDir, sleep } from './helpers.ts'
+
+function open(ctx: Context, options: Partial<SessionOptions> = {}) {
+  const session = ctx.discovery!.session({ signal: new AbortController().signal, scope: 'manage',
+    async approve() { assert.fail('unexpected approval') }, ...options })
+  const [search, read, call] = session.tools
+  async function invoke(tool: typeof read, data: object, success = true) {
+    const result = await tool.execute(data)
+    assert.equal(result.success, success, result.text)
+    return success ? JSON.parse(result.text) : result.text
+  }
+  return {
+    session,
+    search: (args = {}) => invoke(search, args),
+    read: (id: string, ok = true, args = {}) => invoke(read, { id, args }, ok),
+    call: (id: string, args = {}, ok = true) => invoke(call, { id: 'action:' + id, args }, ok),
+  }
+}
+
+test('discovery is independent of Agent and initialization never enumerates the runtime or reads skills', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  assert.equal(ctx.agents, undefined)
+  const spies = [t.mock.method(ctx.kernel, 'pluginServices'), t.mock.method(ctx.nodes, 'entries'),
+    t.mock.method(development(ctx)!, 'catalog'), t.mock.method(ctx.definitions, 'list')]
+  async function definitions() {
+    const { session } = open(ctx)
+    assert.ok(Buffer.byteLength(session.instructions) <= 650)
+    await withRuntimeMcp(session, async server => {
+      const rpc = async (method: string) => {
+        const res = await fetch(server.url, { method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method }) })
+        return (await res.json()).result
+      }
+      const info = await rpc('initialize')
+      assert.equal(info.instructions, session.instructions)
+      const { tools } = await rpc('tools/list')
+      assert.deepEqual(tools.map((tool: any) => tool.name), ['flowx_search', 'flowx_read', 'flowx_call'])
+      assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 1600)
+      assert.doesNotMatch(JSON.stringify([info, tools]), /\p{Script=Han}|Bearer |private|injected|ctx\.nodes|plugin\.json/u)
+    })
+    return JSON.stringify([session.instructions, session.tools])
+  }
+  const initial = await definitions()
+  for (let index = 0; index < 100; index++) ctx.plugin({
+    name: 'injected-' + index, inject: ['discovery'], apply(api) {
+      api.discovery!.register({ name: 'example', description: 'injected' })
+    },
+  })
+  assert.equal(await definitions(), initial)
+  assert.ok(spies.every(spy => !spy.mock.callCount()))
+  const d = open(ctx, { scope: 'read' })
+  const result = await d.search({ kind: 'capability', offset: 30 })
+  assert.equal(result.total, 100)
+  assert.equal(result.nextOffset, 60)
+  assert.equal((await d.read('plugin:flowx-runtime')).host[0].provides[0], 'workflows')
+  assert.equal((await d.read('node:human.confirm')).inputSchema.required[0], 'question')
+  assert.equal((await d.read('trigger:trigger.schedule')).available, false)
+  assert.equal((await d.read('action:workflow.validate')).inputSchema.properties.graph.type, 'object')
+  assert.ok(!(await d.read('skill:workflow-development')).operations.some((s: string) => s.includes('create')))
+  await d.read('skill:../../config', false)
+  await d.call('workflow.create', {}, false)
+})
+
+test('real plugin install and removal refresh nodes, manifests and registered actions in an open session', async t => {
+  const { host: { ctx }, dataDir, url } = await hostFor(t, { enabledPlugins: null })
+  const name = 'fixture-upper'
+  const dir = join(dataDir, 'plugin-dev', name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1.0.0', entry: './index.mjs', hotReload: true }))
+  writeFileSync(join(dir, 'index.mjs'), `
+    export const inject = ['nodes', 'discovery']
+    export function apply(ctx) {
+      if (ctx.discovery.session) throw Error('hot plugin gained a session')
+      const z = ctx.nodes.z
+      const input = z.strictObject({ text: z.string() })
+      ctx.nodes.register({name:'fixture.upper',effect:'pure',input,output:input,execute: v => v})
+      ctx.discovery.register({ name: 'upper', description: 'uppercase', operation: {
+        input, execute: ({text}) => ({ text: text.toUpperCase(), apiKey: 'private-value' }),
+      } })
+    }`)
+  const approvals: string[] = []
+  const d = open(ctx, { reviewed: true, async approve(title) { approvals.push(title); return true } })
+  const key = name + '/upper'
+  await d.read('node:fixture.upper', false)
+  const probe = await d.call('plugin.test', { name, node: 'fixture.upper', input: { text: 'hi' } })
+  assert.deepEqual(probe.output, { text: 'hi' })
+  assert.match(probe.next, /Omit verify/)
+  assert.deepEqual(approvals.splice(0), ['测试插件'])
+  await d.call('plugin.install', { name })
+  assert.equal((await d.read('plugin:' + name)).active, true)
+  assert.equal((await d.read('node:fixture.upper')).plugin, name)
+  assert.equal((await d.search({ query: 'uppercase', kind: 'capability' })).total, 1)
+  assert.deepEqual((await d.read('action:' + key)).inputSchema.required, ['text'])
+  await d.call(key, { bad: true }, false)
+  const result = await d.call(key, { text: 'hi' })
+  assert.equal(result.text, 'HI')
+  assert.doesNotMatch(JSON.stringify(result), /private-value/)
+  assert.equal(approvals.length, 2)
+  await open(ctx, { scope: 'read' }).call(key, {}, false)
+  const response = await url('/api/plugins/remove', { method: 'POST', body: { name } })
+  assert.equal(response.status, 200, await response.text())
+  for (const id of ['node:fixture.upper', 'plugin:' + name, 'capability:' + key, 'action:' + key]) await d.read(id, false)
+  await d.call(key, { text: 'hi' }, false)
+  assert.equal(approvals.length, 2)
+})
+
+test('release guides and templates load on demand and pass isolated plugin checks', async t => {
+  const { host: { ctx }, dataDir } = await hostFor(t)
+  const d = open(ctx)
+  for (const entry of (await d.search({ kind: 'skill' })).items) {
+    const guide = await d.read(entry.id)
+    assert.doesNotMatch(guide.content, /\p{Script=Han}/u)
+    assert.match(guide.content, /^---\nname: /)
+    if (entry.id === 'skill:plugin-development') assert.equal(guide.sourceRoot, join(dataDir, 'plugin-dev'))
+    if (entry.id === 'skill:workflow-development') {
+      const example = JSON.parse(guide.content.match(/^    (\{.*\})$/m)![1])
+      const { id, graph } = example.args
+      const [start, end] = graph.nodes
+      assert.ok(end.position.x - start.position.x >= 320)
+      assert.deepEqual((await d.call('workflow.validate', { id, graph })).issues, [])
+    }
+  }
+  for (const kind of ['reference', 'action']) {
+    for (const entry of (await d.search({ kind })).items) {
+      const resource = await d.read(entry.id)
+      if (kind === 'reference') assert.ok(resource.content.length)
+      assert.doesNotMatch(JSON.stringify(resource), /\p{Script=Han}/u)
+    }
+  }
+  for (const template of ['node-plugin', 'page-plugin', 'mixed-plugin']) {
+    const dir = makeTempDir()
+    const { files } = await d.read('template:' + template)
+    assert.doesNotMatch(JSON.stringify(files), /\p{Script=Han}/u)
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), String(text))
+    assert.ok((await probePlugin(dir, 'check')).ok)
+    const result = await probePlugin(dir, 'test', template === 'node-plugin' ? { node: 'my.upper', input: { text: 'hi' } } : {})
+    assert.ok(result.ok, result.error)
+    if (template === 'node-plugin') assert.deepEqual(result.output, { text: 'HI' })
+    if (template === 'mixed-plugin') assert.deepEqual(result.routes, ['GET /api/my-greeting'])
+  }
+})
+
+test('plugin development reads exactly the requested live plugin and template without scanning nodes', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const dev = t.mock.method(development(ctx)!, 'catalog')
+  const nodes = t.mock.method(ctx.nodes, 'entries')
+  const d = open(ctx, { scope: 'read' })
+  const key = 'skill:plugin-development'
+  const basic = await d.read(key)
+  assert.equal(basic.files, undefined)
+  assert.equal(basic.existing, undefined)
+  assert.equal(dev.mock.callCount(), 0)
+  for (const type of ['node', 'page', 'mixed']) {
+    const guide = await d.read(key, true, { name: 'new-plugin', type })
+    assert.equal(guide.existing, null)
+    assert.deepEqual(guide.files, (await d.read('template:' + type + '-plugin')).files)
+    assert.deepEqual(guide.operations, [])
+  }
+  const system = await d.read(key, true, { name: 'flowx-runtime' })
+  assert.equal(system.existing.source, 'system')
+  assert.equal(system.existing.sourceDir, undefined)
+  assert.equal(system.files, undefined)
+  assert.equal(dev.mock.callCount(), 4)
+  assert.equal(nodes.mock.callCount(), 0)
+  await d.read(key, false, { type: '../../page' })
+  await d.read(key, false, { path: 'plugin.json' })
+  await d.read('skill:workflow-development', false, { type: 'page' })
+})
+
+test('workflow skill resolves requested schemas once and distinguishes missing types from an existing graph', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const d = open(ctx, { scope: 'read' })
+  const key = 'skill:workflow-development'
+  const name = 'sample'
+  const args = { name, nodes: ['human.confirm', 'node:human.confirm', 'trigger.manual', 'not-present'] }
+  const spy = t.mock.method(ctx.nodes, 'entries')
+  const guide = await d.read(key, true, args)
+  assert.equal(guide.existing, null)
+  assert.equal(spy.mock.callCount(), 1)
+  assert.equal(guide.schemas.length, 3)
+  assert.deepEqual(guide.schemas[0].inputSchema.required, (await d.read('node:human.confirm')).inputSchema.required)
+  const brief = await d.read(key, true, { nodes: ['manual', 'foreach', 'flow.foreach', 'if', 'delay'] })
+  assert.deepEqual(brief.schemas.map((s: any) => s.type), ['trigger.manual', 'flow.foreach', 'flow.if', 'delay'])
+  assert.doesNotMatch(JSON.stringify(brief), /\p{Script=Han}/u)
+  assert.equal(brief.schemas[2].inputSchema.properties.operator.default, 'truthy')
+  assert.equal(brief.schemas[3].inputSchema.properties.durationMs.minimum, 0)
+  ctx.plugin({ name: 'fixture-names', inject: ['nodes'], apply(api) {
+    for (const name of ['other.if', 'other.delay']) {
+      const input = api.nodes.z.object({ title: api.nodes.z.string().describe('保留原文') })
+      api.nodes.register({ name, effect: 'pure', input, output: input, execute: v => v })
+    }
+  } })
+  const ambiguous = await d.read(key, true, { nodes: ['if', 'delay', 'other.if'] })
+  assert.deepEqual(ambiguous.schemas[0], { type: 'if', available: false })
+  assert.equal(ambiguous.schemas[1].type, 'delay')
+  assert.equal(ambiguous.schemas[2].inputSchema.properties.title.description, '保留原文')
+  assert.deepEqual(guide.schemas[1].configSchema, (await d.read('trigger:trigger.manual')).configSchema)
+  assert.deepEqual(guide.schemas[2], { type: 'not-present', available: false })
+  assert.equal((await d.read(key)).schemas, undefined)
+  await d.read(key, false, { nodes: 'flow.if' })
+  await d.read(key, false, { nodes: Array(13).fill('delay') })
+  const record = ctx.definitions.saveGraph({ id: name, nodes: [{ id: 'step', type: 'delay', config: { durationMs: 1 } }], edges: [] })
+  assert.deepEqual((await d.read(key, true, args)).existing, { id: name, revision: record.revision })
+})
+
+test('workflow save and run validates first, asks twice and returns the actual result without replaying the graph', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const id = 'quick'
+  const graph = { nodes: [{ id: 'wait', type: 'delay', config: { durationMs: -1 } }], edges: [] }
+  const approvals: string[] = []
+  const d = open(ctx, { async approve(title) { approvals.push(title); return true } })
+  const args = { id, graph, run: { input: { ms: 2 } } }
+  const invalid = JSON.parse(await d.call('workflow.create', args, false))
+  assert.equal(invalid.saved, false)
+  assert.equal(invalid.issues[0].field, 'durationMs')
+  assert.doesNotMatch(invalid.issues[0].message, /\p{Script=Han}/u)
+  assert.match(invalid.issues[0].message, /durationMs.*0/)
+  await d.call('workflow.create', { id, graph: { nodes: [], edges: [] }, verify: true }, false)
+  await d.call('workflow.create', { ...args, run: true }, false)
+  await d.call('workflow.create', { ...args, run: { extra: true } }, false)
+  await d.call('workflow.create', { ...args, verify: false }, false)
+  await open(ctx, { scope: 'read' }).call('workflow.create', args, false)
+  assert.deepEqual(approvals, [])
+  assert.equal(ctx.definitions.get(id), undefined)
+  graph.nodes[0].config.durationMs = 1
+  const created = await d.call('workflow.create', args)
+  assert.deepEqual(approvals.splice(0), ['创建工作流', '运行工作流'])
+  assert.equal(created.run.status, 'completed')
+  assert.deepEqual(created.run.output, { durationMs: 1 })
+  const view = await ctx.workflows.get(created.run.runId)
+  assert.equal(view?.revision, created.revision)
+  assert.deepEqual(view?.input, args.run.input)
+  graph.nodes[0].config.durationMs = 2
+  await d.call('workflow.update', { ...args, revision: 'stale' }, false)
+  const updated = await d.call('workflow.update', { ...args, revision: created.revision })
+  assert.deepEqual(updated.run.output, { durationMs: 2 })
+  assert.deepEqual(approvals.splice(0), ['更新工作流', '运行工作流'])
+  await d.call('workflow.update', { id, graph, verify: true, revision: updated.revision })
+  assert.deepEqual(approvals, ['更新工作流'])
+  assert.equal((await ctx.workflows.list()).length, 2)
+})
+
+test('a failed trial returns the saved revision, run ID and error without reporting success', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const graph = { nodes: [{ id: 'step', type: 'delay', config: { durationMs: '{{input.ms}}' } }], edges: [] }
+  const d = open(ctx, { async approve() { return true } })
+  const result = JSON.parse(await d.call('workflow.create', { id: 'trial', graph, run: { input: {} } }, false))
+  assert.equal(result.ok, false)
+  assert.equal(result.saved, true)
+  assert.equal(result.revision, ctx.definitions.get('trial')!.revision)
+  assert.equal(result.run.status, 'failed')
+  assert.match(result.run.error.message, /input.ms/)
+  assert.equal((await ctx.workflows.get(result.run.runId))?.status, 'failed')
+})
+
+test('a saved graph survives refused execution, a revision race or a suspended run', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const graph = { nodes: [{ id: 'step', type: 'human.confirm', config: { question: 'continue?' } }], edges: [] }
+  for (const id of ['declined', 'changed', 'waiting']) {
+    const d = open(ctx, { async approve(title) {
+      if (title === '运行工作流') {
+        if (id === 'declined') return false
+        if (id === 'changed') ctx.definitions.saveGraph({ id, ...graph, title: 'edited' })
+      }
+      return true
+    } })
+    const raw = await d.call('workflow.create', { id, graph, run: {} }, id === 'waiting')
+    const saved = typeof raw === 'string' ? JSON.parse(raw) : raw
+    assert.ok(ctx.definitions.get(id))
+    assert.equal(saved.saved, true)
+    if (id === 'waiting') {
+      assert.equal(saved.run.status, 'waiting')
+      assert.equal((await ctx.workflows.get(saved.run.runId))?.status, 'waiting')
+    } else {
+      assert.equal(saved.run.status, 'not_started')
+      assert.equal((await ctx.workflows.list()).length, 0)
+    }
+  }
+})
+
+test('node publication compares the probe output before approval and reports the live owner', async t => {
+  const { host: { ctx }, dataDir } = await hostFor(t, { enabledPlugins: null })
+  const approvals: string[] = []
+  const d = open(ctx, { reviewed: true, async approve(title) { approvals.push(title); return true } })
+  const name = 'my-upper'
+  const node = 'my.upper'
+  const guide = () => d.read('skill:plugin-development', true, { name, node, type: 'node' })
+  const first = await guide()
+  assert.equal(first.existingNode, null)
+  const dir = join(dataDir, 'plugin-dev', name)
+  mkdirSync(dir, { recursive: true })
+  for (const [file, content] of Object.entries(first.files)) writeFileSync(join(dir, file), String(content))
+  const args = { name, verify: true, node, input: { text: 'hello' }, expected: { text: 'HELLO' } }
+  await d.call('plugin.install', { ...args, verify: false }, false)
+  await d.call('plugin.install', { name, verify: true, node, input: args.input }, false)
+  await d.call('plugin.install', { name, verify: true, expected: args.expected }, false)
+  await open(ctx, { scope: 'read' }).call('plugin.install', args, false)
+  assert.deepEqual(approvals, [])
+  const mismatch = JSON.parse(await d.call('plugin.install', { ...args, expected: {} }, false))
+  assert.equal(mismatch.phase, 'compare')
+  assert.deepEqual(mismatch.output, args.expected)
+  assert.deepEqual(approvals.splice(0), ['测试插件'])
+  assert.equal((await guide()).existing, null)
+  assert.equal(ctx.nodes.entry(node), undefined)
+  const result = await d.call('plugin.install', args)
+  assert.deepEqual(approvals.splice(0), ['测试插件', '安装插件'])
+  assert.equal(result.nodeRegistered, true)
+  assert.deepEqual(result.output, args.expected)
+  assert.deepEqual((await guide()).existingNode, { name: node, plugin: name, available: true })
+  await d.call('plugin.reload', { ...args, input: { text: 42 } }, false)
+  assert.deepEqual(approvals.splice(0), ['测试插件'])
+  assert.equal(ctx.nodes.entry(node)?.plugin, name)
+  assert.equal((await d.call('plugin.reload', args)).nodeRegistered, true)
+  assert.deepEqual(approvals, ['测试插件', '更新插件'])
+})
+
+test('verified page publication reviews the same snapshot twice and returns live registration', async t => {
+  const { host: { ctx }, dataDir, url } = await hostFor(t, { enabledPlugins: null })
+  const name = 'fixture-page'
+  const dir = join(dataDir, 'plugin-dev', name)
+  const client = join(dir, 'client.js')
+  const valid = 'export function apply() {}'
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', client: './client.js' }))
+  const approvals: string[] = []
+  let reject = ''
+  const d = open(ctx, { reviewed: true, async approve(title) {
+    approvals.push(title)
+    if (title === '测试插件') writeFileSync(client, 'export function changed(')
+    return title !== reject
+  } })
+  const args = { name, verify: true }
+  const guide = () => d.read('skill:plugin-development', true, { name, type: 'page' })
+  assert.equal((await guide()).existing, null)
+  assert.equal((await d.read('action:plugin.install')).inputSchema.properties.verify.type, 'boolean')
+  writeFileSync(client, 'export function broken(')
+  await d.call('plugin.install', args, false)
+  await d.call('plugin.install', { name, verify: 'true' }, false)
+  await open(ctx, { scope: 'read' }).call('plugin.install', args, false)
+  assert.deepEqual(approvals, [])
+  for (reject of ['测试插件', '安装插件', '']) {
+    writeFileSync(client, valid)
+    const result = await d.call('plugin.install', args, !reject)
+    assert.deepEqual(approvals.splice(0), reject === '测试插件' ? ['测试插件'] : ['测试插件', '安装插件'])
+    if (reject) assert.equal((await guide()).existing, null)
+    else assert.deepEqual(result, { ok: true, plugin: name, active: true, restartRequired: false,
+      checked: true, tested: true, clientRegistered: true })
+  }
+  assert.equal((await guide()).existing.sourceDir, dir)
+  const page = async () => (await url('/flowx/client/' + name + '.js')).text()
+  assert.equal(await page(), valid)
+  await d.call('plugin.reload', args, false)
+  assert.equal(await page(), valid)
+  writeFileSync(client, valid + '\n// second')
+  assert.equal((await d.call('plugin.reload', args)).clientRegistered, true)
+  assert.deepEqual(approvals, ['测试插件', '更新插件'])
+  assert.equal(await page(), valid + '\n// second')
+})
+
+test('a failed isolated plugin test cannot reach the installation prompt', async t => {
+  const { host: { ctx }, dataDir } = await hostFor(t, { enabledPlugins: null })
+  const name = 'fixture-failing'
+  const dir = join(dataDir, 'plugin-dev', name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', entry: './index.mjs', hotReload: true }))
+  writeFileSync(join(dir, 'index.mjs'), "export function apply() { throw new Error('broken plugin') }")
+  const approvals: string[] = []
+  const d = open(ctx, { async approve(title) { approvals.push(title); return true } })
+  assert.match(await d.call('plugin.install', { name, verify: true }, false), /broken plugin/)
+  assert.deepEqual(approvals, ['测试插件'])
+  await d.read('plugin:' + name, false)
+})
+
+test('no host private state, raw trigger config or credentials in directory, graph or error results', async t => {
+  const { host: { ctx } } = await hostFor(t, { plugins: { 'trigger-webhook': { hooks: [
+    { id: 'test-hook', definitionId: 'example', secret: 'private-secret', input: { value: 'private-input' } },
+  ] } } })
+  const d = open(ctx)
+  ctx.plugin({ name: 'sample', inject: ['nodes'], apply(api) {
+    const z = api.nodes.z
+    api.nodes.register({ name: 'sample.node', input: z.object({ apiKey: z.string().default('private-key') }),
+      output: z.string(), effect: 'pure', help: 'Bearer private-help', execute() { return '' } })
+  } }, { credentials: 'private-config' })
+  ctx.definitions.saveGraph({ id: 'example', nodes: [{ id: 'step', type: 'sample.node', config: {
+    password: 'private-password', apiKey: 'private-token', nested: { secret: 'private-more' },
+    url: 'https://test.invalid/?token=private-query',
+    pem: '-----BEGIN PRIVATE KEY-----\nprivate-content\n-----END PRIVATE KEY-----',
+  } }], edges: [] })
+  const graph = await d.call('workflow.get', { id: 'example' })
+  const publicInfo = [await d.search(), await d.read('node:sample.node'), await d.read('plugin:trigger-webhook'),
+    await d.read('trigger:external/webhook.test-hook'), graph, await d.call('workflow.get', { 'Bearer private-error': 1 }, false)]
+  assert.doesNotMatch(JSON.stringify(publicInfo), /private-/)
+  await d.call('workflow.update', { id: graph.id, graph: graph.graph, revision: graph.revision }, false)
+  const fail = () => { throw new Error('private-host-settings') }
+  t.mock.method(ctx.definitions as Required<typeof ctx.definitions>, 'catalog', fail)
+  t.mock.method(ctx.runStore as Required<typeof ctx.runStore>, 'recentRuns', fail)
+  t.mock.method(development(ctx)!, 'catalog', fail)
+  for (const key of ['runs', 'workflows', 'plugin:flowx-runtime']) assert.doesNotMatch(await d.read(key, false), /private-/)
+  assert.doesNotMatch(await d.call('run.recent', {}, false), /private-/)
+})
+
+test('an MCP-capable provider can still chat with discovery disabled', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  assert.equal(h.host.ctx.discovery, undefined)
+  let received = false
+  h.host.ctx.plugin({ name: 'plain-provider', inject: ['agents'], apply(ctx) {
+    ctx.agents.register({ id: 'plain', name: 'plain', supportsMcp: true, modes: [{ id: 'ask', name: 'Ask' }],
+      async models() { return [] },
+      async run(input) {
+        assert.equal(input.mcp, undefined)
+        assert.equal(input.tools, undefined)
+        received = input.text === '你好'
+      },
+    })
+  } })
+  const [project] = (await (await h.url('/api/agent')).json()).projects
+  const response = await h.url('/api/agent/turns', { method: 'POST', headers: { 'x-flowx-agent': '1' },
+    body: { project: project.id, provider: 'plain', text: '你好' } })
+  assert.equal(response.status, 200)
+  for (let i = 0; i < 100 && !received; i++) await sleep(5)
+  assert.ok(received)
+})
+
+test('a non-MCP provider consumes the same tools in process, with no access after its turn', async t => {
+  const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  let session: DiscoverySession | undefined
+  let result: string | undefined
+  h.host.ctx.plugin({ name: 'native-provider', inject: ['agents'], apply(ctx) {
+    ctx.agents.register({ id: 'native', name: 'native', supportsTools: true, modes: [{ id: 'read-only', name: 'Read' }],
+      async models() { return [] },
+      async run(input) {
+        assert.equal(input.mcp, undefined)
+        assert.equal(input.text, '插件开发')
+        session = input.tools!
+        const guide = await session.tools[1].execute({ id: 'skill:plugin-development' })
+        result = JSON.parse(guide.text).content
+      },
+    })
+  } })
+  const [project] = (await (await h.url('/api/agent')).json()).projects
+  const response = await h.url('/api/agent/turns', { method: 'POST', headers: { 'x-flowx-agent': '1' },
+    body: { project: project.id, provider: 'native', text: '插件开发' } })
+  assert.equal(response.status, 200)
+  for (let i = 0; i < 100 && !session?.signal.aborted; i++) await sleep(5)
+  assert.match(result!, /ctx.storage/)
+  assert.equal((await session!.tools[1].execute({ id: 'node:delay' })).success, false)
+})

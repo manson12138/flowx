@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Context } from '@flowx/kernel'
 import type { HttpResult } from '@flowx/server'
@@ -231,14 +232,19 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;')
 }
 
-function asset(source: string): HttpResult {
-  return Result.text(source, {
-    headers: {
-      'content-type': 'text/javascript; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-    },
-  })
+// Always check the published snapshot before reusing code. An installation can
+// disappear or roll back even while its old revision is in the browser cache.
+function asset(source: string, ifNoneMatch?: string): HttpResult {
+  const etag = '"' + hash('sha256', source) + '"'
+  const headers = {
+    'content-type': 'text/javascript; charset=utf-8',
+    'cache-control': 'private, no-cache',
+    'x-content-type-options': 'nosniff',
+    etag,
+  }
+  const unchanged = ifNoneMatch?.trim() === '*' ||
+    ifNoneMatch?.split(',').some(tag => tag.trim().replace(/^W\//, '') === etag)
+  return unchanged ? new Result(undefined, { status: 304, headers }) : Result.text(source, { headers })
 }
 
 export function apply(ctx: Context, rawConfig: unknown): void {
@@ -313,8 +319,8 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     })
   })
 
-  ctx.server.route('GET', '/flowx/client-kernel.js', () => {
-    return asset(readFileSync(clientKernelPath, 'utf8'))
+  ctx.server.route('GET', '/flowx/client-kernel.js', request => {
+    return asset(readFileSync(clientKernelPath, 'utf8'), request.headers['if-none-match'])
   })
 
   ctx.server.route('GET', '/flowx/vendor/:file', (request) => {
@@ -322,7 +328,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const path = vendorFiles.get(file)
     if (!path) throw new HttpError(404, 'NOT_FOUND', `unknown vendor module "${file}"`)
     try {
-      return asset(readFileSync(path, 'utf8'))
+      return asset(readFileSync(path, 'utf8'), request.headers['if-none-match'])
     } catch (error) {
       throw new HttpError(500, 'VENDOR_BUNDLE_UNAVAILABLE', error instanceof Error ? error.message : String(error))
     }
@@ -333,7 +339,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const snapshot = modules.source(name ?? '')
     const source = snapshot?.multi && snapshot.rev === rev ? snapshot.files.get(file ?? '') : undefined
     if (source === undefined) throw new HttpError(404, 'NOT_FOUND', 'unknown client module')
-    return asset(source)
+    return asset(source, request.headers['if-none-match'])
   })
 
   ctx.server.route('GET', '/flowx/client/:file', (request) => {
@@ -342,7 +348,9 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     if (!modules.entry(name)) throw new HttpError(404, 'NOT_FOUND', `unknown client plugin "${file}"`)
     const snapshot = modules.source(name)
     if (!snapshot) throw new HttpError(500, 'CLIENT_BUNDLE_UNAVAILABLE', 'Cannot read client module: ' + name)
-    if (!snapshot.multi) return asset(snapshot.files.get(snapshot.entry)!)
+    const rev = request.query.get('rev')
+    if (rev !== null && rev !== snapshot.rev) throw new HttpError(404, 'NOT_FOUND', 'unknown client revision')
+    if (!snapshot.multi) return asset(snapshot.files.get(snapshot.entry)!, request.headers['if-none-match'])
     // Relative imports must resolve within the same revision.
     const location = `/flowx/client/${encodeURIComponent(name)}/${snapshot.rev}/${encodeURIComponent(snapshot.entry)}`
     return Result.text('', { status: 307, headers: { location, 'cache-control': 'no-store' } })

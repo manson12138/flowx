@@ -10,7 +10,7 @@ import { defaultRepository, parseIndex, type Listing, type Repository } from './
 const run = promisify(execFile)
 const indexLimit = 1024 * 1024
 const imageLimit = 256 * 1024
-const imageTypes = new Map([
+export const imageTypes = new Map([
   ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.webp', 'image/webp'],
   ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.gif', 'image/gif'],
 ])

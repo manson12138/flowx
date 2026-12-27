@@ -5,8 +5,6 @@ import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, inputTitle, type Chat, type Turn } from './store.ts'
-import { commands, expandCommand, runtimeTools } from './context.ts'
-import { managementTools } from './management.ts'
 import { withRuntimeMcp } from './mcp.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
@@ -314,7 +312,6 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent', () => ({
     tasks: store.tasks.queue().map(summary),
     settings: store.tasks.settings(),
-    commands,
     providers: Array.from(providers.values(), ({ provider: { id, name, modes, defaultChatMode } }) => ({ id, name, modes, defaultChatMode })),
     sources: projectSources(ctx),
     projects: store.projects(),
@@ -443,16 +440,25 @@ export function apply(ctx: Context, raw: unknown) {
       localOnly: blocked ? true : undefined }
     return enqueue(entry, stored, { ...options, notify: deliver }, execute)
 
-    async function invoke(prompt: Prompt, sink: TurnSink, turn: Turn) {
+    async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
       signal.throwIfAborted()
-      if (!agent.supportsMcp || ordinaryProject) return agent.run(prompt, sink)
-      const tools = [
-        ...runtimeTools(ctx, () => turn.status === 'running' && !signal.aborted),
-        ...(!origin && !channel ? managementTools(ctx, input, sink, agent.reviewsMcpTool) : []),
-      ]
-      if (!tools.length) return agent.run(prompt, sink)
-      return withRuntimeMcp(tools, signal, mcp => agent.run({ ...prompt, mcp }, sink))
+      const discovery = ctx.discovery
+      if (ordinaryProject || !discovery || (!agent.supportsMcp && !agent.supportsTools)) return agent.run(prompt, sink)
+      const lifetime = new AbortController()
+      const session = discovery.session({
+        scope: origin || channel ? 'summary' : input.mode === 'read-only' ? 'read' : 'manage',
+        signal: AbortSignal.any([signal, lifetime.signal]),
+        reviewed: agent.supportsMcp && agent.reviewsMcpWrites?.(input.mode),
+        async approve(title, detail, request) {
+          return (await sink.ask({ kind: 'permissions', title, detail }, request)).accept
+        },
+      })
+      try {
+        if (!session.tools.length) return await agent.run(prompt, sink)
+        if (agent.supportsMcp) return await withRuntimeMcp(session, mcp => agent.run({ ...prompt, mcp }, sink))
+        await agent.run({ ...prompt, tools: session }, sink)
+      } finally { lifetime.abort() }
     }
     async function execute(turn: Turn, sink: TurnSink) {
       const { signal } = sink
@@ -472,7 +478,7 @@ export function apply(ctx: Context, raw: unknown) {
       if (current && origin?.issue) checkBinding(current, origin.issue)
       const bindings = Object.entries(current?.bindings ?? {}).map(([app, p]) => ({ app, key: p.key }))
       if (agent.history === 'messages') input.history = store.messages(entry.id)
-      let text = channel || ordinaryProject ? input.text : expandCommand(input.text, dataDir)
+      let text = input.text
       if (message?.loadImages) {
         try {
           const images = await message.loadImages(signal)
@@ -493,7 +499,7 @@ export function apply(ctx: Context, raw: unknown) {
       if (bindings.length) text = '项目绑定 ' + JSON.stringify(bindings) + '\n\n' + text
       const prompt = { ...input, text, channel: channel?.binding }
       if (!origin?.worktree) {
-        try { await invoke(prompt, sink, turn) }
+        try { await invoke(prompt, sink) }
         catch (error) {
           if (message && deliver && !signal.aborted) {
             const hint = input.images.length ? 'Agent 未能处理图片，请在 Flowx 检查所选模型是否支持图片。'
@@ -519,7 +525,7 @@ export function apply(ctx: Context, raw: unknown) {
       }
       record()
       const instruction = '请仅在当前独立 worktree 内编辑和测试。不要提交、切换分支、合并、推送或修改其他工作区。由 Flowx 审核并合并。'
-      await invoke({ ...prompt, cwd: ws.path, text: instruction + '\n\n' + prompt.text }, sink, turn)
+      await invoke({ ...prompt, cwd: ws.path, text: instruction + '\n\n' + prompt.text }, sink)
       await review(input.cwd, ws, sink, record, !!original)
     }
   }

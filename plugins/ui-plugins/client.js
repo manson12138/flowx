@@ -140,9 +140,9 @@ function render() {
   const content = marketOpen
     ? !state.loading && view.marketplace({
         h, icon, apiRequest, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
-        refreshPlugins: refreshAfterMarketChange, scrollContainer: root,
+        refreshPlugins: refreshAfterMarketChange, scrollContainer: root, readFileBase64, submissionSource: view.submissionSource,
       })
-    : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal) : installPage()
+    : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal, !!view.marketplace) : installPage()
   root.replaceChildren(h('div', { class: 'fx-settings-inner' },
     notice && h('div', { class: 'fx-plugin-notice ' + notice.kind, role: 'status', text: notice.message }),
     state.error && h('div', { class: 'fx-plugin-notice error', role: 'alert' }, state.error,
@@ -402,7 +402,13 @@ async function onClick(event) {
   const actionEl = target.closest('[data-action]')
   if (!actionEl) return
   const action = actionEl.dataset.action
-  if (action === 'export-plugin') {
+  if (action === 'submit-plugin') {
+    const plugin = state.plugins.find(p => p.name === state.selected)
+    if (!view.marketplace || !plugin || plugin.source === 'system') return
+    view.submissionSource = plugin.source + ':' + plugin.name
+    selectPlugin(null, true)
+    view.submissionSource = undefined
+  } else if (action === 'export-plugin') {
     await exportPlugin(actionEl.closest('[data-plugin-name]').dataset.pluginName)
   } else if (['toggle-plugin', 'remove-plugin', 'reload-plugin'].includes(action)) {
     const name = actionEl.closest('[data-plugin-name]').dataset.pluginName

@@ -71,7 +71,7 @@ test('shell icon animations match registered owners, replay in place and respect
   `) })
   const kernel = await start([
     'ui-shell', page('flowx-agent', 'agent'), page('flowx-apps', 'apps'),
-    page('flowx-city-weather', 'city-weather'), page('flowx-rss', 'rss'), page('flowx-github', 'github'),
+    page('flowx-city-weather', 'city-weather'), page('flowx-rss', 'rss'),
     page('other', 'weather'),
   ])
   const plays: { part: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes, cancelled: boolean }[] = []
@@ -114,12 +114,11 @@ test('shell icon animations match registered owners, replay in place and respect
   assert.ok(weather.slice(2).every(frames => frames.includes('translate(')))
   assert.deepEqual(activate('city-weather'), weather)
   assert.equal(activate('rss').length, 3)
-  assert.match(activate('github')[0], /strokeDashoffset/)
   assert.deepEqual(activate('weather'), [])
   assert.equal(tab('weather').querySelector('path')?.getAttribute('d'), 'M1 1h2')
   let reduced = true
   Object.assign(window, { matchMedia: () => ({ matches: reduced }) })
-  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings', 'city-weather', 'rss', 'github']) {
+  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings', 'city-weather', 'rss']) {
     assert.deepEqual(activate(id), [])
   }
   reduced = false
@@ -1224,6 +1223,26 @@ test('market tiles show read-only information on hover and focus, combine type a
   assert.ok(clear.hidden)
   assert.ok(find('.fx-market-repo [data-action=refresh-market] svg'))
   assert.equal(banner.querySelectorAll('.fx-market-dots button').length, 3)
+  const rotation = button('.fx-market-rotation')
+  assert.equal(rotation.getAttribute('aria-label'), '暂停自动轮播')
+  banner.dispatchEvent(new window.PointerEvent('pointerenter', { pointerType: 'mouse' }))
+  assert.equal(window.getComputedStyle(countdown()!).animationPlayState, 'paused')
+  banner.dispatchEvent(new window.PointerEvent('pointerleave'))
+  assert.ok(!banner.classList.contains('fx-market-hover'))
+  const oldTimer = countdown()!
+  slide.focus()
+  assert.equal(countdown(), null)
+  oldTimer.dispatchEvent(new window.Event('animationend'))
+  assert.equal(banner.dataset.slide, '0')
+  search.focus()
+  assert.equal(countdown(), null)
+  assert.equal(rotation.getAttribute('aria-label'), '继续自动轮播')
+  rotation.click()
+  assert.ok(countdown())
+  rotation.click()
+  assert.equal(countdown(), null)
+  rotation.click()
+  assert.equal(window.getComputedStyle(button('.fx-market-dots button:nth-child(2)')).minWidth, '28px')
   assert.equal(banner.querySelector('b'), null)
   assert.match(slide.textContent, /<b>alpha/)
   // The progress fill enters from the left, while the next page enters from the right.
@@ -1250,7 +1269,7 @@ test('market tiles show read-only information on hover and focus, combine type a
   assert.equal(slide.firstElementChild, pages[1])
   assert.ok(countdown())
   assert.match(slide.textContent, /<b>beta/)
-  assert.equal(banner.querySelectorAll('button').length, 4)
+  assert.equal(banner.querySelectorAll('button').length, 5)
   slide.click()
   assert.equal(search.value, '连接')
   assert.equal(clear.hidden, false)

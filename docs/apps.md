@@ -33,6 +33,14 @@
 - 每页 30 条，支持类型筛选和跨页搜索。连接仍有效时，网络异常也可浏览已有摘要。打开详情会在线读取最新内容并更新摘要。Jira 支持输入完整事项键直达详情。
 - 项目名、事项标题、状态和处理人等列表字段以明文保存在本机 `flowx.db`。列表缓存不保存事项描述或令牌。断开连接或成功替换授权会清空对应缓存。
 
+## GitHub
+
+在 **Apps → 开发工具 → GitHub** 点击 **连接**，也可从[插件投稿](extensions.md#向默认市场投稿)直接连接。点击 **前往授权**，在 [GitHub 设备授权页](https://github.com/login/device) 输入 Flowx 展示的一次性代码，核对应用名 **Flowx Marketplace** 和账号后授权。不要使用他人发送的代码。Flowx 会自动检测结果，过期或取消后可以重新连接。
+
+内置 `flowx-app-github` 固定申请 [`public_repo`](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)，允许读写账号有权限的公开仓库，范围涵盖默认市场以外的公开仓库。Flowx 提交前会单独展示公开内容并要求确认。只让可信人员访问工作台。同一主机共用一个连接，令牌由 Apps 加密保存并自动续期。**断开连接** 删除本机凭据，彻底撤销请到 [GitHub 已授权的应用](https://github.com/settings/applications) 操作。
+
+启用插件白名单时，连接需要 `flowx-server`、`flowx-apps`、`flowx-app-github`，投稿还需要 `flowx-marketplace` 和插件管理。内置应用使用 [OAuth Device Flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)，发行包只包含公开 Client ID。GitHub 图标来自 [GitHub 官方品牌资源](https://brand.github.com/foundations/logo)。
+
 ## Telegram
 
 1. 在 **插件 → 插件市场** 安装 [Telegram](../examples/external-plugins/flowx-telegram)，安装后立即出现在 **Apps → 即时通讯**。启用插件白名单时加入 `flowx-telegram`、Apps、服务器和工作流基础插件。收取附件需要 `flowx-blobs`，连接 Codex 需要 `flowx-agent` 和 `flowx-agent-codex`。

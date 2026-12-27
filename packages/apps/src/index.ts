@@ -19,7 +19,7 @@ interface Grant {
   resourceNames?: Record<string, string>
 }
 
-interface OAuthGrant extends Grant {
+export interface OAuthGrant extends Grant {
   accessToken: string
   writableResourceIds?: string[]
   refreshToken?: string
@@ -88,6 +88,7 @@ export interface Connector {
   agentChat?(grant: Connection): { project: string; chat: string } | undefined
   token?: TokenMethod
   oauth?: OAuthMethod
+  device?: DeviceMethod
   onReset?(): void
   /** Without distinct workspaces, the category shows one entry for the account. */
   workspaces?(grant: Connection): AppWorkspace[]
@@ -112,6 +113,17 @@ export interface OAuthMethod {
   authorize(input: { clientId: string; redirectUri: string; state: string }): URL
   exchange(input: { clientId: string; clientSecret: string; redirectUri: string; code: string }): Promise<OAuthGrant>
   refresh?(input: { clientId: string; clientSecret: string; connection: OAuthConnection }): Promise<OAuthConnection>
+}
+
+export interface DeviceMethod {
+  clientId: string
+  issuer: string
+  start(signal: AbortSignal): Promise<{
+    url: URL; userCode: string; expires: number
+    wait(): Promise<OAuthGrant | undefined>
+  }>
+  refresh(connection: OAuthConnection): Promise<OAuthGrant>
+  probe(connection: OAuthConnection): Promise<void>
 }
 
 export interface AppsService {
@@ -148,7 +160,7 @@ interface Registration {
   subscription?: SubscriptionCache
   bindingEpoch?: symbol
   verifying?: symbol
-  pending?: ScanAttempt | OAuthAttempt
+  pending?: ScanAttempt | OAuthAttempt | DeviceAttempt
   refreshing?: Promise<Connection | undefined>
 }
 
@@ -170,6 +182,11 @@ type Outcome = 'connected' | 'cancelled' | 'failed' | 'invalid'
 interface Attempt {
   ticket: string
   timer?: NodeJS.Timeout
+}
+
+interface DeviceAttempt extends Attempt {
+  method: 'device'
+  controller: AbortController
 }
 
 interface ScanAttempt extends Attempt {
@@ -206,11 +223,12 @@ function finish(app: Registration, status: Outcome = 'invalid') {
     if (status !== 'connected') pending.controller.abort()
   } else {
     app.receipt = { ticket: pending.ticket, status }
-    pending.close?.()
+    if (pending.method === 'device') pending.controller.abort()
+    else pending.close?.()
   }
 }
 
-function begin<T extends ScanAttempt | OAuthAttempt>(app: Registration, attempt: T): T {
+function begin<T extends ScanAttempt | OAuthAttempt | DeviceAttempt>(app: Registration, attempt: T): T {
   finish(app)
   app.verifying = undefined
   app.pending = attempt
@@ -306,6 +324,13 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     if (value.method === 'token') return { value }
     if (value.method === 'qr') return app.connector.qr ? { value } : undefined
     const { credentials, connector: { oauth } } = app
+    const device = app.connector.device
+    if (device) {
+      if (value.issuer !== device.issuer || value.clientId !== device.clientId) return
+      if (value.expiresAt > Date.now() + 30_000) return { value }
+      if (!value.refreshToken) return
+      return { value, refresh: async () => ({ ...value, ...await device.refresh(value) }) }
+    }
     if (value.method !== 'oauth' || value.issuer !== oauth?.issuer) return
     if (value.expiresAt > Date.now()) return { value }
     if (!credentials || !value.refreshToken || !oauth?.refresh) return
@@ -444,7 +469,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     register(connector, clearData) {
       const caller = ctx.kernel.applyingFiber('ctx.apps.register')
       const { id, oauth, token, icon } = connector
-      if (!oauth && !token && !connector.local && !connector.qr) throw new Error('app needs a connection method')
+      if (!oauth && !token && !connector.local && !connector.qr && !connector.device) throw new Error('app needs a connection method')
+      if (connector.device && (connector.local || oauth || token || connector.qr)) throw new Error('Device OAuth is exclusive')
       if (connector.local && (oauth || token || connector.qr)) throw new Error('local apps manage their own credentials')
       if (connector.localDetails && !connector.local) throw new Error('local details require a local app')
       if (!/^[a-z][a-z0-9_-]*$/.test(id) || apps.has(id)) throw new Error('invalid or duplicate app id: ' + id)
@@ -498,7 +524,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const { id, name, description, category, view } = app.connector
       const token = app.tokenMethod
       const meta = {
-        id, name, description, category, view, icon: `/api/apps/${id}/icon`, oauth: !!app.credentials,
+        id, name, description, category, view, icon: `/api/apps/${id}/icon`, oauth: !!app.credentials || !!app.connector.device,
+        device: app.connector.device && true,
         qr: app.connector.qr && true,
         scanHint: app.connector.qr?.hint, scanner: app.connector.qr?.scanner,
         scanEnvironment: app.connector.qr?.environment,
@@ -659,7 +686,14 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     if (probe && app.connector.local) return verifyLocal(app, false)
     const saved = probe ? store.read(app.owner) : undefined
     let check: () => Promise<Connection | void>
-    if (saved?.method === 'qr' && app.connector.qr) {
+    if (probe && app.connector.device) {
+      const device = app.connector.device
+      check = async () => {
+        const grant = await connection(app.connector.id)
+        if (grant?.method !== 'oauth') throw new HttpError(409, 'NOT_BOUND', '请重新授权')
+        await device.probe(grant)
+      }
+    } else if (saved?.method === 'qr' && app.connector.qr) {
       const qr = app.connector.qr
       check = async () => {
         try { await qr.probe(saved) }
@@ -750,6 +784,29 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   post('connect', async (app, req) => {
     if (app.connector.local) return verifyLocal(app, true)
+    const device = app.connector.device
+    if (device) {
+      const pending = begin<DeviceAttempt>(app, { method: 'device', ticket: random(), controller: new AbortController() })
+      app.receipt = undefined
+      try {
+        const login = await device.start(pending.controller.signal)
+        pending.controller.signal.throwIfAborted()
+        if (login.url.protocol !== 'https:') throw new Error()
+        pending.timer = setTimeout(() => {
+          if (app.pending === pending) finish(app)
+        }, login.expires * 1000).unref()
+        void login.wait().then(grant => {
+          if (app.pending !== pending) return
+          if (grant) replace(app, { ...grant, method: 'oauth', issuer: device.issuer, clientId: device.clientId, redirectUri: '' })
+          finish(app, grant ? 'connected' : 'cancelled')
+        }).catch(() => { if (app.pending === pending) finish(app, 'failed') })
+        req.response.setHeader('cache-control', 'no-store')
+        return { ticket: pending.ticket, url: login.url.href, userCode: login.userCode }
+      } catch {
+        if (app.pending === pending) finish(app, 'failed')
+        throw new HttpError(502, 'DEVICE_FAILED', '无法获取设备授权码，请检查网络并重新连接')
+      }
+    }
     const { id, oauth } = app.connector
     if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
     const uri = callbackUri(app)
@@ -796,7 +853,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   post('authorization', (app, req) => {
     const body = req.body as { ticket?: string; cancel?: boolean }
     const ticket = body?.ticket
-    if (ticket && app.pending?.method === 'oauth' && app.pending.ticket === ticket) {
+    if (ticket && app.pending && app.pending.method !== 'qr' && app.pending.ticket === ticket) {
       if (body.cancel !== true) return { status: 'pending' }
       finish(app, 'cancelled')
     }

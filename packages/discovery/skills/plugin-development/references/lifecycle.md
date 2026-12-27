@@ -1,0 +1,5 @@
+The plugin.json name starts with a letter or digit and contains only letters, digits, dots, hyphens and underscores. Include all entry points and dependencies without symlinks. Export an inject array and synchronous apply(ctx,config). Register synchronously in apply. Return synchronous cleanup from ctx.effect callbacks.
+
+For hot reload set hotReload to true. Host entries may inject nodes, server, apps, definitions, workflows and discovery. Manage only resources owned by the plugin. Prefix ctx.server.route(method,path,handler) paths with the plugin name. Avoid business side effects at import or registration. Start background jobs on flowx/host-ready. Tests inspect registration, requested nodes and cleanup without connecting to production storage.
+
+Optionally inject discovery and publish public metadata with ctx.discovery.register({name,description,documentation}). Add operation: {input: z.strictObject({...}), execute(input, signal) {...}} for an action requiring per-call approval. Keep credentials, configuration and private data out. Hot reload exposes only registration.

@@ -530,22 +530,27 @@ test('manual Agent turns check, test, install and reload external plugins with s
             return (await response.json()).result
           }
           const { tools } = await call('tools/list')
-          const plugins = tools.find((tool: any) => tool.name === 'flowx_plugins')
+          const plugins = tools.find((tool: any) => tool.name === 'flowx_call')
           const invoke = (action: string, args: object = { name }) =>
-            call('tools/call', { name: 'flowx_plugins', arguments: { action, ...args } })
-          const list = async (args: object) => JSON.parse((await invoke('list', args)).content[0].text)
+            call('tools/call', { name: 'flowx_call', arguments: { id: 'action:plugin.' + action, args } })
+          const read = async (id: string) => {
+            const response = await call('tools/call', { name: 'flowx_read', arguments: { id } })
+            return response.isError ? undefined : JSON.parse(response.content[0].text)
+          }
           assert.equal(plugins.annotations.readOnlyHint, turns === 2)
-          assert.equal((await invoke('list', { name: 'flowx-agent' })).isError, true)
+          assert.equal((await read('plugin:flowx-agent')).source, 'system')
           assert.equal((await invoke('check', { name: 'flowx-agent' })).isError, true)
           if (turns < 3) {
-            assert.equal((await list({})).total, 0)
-            assert.equal((await invoke('install')).isError, true)
-            assert.equal((await invoke('test')).isError, true)
+            assert.equal(await read('plugin:' + name), undefined)
+            assert.equal((await invoke('check')).isError, turns === 2)
+            if (turns === 2) {
+              assert.equal((await invoke('install')).isError, true)
+              assert.equal((await invoke('test')).isError, true)
+            }
             return
           }
           if (turns === 4) {
-            assert.equal((await list({})).total, 1)
-            assert.equal((await list({ name })).sourceDir, dir)
+            assert.equal((await read('plugin:' + name)).sourceDir, dir)
             writePlugin(dir, 'two')
             assert.equal((await invoke('reload')).isError, false)
             await verify(h, 'two')
@@ -560,13 +565,14 @@ test('manual Agent turns check, test, install and reload external plugins with s
           assert.equal(ctx.get('demoValue'), undefined)
           assert.equal((await invoke('install')).isError, false)
           await verify(h, 'one')
-          assert.equal((await list({ name })).source, 'installed')
+          assert.equal((await read('plugin:' + name)).source, 'installed')
+          assert.equal((await read('node:demo.live')).plugin, name)
         },
       })
     },
   })
   let replies = 0
-  for (const [text, mode] of [['hello', 'ask'], ['/创建插件 test', 'read-only'], ['/创建插件 test', 'ask'], ['更新 demo-live', 'ask']]) {
+  for (const [text, mode] of [['hello', 'ask'], ['创建测试插件', 'read-only'], ['创建测试插件', 'ask'], ['更新 demo-live', 'ask']]) {
     const { chat } = await send('/turns', { project, provider: 'test', text, mode })
     const end = Date.now() + 8000
     while (true) {
@@ -834,7 +840,7 @@ test('Agent publishes the approved external directory snapshot and never probes 
   assert.deepEqual(dev.list().map(p => [p.name, p.source, p.sourceDir]), [[name, 'external', dir]])
   for (const action of ['check', 'test', 'reload', 'install']) {
     await assert.rejects(dev.run(action, 'flowx-agent', undefined, undefined, signal,
-      async () => assert.fail('system plugin must not reach approval')), /系统插件/)
+      async () => assert.fail('system plugin must not reach approval')), /System plugins/)
   }
   writePlugin(dir, 'two')
   const result = await dev.run('reload', name, undefined, undefined, signal, async () => {

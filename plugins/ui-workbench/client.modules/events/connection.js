@@ -77,6 +77,7 @@ export function beginConnect(app, fromId, portEl, event) {
     renderToastOnly(app)
   }
   app.connectState = {
+    pointerId: event.pointerId,
     fromId, fromPort, source: portEl.closest('.fx-node'), inputs, target: null,
     startX: event.clientX, startY: event.clientY,
   }
@@ -90,7 +91,7 @@ export function beginConnect(app, fromId, portEl, event) {
 export function endConnect(app, event) {
   const { fromId, fromPort, startX, startY } = app.connectState
   const { clientX, clientY } = event
-  const cancelled = event.type === 'pointercancel'
+  const cancelled = event.type !== 'pointerup'
   const port = cancelled ? null : inputAtPoint(app, clientX, clientY)
   clearConnection(app)
   if (cancelled) return

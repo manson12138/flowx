@@ -46,15 +46,15 @@ async function runtimeClient(mcp) {
 }
 async function queryTools(mcp) {
   const { tools, invoke, call } = await runtimeClient(mcp)
-  assert.deepEqual(tools.map(t => t.name), ['flowx_workflows', 'flowx_run_history'])
-  assert.ok(tools.every(t => t.annotations.readOnlyHint && !t.execute && !t.inputSchema.additionalProperties))
-  const data = await invoke('flowx_workflows')
+  assert.deepEqual(tools.map(t => t.name), ['flowx_search', 'flowx_read', 'flowx_call'])
+  assert.ok(tools.every(t => !t.execute && !t.inputSchema.additionalProperties))
+  const data = await invoke('flowx_read', { id: 'workflows' })
   assert.deepEqual(JSON.parse(data.content[0].text), { total: 8, workflows: [] })
-  const recent = await invoke('flowx_run_history', { definitionId: 'f1', limit: 4 })
+  const recent = await invoke('flowx_read', { id: 'runs', args: { definitionId: 'f1', limit: 4 } })
   const { sampled, counts } = JSON.parse(recent.content[0].text)
   assert.equal(sampled, 4)
   assert.equal(counts.failed, 2)
-  assert.equal((await invoke('flowx_run_history', { limit: 5000 })).isError, true)
+  assert.equal((await invoke('flowx_read', { id: 'runs', args: { limit: 5000 } })).isError, true)
   assert.equal((await call('tools/call', { name: 'other' })).error.code, -32602)
   assert.equal((await call('other')).error.code, -32601)
 }
@@ -66,13 +66,15 @@ async function manageWorkflow(mcp) {
   assert.equal(mcp.default_tools_approval_mode, undefined)
   const auto = config.approvalsReviewer === 'auto_review'
   assert.deepEqual(mcp.tools, Object.fromEntries(tools.map(t => [t.name, {
-    approval_mode: auto && ['flowx_workflow', 'flowx_run'].includes(t.name) ? 'auto' : 'approve',
+    approval_mode: auto && t.name === 'flowx_call' ? 'auto' : 'approve',
   }])))
   assert.ok(mcp.tool_timeout_sec > 60)
-  assert.equal(tools.find(t => t.name === 'flowx_workflow').annotations.readOnlyHint, false)
-  assert.equal((await invoke('flowx_workflows')).isError, false)
-  async function workflow(id, args) {
-    const item = { type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_workflow', id, arguments: args }
+  assert.equal(tools.find(t => t.name === 'flowx_call').annotations.readOnlyHint, false)
+  assert.equal((await invoke('flowx_read', { id: 'workflows' })).isError, false)
+  async function workflow(id, { action, ...input }) {
+    const read = action === 'nodes'
+    const args = read ? { id: 'node:' + input.node } : { id: 'action:workflow.' + action, args: input }
+    const item = { type: 'mcpToolCall', server: 'flowx_runtime', tool: read ? 'flowx_read' : 'flowx_call', id, arguments: args }
     send('item/started', { item: { ...item, status: 'inProgress' } })
     const result = await invoke(item.tool, args)
     send('item/completed', { item: { ...item, status: result.isError ? 'failed' : 'completed', result } })
@@ -92,14 +94,14 @@ async function manageWorkflow(mcp) {
     assert.equal(saved.triggersEnabled, false)
     const enable = await workflow('enable', { action: 'triggers', id, revision: saved.revision, enabled: true })
     assert.equal(enable.isError, false)
-    assert.equal((await invoke('flowx_run', { action: 'start', id, input: {} })).isError, false)
+    assert.equal((await invoke('flowx_call', { id: 'action:run.start', args: { id, input: {} } })).isError, false)
   }
 }
 const mcpApproval = {
   serverName: 'flowx_runtime', mode: 'form', requestedSchema: { type: 'object', properties: {} },
-  message: 'Allow the flowx_runtime MCP server to run tool "flowx_workflow"?',
+  message: 'Allow the flowx_runtime MCP server to run tool "flowx_read"?',
   _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'],
-    tool_name: 'flowx_workflow', tool_params: { action: 'nodes', node: 'agent.call' } },
+    tool_name: 'flowx_read', tool_params: { id: 'node:agent.call' } },
 }
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params: p, result } = JSON.parse(line)
@@ -216,16 +218,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       complete('completed')
     } else if (text === 'query tools') {
       await queryTools(config.config['mcp_servers.flowx_runtime'])
-      send('item/completed', { item: { id: 'query', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_workflows' } })
+      send('item/completed', { item: { id: 'query', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_read' } })
       complete('completed')
     } else if (text === 'manage workflow') {
       await manageWorkflow(config.config['mcp_servers.flowx_runtime'])
       complete('completed')
     } else if (text === 'review workflow') {
       assert.equal(config.approvalsReviewer, 'auto_review')
-      assert.equal(config.config['mcp_servers.flowx_runtime'].tools.flowx_workflow.approval_mode, 'auto')
+      assert.equal(config.config['mcp_servers.flowx_runtime'].tools.flowx_call.approval_mode, 'auto')
       send('mcpServer/elicitation/request', { ...mcpApproval, _meta: { ...mcpApproval._meta,
-        tool_params: { action: 'create', id: 'approval-demo', graph: { nodes: [], edges: [] } },
+        tool_name: 'flowx_call', tool_params: { id: 'action:workflow.create', args: { id: 'approval-demo', graph: { nodes: [], edges: [] } } },
       } }, 'review')
     } else if (text === 'mcp approval') {
       send('mcpServer/elicitation/request', mcpApproval, 0)
@@ -267,7 +269,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (id === 'review') {
     if (result.action === 'accept') {
       const { invoke } = await runtimeClient(config.config['mcp_servers.flowx_runtime'])
-      const created = await invoke('flowx_workflow', { action: 'create', id: 'approval-demo', graph: { nodes: [], edges: [] } })
+      const created = await invoke('flowx_call', { id: 'action:workflow.create', args: { id: 'approval-demo', graph: { nodes: [], edges: [] } } })
       assert.equal(created.isError, false)
     } else assert.equal(result.action, 'decline')
     complete('completed')

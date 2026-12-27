@@ -40,6 +40,7 @@ export function renderCanvasArea(state) {
 
   const canvas = h('div', { class: 'fx-canvas', 'data-canvas': '' }, canvasChildren)
   const overlays = []
+  overlays.push(h('span', { class: 'fx-move-status', role: 'status' }))
   if (draft) overlays.push(renderZoomBar(state))
   overlays.push(renderToast(state))
 

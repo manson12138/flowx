@@ -8,6 +8,7 @@ const settings = process.argv[1] + '.json'
 const home = process.env.CODEX_HOME
 const isolated = process.argv.includes('cli_auth_credentials_store="ephemeral"')
 const file = isolated ? join(home, 'fixture.json') : settings
+process.once('exit', () => writeFileSync(process.argv[1] + '.closed-' + process.pid, ''))
 if (isolated) {
   assert.equal(process.cwd(), home)
   assert.ok(process.argv.includes('sqlite_home=' + JSON.stringify(home)))

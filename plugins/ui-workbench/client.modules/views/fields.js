@@ -36,12 +36,15 @@ function outputFields(key, value) {
   return [rows, data, error, h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: '＋ 添加输出变量', onclick: () => add().focus() })]
 }
 
+let nextFieldId = 0
+
 export function fieldElement(node, key, property, required, value, state) {
   if (node.type === 'trigger.schedule' && key === 'cron') return scheduleField(value, property.description)
   const type = property.type
+  const caption = h('label', { text: property.title || key })
   const label = h('div', { class: 'fx-field-label' },
-    h('span', { text: property.title || key }),
-    required ? h('span', { class: 'fx-field-req', text: '*' }) : null,
+    caption,
+    required ? h('span', { class: 'fx-field-req', 'aria-hidden': 'true', text: '*' }) : null,
     !/^(tmm|weixin)\./.test(node.type) && property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
   const field = h('div', { class: 'fx-field' }, label,
     property.description ? h('div', { class: 'fx-field-desc', text: property.description }) : null)
@@ -64,7 +67,8 @@ export function fieldElement(node, key, property, required, value, state) {
   }
   const choice = property.appOptions || property.agentOptions
   const javascript = property.editor === 'javascript'
-  const attrs = { 'data-config-key': key, 'aria-label': property.title || key }
+  const id = caption.htmlFor = 'fx-config-' + ++nextFieldId
+  const attrs = { id, 'data-config-key': key, 'aria-label': property.title || key }
   const fixed = Array.isArray(property.enum) || ['boolean', 'number', 'integer'].includes(type)
   const template = fixed && typeof value === 'string' && value.includes('{{')
   const text = String(value ?? '')
@@ -87,13 +91,15 @@ export function fieldElement(node, key, property, required, value, state) {
     }))
   }
   if (template) {
-    control = h('input', { ...attrs, class: 'fx-input', 'data-config-kind': 'string', value: text })
+    control = h('input', { ...attrs, required, class: 'fx-input', 'data-config-kind': 'string', value: text })
     field.append(h('button', { type: 'button', class: 'fx-mini', text: '改用固定值', onclick: () =>
       replace(property.default ?? property.enum?.[0] ?? (type === 'boolean' ? false : undefined)) }))
   } else if (Array.isArray(property.enum)) {
     const options = property.enum.map(option => [option, property.enumLabels?.[option] ?? String(option)])
     if (!required && property.default === undefined) options.unshift(['', '（未设置）'])
     control = dropdown({ label: property.title || key, options, value: value ?? property.default })
+    control.id = id
+    if (required) control.setAttribute('aria-required', 'true')
     control.dataset.configKey = key
     control.dataset.configKind = 'enum'
   } else if (type === 'boolean') {
@@ -102,9 +108,9 @@ export function fieldElement(node, key, property, required, value, state) {
     return field
   } else if (type === 'number' || type === 'integer') {
     control = h('input', { ...attrs, class: 'fx-input', type: 'number', step: type === 'integer' ? '1' : 'any',
-      'data-config-kind': 'number', value: text })
+      'data-config-kind': 'number', value: text, required })
   } else if (type === 'string') {
-    const props = { ...attrs, 'data-config-kind': 'string', placeholder: property.description || '' }
+    const props = { ...attrs, required, 'data-config-kind': 'string', placeholder: property.description || '' }
     if (javascript || property.editor === 'multiline') {
       control = h('textarea', { ...props, class: 'fx-textarea', rows: javascript ? 10 : 4, text,
         placeholder: javascript ? 'return { comment: ctx.prev.title }' : '输入文字或添加变量' })
@@ -113,7 +119,7 @@ export function fieldElement(node, key, property, required, value, state) {
         placeholder: choice?.selectOnly ? '' : choice ? '选择或输入' + property.title : props.placeholder })
     }
   } else {
-    control = h('textarea', { ...attrs, class: 'fx-textarea', 'data-config-kind': 'smart',
+    control = h('textarea', { ...attrs, required, class: 'fx-textarea', 'data-config-kind': 'smart',
       placeholder: '{{node.path}} 或 JSON 值', text: formatSmartValue(value) })
     field.append(control, h('div', { class: 'fx-field-error', 'data-field-error': '' }))
     return field

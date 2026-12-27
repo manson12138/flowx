@@ -186,7 +186,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
     await wait('.ag-nested .selected [aria-label="手动聊天"]')
   }
   await click('.ag-nested .ag-workflow + .ag-label')
-  await click('[aria-label=查看事项]')
+  await click('[aria-label="TAPD · 19，查看事项"]')
   await wait('.fx-explorer-description')
   await click('.fx-explorer-detail button')
   await click('[data-nav=agent]')

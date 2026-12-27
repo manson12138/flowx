@@ -26,7 +26,7 @@ export function renderHistoryTopbar(state) {
     }, icon('back'), '返回编辑'),
     h('div', { class: 'fx-top-divider' }),
     h(
-      'div',
+      'h1',
       { class: 'fx-history-title' },
       h('span', { text: hist.closeTimer != null ? '运行结果' : isLiveRun(run) ? '实时运行' : '执行历史' }),
       hist.workflow?.title ? h('span', { class: 'fx-wf-meta', text: hist.workflow.title }) : null,

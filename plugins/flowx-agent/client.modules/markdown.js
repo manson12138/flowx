@@ -1,0 +1,227 @@
+import { createElement as h, memo, useId, useMemo, useState } from 'react'
+import { Lexer, Tokenizer, common, createLowlight, decodeHTMLStrict as decode } from './markdown-vendor.js'
+import { Copy, icon } from './ui.js'
+
+class MessageTokenizer extends Tokenizer {
+  table(src) {
+    const block = this.rules.block.table.exec(src)?.[0]
+    if (!block) return
+    // A line without a pipe resumes the reply. Protect pipes in code spans
+    // before GFM splits cells, but consume exactly the original source.
+    const raw = block.split(/\n(?=[^|\n]*(?:\n|$))/, 1)[0]
+    const escaped = raw.replace(/(?<![\\`])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g,
+      code => code.replace(/(?<!\\)\|/g, '\\|'))
+    const token = super.table(escaped)
+    if (token) token.raw = raw
+    return token
+  }
+
+  emStrong(src, masked, prev) {
+    // A Chinese label often ends in punctuation with no space before the next word.
+    const label = /^\*\*([^\s*][^*\n]*[：:。！？）】》」”’)\]`])\*\*(?=[\p{L}\p{N}])/u.exec(src)
+    if (label) return { type: 'strong', raw: label[0], text: label[1], tokens: this.lexer.inlineTokens(label[1]) }
+    return super.emStrong(src, masked, prev)
+  }
+
+  url(src) {
+    // Only trim bare links. Explicit Markdown destinations can contain punctuation.
+    const token = super.url(src)
+    const end = token?.raw.search(/[。，、！？：；）】》」』”’]/)
+    return end > 0 ? super.url(src.slice(0, end)) : token
+  }
+}
+
+function ImagePreview({ href, alt }) {
+  const [open, toggle] = useState(false)
+  const [failed, fail] = useState(false)
+  return h('span', { className: 'ag-md-image' },
+    h('button', { type: 'button', title: href, 'aria-expanded': open, onClick: () => toggle(!open) },
+      open ? '收起图片' : '加载图片', ' · ', alt || new URL(href).hostname),
+    open && h('a', { href, target: '_blank', rel: 'noreferrer' },
+      failed ? '图片加载失败，打开原链接' : h('img', { src: href, alt: alt || '图片', referrerPolicy: 'no-referrer',
+        width: 480, height: 270, onError: () => fail(true) })))
+}
+
+function tableRow(cells, key) {
+  return h('tr', { key }, cells.map(({ header, align, tokens }, i) =>
+    h(header ? 'th' : 'td', { key: i, scope: header ? 'col' : undefined, style: { textAlign: align || 'left' } }, render(tokens))))
+}
+
+const syntax = createLowlight(common)
+
+// Generic scoring is unreliable for short snippets. Even "const x = 1" wins as INI.
+const signatures = [
+  ['bash', /^#!.*\b(?:ba|z|k)?sh\b/],
+  ['python', /^#!.*\bpython[\d.]*\b/],
+  ['json', /^(?:\[\s*)*\{\s*(?:\}|"(?:[^"\\]|\\.)*"\s*:)/],
+  ['php', /^<\?php\b/],
+  ['xml', /^<(?:!doctype\s+html|\?xml|[a-z][\w:.-]*(?:\s[^<>]*)?\/?>)/i],
+  ['diff', /^(?:diff --git |--- .+\n\+\+\+ )/m],
+  ['go', /^package\s+\w+\s+(?:import|func)\b/m],
+  ['rust', /^\s*(?:(?:pub\s+)?(?:async\s+)?fn\s+\w+\s*\(|println!\()/m],
+  ['cpp', /#include\s*<(?:iostream|vector|string)>|\bstd::\w+/],
+  ['c', /^\s*int\s+main\s*\(/m],
+  ['java', /\bpublic\s+static\s+void\s+main\s*\(|^import\s+java\./m],
+  ['python', /^\s*(?:(?:async\s+)?def\s+\w+\s*\(|print\(|if __name__\s*==|for .+ in .+:$)/m],
+  ['python', /^(?:from\s+[\w.]+\s+import\s|import\s+[\w.]+(?: as \w+)?$)/m],
+  ['sql', /^\s*select\s+(?:\d+|\*|[^;]+?\bfrom\b)/im],
+  ['sql', /^\s*(?:insert\s+into|update\s+\S+\s+set|delete\s+from|create\s+table)\b/im],
+  ['typescript', /\b(?:interface\s+\w+\s*\{|type\s+\w+\s*=|(?:const|let|var)\s+\w+\s*:)/],
+  ['typescript', /[(,]\s*\w+\s*:\s*(?:string|number|boolean)\b/],
+  ['javascript', /^import\s+.*\bfrom\s*['"]|(?:^|[{;])\s*console\.\w+\(/m],
+  ['javascript', /^\s*(?:export\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=|(?:async\s+)?function\s+[\w$]+\s*\()/m],
+  ['shell', /^\$ \S/m],
+  ['bash', /^\s*(?:echo\s+|export\s+\w+=|(?:curl|git|npm|pnpm)\s+\S)/m],
+  ['css', /^[.#]?[\w-]+\s*\{\s*[\w-]+\s*:/],
+  ['yaml', /^[\w-]+: .*\n[\w-]+: |^[\w-]+:\n[ \t]+(?:- |[\w-]+: )/m],
+]
+
+function detectLanguage(sample) {
+  const source = sample.trim()
+  if (!source || /^\[?(?:INFO|DEBUG|WARN|ERROR|TRACE)\b/.test(source)) return
+  if (source.startsWith('[') && source.endsWith(']')) {
+    try {
+      JSON.parse(source)
+      return 'json'
+    } catch { /* The sample may end mid-array. */ }
+  }
+  for (const [language, pattern] of signatures) if (pattern.test(source)) return language
+  // Avoid guessing from keywords in prose or log lines alone.
+  if (!/[{}]|=>|::|\w\(.*\)\s*;/.test(source)) return
+  try {
+    const { data } = syntax.highlightAuto(source, {
+      subset: ['javascript', 'typescript', 'python', 'go', 'rust', 'java', 'c', 'cpp', 'csharp', 'ruby', 'php', 'swift', 'kotlin'],
+    })
+    if (data.relevance >= 3) return data.language
+  } catch {
+    return undefined
+  }
+}
+
+// Keep multi-line tokens intact. Empty markers in the gutter never enter the
+// selected text, and soft wrapping won't start a new source line.
+function numberedCode(nodes) {
+  let line = 0
+  function marker() {
+    line++
+    return h('span', { key: line, 'data-line': line, 'aria-hidden': true })
+  }
+  function spans(children) {
+    return children.map((node, key) => {
+      if (node.type !== 'text') return h('span', { key, className: node.properties.className.join(' ') }, spans(node.children))
+      if (!node.value.includes('\n')) return node.value
+      return node.value.split('\n').flatMap((part, i) => i ? ['\n', marker(), part] : [part])
+    })
+  }
+  return [marker(), spans(nodes)]
+}
+
+function highlight(text, info) {
+  const name = info?.split(/\s+/, 1)[0].toLowerCase()
+  // The shell grammar expects terminal prompts. Most shell fences contain scripts.
+  const language = name === 'shell' && !/^\s*\$ /m.test(text) ? 'bash' : name
+  if (language && syntax.registered(language)) {
+    try {
+      return numberedCode(syntax.highlight(language, text).children)
+    } catch { /* Fall back to numbered plain text. */ }
+  }
+  return numberedCode([{ type: 'text', value: text }])
+}
+
+const previewLines = 12
+
+// Count without allocating a string for every hidden line. A terminating
+// newline belongs to the last source line and doesn't need its own marker.
+function codePreview(text) {
+  const end = text.endsWith('\n') ? text.length - 1 : text.length
+  let count = 1
+  let cutoff = end
+  for (let i = text.indexOf('\n'); i >= 0 && i < end; i = text.indexOf('\n', i + 1)) {
+    if (count === previewLines) cutoff = i
+    count++
+  }
+  return { count, cutoff, end }
+}
+
+// Appending the rest of a reply should not re-tokenize earlier code blocks.
+const CodeBlock = memo(function CodeBlock({ text, lang }) {
+  const id = useId()
+  const [expanded, setExpanded] = useState(false)
+  // Once the prefix is complete, streaming more lines only needs one grammar.
+  const sample = lang ? '' : text.slice(0, 2048)
+  const language = useMemo(() => lang || detectLanguage(sample), [lang, sample])
+  const { count, cutoff, end } = codePreview(text)
+  const long = count > previewLines
+  const folded = long && !expanded
+  const visible = text.slice(0, folded ? cutoff : end)
+  const content = useMemo(() => highlight(visible, language), [visible, language])
+  const action = expanded ? '收起' : '展开'
+  const digits = Math.max(2, String(folded ? previewLines : count).length)
+  return h('section', null,
+    h('header', null,
+      h('span', null, language || '代码'),
+      long && h('span', { className: 'ag-code-count' }, count + ' 行'),
+      long && h('button', { type: 'button', className: 'ag-code-toggle', 'aria-label': action + '代码',
+        'aria-expanded': expanded, 'aria-controls': id, onClick: () => setExpanded(!expanded) },
+        action, icon('down', 14)),
+      h(Copy, { text })),
+    h('pre', { id, className: long && expanded ? 'ag-code-expanded' : undefined },
+      h('code', { style: { '--ag-digits': digits } }, content, !folded && text.slice(end))))
+})
+
+// Render only known elements and properties. Model output never becomes HTML.
+function render(tokens, inLink = false) {
+  return tokens.map((token, key) => {
+    const children = () => render(token.tokens, inLink)
+    switch (token.type) {
+      case 'space':
+      case 'def': return null
+      case 'text': return token.tokens ? children() : decode(token.text)
+      case 'escape': return token.text
+      case 'html':
+        if (/^<br\s*\/?>$/i.test(token.raw.trim())) return h('br', { key })
+        return token.block ? h('div', { key, className: 'ag-literal' }, token.text) : token.text
+      case 'paragraph': return h('p', { key }, children())
+      case 'heading': return h('h' + token.depth, { key }, children())
+      case 'hr':
+      case 'br': return h(token.type, { key })
+      case 'blockquote':
+      case 'strong':
+      case 'em':
+      case 'del': return h(token.type, { key }, children())
+      case 'list':
+        return h(token.ordered ? 'ol' : 'ul', { key, start: token.ordered ? token.start : undefined }, render(token.items))
+      case 'list_item': return h('li', { key, className: token.task ? 'ag-md-task' : undefined }, children())
+      case 'checkbox':
+        return h('input', { key, type: 'checkbox', disabled: true, checked: token.checked,
+          'aria-label': token.checked ? '已完成' : '待处理' })
+      case 'codespan': return h('code', { key }, token.text)
+      case 'code': return h(CodeBlock, { key, text: token.text, lang: token.lang })
+      case 'table':
+        return h('div', { key, className: 'ag-table' }, h('table', null,
+          h('thead', null, tableRow(token.header, 0)),
+          h('tbody', null, token.rows.map(tableRow))))
+      case 'image':
+      case 'link': {
+        if (inLink) return decode(token.text)
+        const href = decode(token.href)
+        if (!/^https?:\/\//i.test(href) || !URL.canParse(href)) return token.raw
+        // Changing the URL in a streaming reply must not reuse an earlier opt-in.
+        if (token.type === 'image') return h(ImagePreview, { key: key + href, href, alt: decode(token.text) })
+        return h('a', { key, href, title: token.title ? decode(token.title) : undefined, target: '_blank',
+          rel: 'noreferrer' }, token.text ? render(token.tokens, true) : href)
+      }
+      default: return token.raw
+    }
+  })
+}
+
+export const RichText = memo(function RichText({ text }) {
+  try {
+    const tokens = Lexer.lex(text, { gfm: true, breaks: true, tokenizer: new MessageTokenizer() })
+    return h('div', { className: 'ag-md' }, render(tokens))
+  } catch {
+    // Even a pathological Markdown fragment must not take down the chat.
+    return h('div', { className: 'ag-literal' }, text)
+  }
+})

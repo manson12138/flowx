@@ -1,0 +1,11 @@
+---
+name: flowx-overview
+description: Discover current Flowx workflows, plugins, triggers, apps and runs.
+---
+
+Flowx runs a single local host with SQLite and a web workbench. Scheduling continues after the page closes. Apps manages connections. Credentials stay on the host. Plugins can register services, nodes, pages, apps and event sources. Check installation, activation and app authorization separately.
+
+- Use flowx_search by kind (plugin, node, trigger, skill, action or capability), query and offset. Read a returned ID with flowx_read. Plugin sources include system, external and installed. Prefer live metadata and validation.
+- For workflows use flowx_read with id workflows and optional args.query and limit to search IDs or titles. For recent run statistics use id runs with optional definitionId and limit. Fetch details only as needed.
+- Read skill:workflow-development to edit graphs, skill:plugin-development for external plugins or skill:workflow-debugging for failures. Use flowx_call for registered operations. Reuse returned IDs.
+- Projects, chats, workflow tasks and channels have separate permissions. Report missing services. Never read databases, logs or auth files or edit installed copies directly.

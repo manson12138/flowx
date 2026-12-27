@@ -1,0 +1,7 @@
+{
+  "name": "flowx-app-github",
+  "version": "0.1.0",
+  "description": "连接 GitHub，提交和跟踪默认插件市场的 Pull Request。",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

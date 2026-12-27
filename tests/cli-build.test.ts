@@ -87,6 +87,10 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.equal(execFileSync(cli, ['--version'], { ...options, encoding: 'utf8' }).trim(), 'flowx ' + manifest.version)
   assert.ok(existsSync(join(bundle, nativeDir, nativeFile)))
   assert.ok(!existsSync(join(bundle, 'plugins/flowx-apps/oauth-clients.json')))
+  const skills = join(bundle, 'node_modules/@flowx/discovery/skills')
+  assert.ok(existsSync(join(bundle, 'plugins/flowx-discovery/plugin.json')))
+  assert.match(readFileSync(join(skills, 'workflow-development/SKILL.md'), 'utf8'), /workflow\.validate/)
+  assert.ok(existsSync(join(skills, 'plugin-development/templates/page-plugin/client.js')))
   assert.ok(!existsSync(join(bundle, 'data')))
   const market = join(bundle, defaultRepository.dir)
   for (const { image, dir } of parseIndex(readFileSync(join(market, 'index.jsonl'), 'utf8'))) {
@@ -145,11 +149,16 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     return apps.find((app: { id: string }) => app.id === 'jira')
   }
   const catalog = await (await fetch(first.url + '/api/apps')).json()
-  for (const id of ['jira', 'tapd', 'weixin', 'tmm', 'codex']) {
+  for (const id of ['jira', 'tapd', 'weixin', 'tmm', 'codex', 'github']) {
     const app = catalog.find((item: { id: string }) => item.id === id)
     assert.equal(app.icon, '/api/apps/' + id + '/icon')
     const image = await fetch(first.url + app.icon)
-    if (id === 'jira' || id === 'tapd') {
+    if (id === 'github') {
+      assert.equal(app.device, true)
+      assert.equal(app.oauth, true)
+      assert.ok(!app.token)
+    }
+    if (id === 'jira' || id === 'tapd' || id === 'github') {
       assert.equal(image.headers.get('content-type'), 'image/svg+xml')
       assert.match(await image.text(), /^<svg\b[^>]*viewBox=/)
     } else {

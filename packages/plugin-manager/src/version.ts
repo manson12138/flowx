@@ -7,6 +7,8 @@ function parse(value?: string) {
   return { release: [match[1], match[2] ?? '0', match[3] ?? '0'], pre }
 }
 
+export const validVersion = (value: string) => !!parse(value)
+
 function compare(a: string, b: string) {
   const numericA = /^\d+$/.test(a)
   const numericB = /^\d+$/.test(b)

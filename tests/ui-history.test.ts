@@ -19,6 +19,8 @@ import { createState } from '../plugins/ui-workbench/client.modules/model/state.
 // @ts-expect-error -- plain browser JS
 import { renderEditor } from '../plugins/ui-workbench/client.modules/views/editor.js'
 // @ts-expect-error -- plain browser JS
+import { showToast } from '../plugins/ui-workbench/client.modules/ui/toast.js'
+// @ts-expect-error -- plain browser JS
 import { renderEditorPanel } from '../plugins/ui-workbench/client.modules/views/inspector.js'
 // @ts-expect-error -- plain browser JS
 import { refreshRuns } from '../plugins/ui-workbench/client.modules/actions/runs.js'
@@ -109,10 +111,19 @@ function mountWorkbench(t: TestContext, host: TestHost, drafts?: Map<string, unk
 
 test('returning to the workflow tab picks up Agent creations without replacing the selected editor', async (t) => {
   const restoreDom = installDom(undefined, true)
+  const sources = mockEventSource(t)
+  let tick!: () => void
+  t.mock.method(window, 'setInterval', (callback: () => void, ms: number) => {
+    if (ms === 2000) tick = callback
+    return 1
+  })
+  let requests = 0
   const workflows = ['first', 'second'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
-  t.mock.method(globalThis, 'fetch', async (url: string) =>
-    Response.json(url === '/api/workflows' ? { workflows } : url.startsWith('/api/runs?')
-      ? { runs: [], overview: workflows.map(({ id }) => ({ id, triggersEnabled: true })) } : {}))
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.startsWith('/api/runs?')) requests++
+    return Response.json(url === '/api/workflows' ? { workflows } : url.startsWith('/api/runs?')
+      ? { runs: [], overview: workflows.map(({ id }) => ({ id, triggersEnabled: true })) } : {})
+  })
   const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
     name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
   }))
@@ -124,6 +135,11 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const row = await waitFor(() => find('[data-workflow-id="second"]'), 'workflow tree')
   const tree = find('.fx-workflow-tree')
+  assert.match(document.title, /^工作流 · /)
+  assert.equal(find('main h1').textContent, '工作流编辑器')
+  assert.ok(find('aside[aria-label="工作台侧栏"] .fx-nav-resizer'))
+  find('.fx-skip-main').click()
+  assert.equal(document.activeElement, find('main'))
   assert.equal(window.getComputedStyle(tree).overflowY, 'auto')
   assert.equal(find('.fx-nav-list').contains(tree), false)
   row.click()
@@ -136,16 +152,31 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   assert.equal(tree.isConnected, false)
   assert.equal(find('.fx-workflow-tree'), null)
   assert.equal(find('.fx-shell-main .fx-editor'), null)
+  assert.match(document.title, /^插件 · /)
+  const before = requests
+  tick()
+  tick()
+  sources.find(source => source.url === '/api/events')!.emit('run-event', {})
+  await sleep(150)
+  assert.equal(requests, before, 'neither a timer nor SSE should poll an idle, detached editor')
   workflows.push({ id: 'daily-weather', graph: { nodes: [], edges: [] } })
   find('[data-nav="main"]').click()
   const added = await waitFor(() => find('[data-workflow-id="daily-weather"]'), 'new workflow on return', 1000)
   assert.equal(find('.fx-workflow-tree'), tree)
+  assert.equal(requests, before + 1, 'refresh exactly once on reattachment')
+  assert.match(document.title, /^工作流 · /)
   assert.ok(find('[data-nav="main"].active'))
   assert.ok(find('.fx-shell-main .fx-editor'))
   assert.ok(find('[data-workflow-id="second"][aria-current]'))
   assert.equal(find('.fx-main'), editor)
   assert.equal(find('[data-workflow-title]'), title)
   assert.equal(title.value, 'unfinished rename')
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+  tick()
+  assert.equal(requests, before + 1)
+  Reflect.deleteProperty(document, 'hidden')
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  await waitFor(() => requests === before + 2, 'catch up when the document becomes visible')
   added.click()
   assert.ok(find('[data-workflow-id="daily-weather"][aria-current]'))
 })
@@ -1109,6 +1140,10 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
       )
       add.click()
       assert.ok(other.querySelector('.fx-sidebar'))
+      for (const action of other.querySelectorAll<HTMLButtonElement>('.fx-palette-add')) {
+        const title = action.closest('.fx-palette-card')!.querySelector('.fx-palette-title')!.textContent
+        assert.equal(action.getAttribute('aria-label'), `添加 ${title}（${action.dataset.type}）`)
+      }
       assert.equal(root.querySelector('.fx-sidebar'), null)
       assert.equal(row('loop-test').getAttribute('aria-current'), 'page')
     } finally {
@@ -1140,7 +1175,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     'history canvas with five steps',
   )
   assert.equal(root.querySelectorAll('.fx-history-node').length, 6)
-  assert.equal(root.querySelector('.fx-next-step'), null)
+  assert.equal(root.querySelector('.fx-next-step, [data-action="select-node"], .fx-node-controls'), null)
   assert.equal(root.querySelector('[data-action="toggle-hand"], [data-action="save"]'), null)
   const nodeIds = [...root.querySelectorAll('.fx-history-node')].map(
     (node) => (node as HTMLElement).dataset.nodeId,
@@ -2119,6 +2154,323 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
   await waitFor(() => saved().nodes.length === 4, 'toolbar deletion saved')
   assert.deepEqual(saved().nodes, original.nodes.filter(node => !['repeat', 'check'].includes(node.id)))
   assert.deepEqual(saved().edges, [])
+})
+
+test('toast announcements survive rerenders and do not repeat on unrelated updates', t => {
+  t.after(installDom(undefined, true))
+  const rootEl = document.createElement('main')
+  document.body.append(rootEl)
+  const app = { rootEl, state: createState(), toastTimer: null }
+  renderEditor(app)
+  const status = rootEl.querySelector('[data-announcements] [role="status"]')!
+  const alert = rootEl.querySelector('[data-announcements] [role="alert"]')!
+  assert.equal(status.textContent, '')
+  assert.equal(alert.textContent, '')
+  showToast(app, '已保存', 'success')
+  assert.equal(status.textContent, '已保存')
+  const text = status.firstChild
+  renderEditor(app)
+  assert.ok(status.isConnected && alert.isConnected)
+  assert.equal(status.firstChild, text)
+  assert.equal(rootEl.querySelector('[data-toast-slot]')!.getAttribute('aria-hidden'), 'true')
+  showToast(app, '运行失败', 'error')
+  assert.equal(status.textContent, '')
+  assert.equal(alert.textContent, '运行失败')
+})
+
+test('help preserves unfinished JSON, focus and scroll and Run checks even a closed inspector', async t => {
+  const workflowDir = makeTempDir('ui-unfinished-config-')
+  writeLoopWorkflow(workflowDir)
+  const host = await hostFor(t, { workflowDir })
+  const { definitions } = host.host.ctx
+  const saved = () => definitions.load(definitions.get('loop-test')!).graph.nodes.find(n => n.id === 'hello')!.config
+  const { root, domWindow } = mountWorkbench(t, host)
+  const request = globalThis.fetch
+  let launches = 0
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/api/runs') && init?.method === 'POST') {
+      launches++
+      return Response.json({ message: 'intercepted' }, { status: 409 })
+    }
+    return request(url, init)
+  }
+  const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
+  const env = () => root.querySelector<HTMLTextAreaElement>('[data-config-key="env"]')!
+  const input = (text: string) => {
+    env().value = text
+    env().dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+  }
+  await waitFor(() => find('[data-node-id="hello"]'), 'load loop')
+  find('[data-node-id="hello"] .fx-node-title').click()
+  const original = env()
+  const name = find('[data-node-title]') as HTMLInputElement
+  assert.ok(name.labels?.[0].textContent.includes('节点标题'))
+  assert.equal(name.required, true)
+  assert.ok((find('[data-config-key="command"]') as HTMLTextAreaElement).required)
+  assert.ok(original.labels?.[0].textContent.includes('env'))
+  assert.equal(original.required, false)
+  input('{"EXAMPLE":')
+  assert.equal(find('[data-announcements]').textContent, '')
+  const error = original.parentElement!.querySelector('[data-field-error]')!
+  assert.ok(error.textContent)
+  assert.equal(original.getAttribute('aria-describedby'), error.id)
+  const help = find('[data-action="toggle-help"]')
+  help.focus()
+  find('.fx-side-scroll').scrollTop = 8
+  for (const open of [true, false]) {
+    help.click()
+    assert.equal(help.getAttribute('aria-expanded'), String(open))
+    assert.equal(!!find('[data-help-popover]'), open)
+    assert.equal(document.activeElement, help)
+    assert.equal(find('.fx-side-scroll').scrollTop, 8)
+    assert.equal(env(), original)
+    assert.equal(env().value, '{"EXAMPLE":')
+    assert.equal(env().getAttribute('aria-invalid'), 'true')
+    assert.ok(error.textContent)
+  }
+  find('.fx-panel-close').click()
+  assert.equal(env(), null)
+  find('[data-action="run"]').click()
+  await waitFor(() => env() && document.activeElement === env(), 'focus the first unfinished field')
+  assert.match(find('[data-announcements] [role="alert"]').textContent, /修正/)
+  assert.equal(env().value, '{"EXAMPLE":')
+  assert.equal(env().getAttribute('aria-invalid'), 'true')
+  assert.equal(saved()?.env, undefined)
+  assert.equal(launches, 0)
+  input('{"EXAMPLE":"ok"}')
+  assert.equal(env().getAttribute('aria-invalid'), 'false')
+  assert.equal(env().parentElement!.querySelector('[data-field-error]')!.textContent, '')
+  await waitFor(() => JSON.stringify(saved()?.env) === '{"EXAMPLE":"ok"}', 'save corrected JSON')
+  find('[data-action="run"]').click()
+  await waitFor(() => launches === 1, 'allow Run only after correction')
+})
+
+test('a full editor render restores raw JSON and scroll only for the same inspector', t => {
+  t.after(installDom(undefined, true))
+  const rootEl = document.createElement('main')
+  document.body.append(rootEl)
+  const nodes = [{ id: 'a', type: 'custom.task' }, { id: 'b', type: 'custom.task' }]
+  const state = Object.assign(createState(), {
+    loading: false, workflow: { id: 'example' }, selectedNodeId: 'a', draft: { nodes, edges: [] },
+  })
+  const app = { rootEl, state }
+  const scroll = () => rootEl.querySelector<HTMLElement>('.fx-side-scroll')!
+  const config = () => rootEl.querySelector<HTMLTextAreaElement>('[data-config-json]')!
+  renderEditor(app)
+  config().value = '{"unfinished":'
+  onInput(app, { target: config() })
+  scroll().scrollTop = 120
+  renderEditor(app)
+  assert.equal(scroll().scrollTop, 120)
+  assert.equal(config().value, '{"unfinished":')
+  assert.equal(config().getAttribute('aria-invalid'), 'true')
+  state.selectedNodeId = 'b'
+  renderEditor(app)
+  assert.equal(scroll().scrollTop, 0)
+  assert.equal(config().value, '{}')
+  assert.equal(scroll().querySelector('.invalid'), null)
+  state.selectedNodeId = 'a'
+  state.nodeMeta = [{ name: 'custom.task', inputSchema: { properties: { command: { type: 'string' } } } }]
+  renderEditor(app)
+  assert.equal(rootEl.querySelector<HTMLTextAreaElement>('textarea.invalid[readonly]')!.value, '{"unfinished":')
+  rootEl.querySelector<HTMLButtonElement>('textarea.invalid + [data-field-error] + button')!.click()
+  assert.equal(state.workflow.invalidFields.size, 0)
+  assert.equal(scroll().querySelector('.invalid'), null)
+})
+
+test('node buttons and inspector edit existing outputs, merges and loop returns without dragging', async t => {
+  const workflowDir = makeTempDir('ui-keyboard-graph-')
+  writeLoopWorkflow(workflowDir)
+  const host = await hostFor(t, { workflowDir })
+  const { definitions } = host.host.ctx
+  const saved = () => definitions.load(definitions.get('loop-test')!).graph
+  const { root, domWindow } = mountWorkbench(t, host)
+  const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
+  const title = (id: string) => find(`[data-node-id="${id}"] button.fx-node-title`)
+  const open = async (id: string) => {
+    title(id).click()
+    assert.equal(document.activeElement, find('.fx-node-controls summary'))
+    find('.fx-node-controls summary').click()
+    await waitFor(() => find('[data-output]'), 'show existing targets')
+  }
+  const connect = (port: string, id: string) => {
+    const row = find(`[data-output="${port}"]`)
+    const button = row.querySelector<HTMLButtonElement>('[data-action="connect-node"]')!
+    assert.ok(button.disabled)
+    row.querySelector<HTMLButtonElement>('.fx-dropdown')!.click()
+    const choices = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    assert.ok(!choices.some(item => item.textContent.endsWith(' · manual')))
+    assert.ok(!choices.some(item => item.textContent.endsWith(' · ' + find('.fx-node.selected').dataset.nodeId)))
+    choices.find(item => item.textContent.endsWith(' · ' + id))!.click()
+    assert.ok(!button.disabled)
+    button.click()
+    assert.equal(document.activeElement, find('.fx-edge-panel .fx-back-btn'))
+  }
+  await waitFor(() => title('hello'), 'load keyboard controls')
+  title('hello').focus()
+  title('hello').dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  assert.equal(document.activeElement, title('hello'))
+  await open('hello')
+  find('[data-direction="ArrowDown"]').click()
+  assert.match(find('.fx-move-status').textContent, /向下/)
+  await waitFor(() => saved().nodes.find(n => n.id === 'hello')!.position?.y === 56, 'save position')
+  assert.deepEqual(saved().nodes.find(n => n.id === 'hello')!.position, { x: 336, y: 56 })
+  find('[data-action="inspect-edge"]').click()
+  assert.equal(document.activeElement, find('.fx-edge-panel .fx-back-btn'))
+  find('[data-action="delete-edge"]').click()
+  assert.equal(document.activeElement, title('hello'))
+  await waitFor(() => !saved().edges.some(e => e.from === 'hello'), 'remove return edge')
+  await open('hello')
+  connect('out', 'repeat')
+  await waitFor(() => saved().edges.some(e => e.from === 'hello' && e.to === 'repeat'), 'close loop')
+  find('.fx-back-btn').click()
+  assert.equal(document.activeElement, title('hello'))
+  await open('repeat')
+  assert.ok(find('[data-output="body"]') && find('[data-output="done"]'))
+  await open('check')
+  connect('true', 'fallback')
+  await waitFor(() => saved().edges.find(e => e.id === 'edge-check-true')?.to === 'fallback', 'reconnect in place')
+  assert.equal(saved().edges.find(e => e.id === 'edge-check-false')!.to, 'fallback')
+  assert.equal(saved().edges.length, 6)
+})
+
+test('a frame updates only incident paths and release supersedes the queued drag position', async t => {
+  const workflowDir = makeTempDir('ui-edge-preview-')
+  writeLoopWorkflow(workflowDir)
+  const host = await hostFor(t, { workflowDir })
+  const { definitions } = host.host.ctx
+  const savedX = () => definitions.load(definitions.get('loop-test')!).graph.nodes.find(n => n.id === 'hello')!.position!.x
+  const { root, domWindow } = mountWorkbench(t, host)
+  const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
+  await waitFor(() => find('[data-edge-id="edge-hello-repeat"]'), 'draw loop')
+  const card = find('[data-node-id="hello"]')
+  const paths = [...root.querySelectorAll('[data-edges] path')]
+  const outgoing = find('[data-edge-line="edge-hello-repeat"]')
+  const incoming = find('[data-edge-line="edge-body-hello"]')
+  const hit = find('[data-edge-id="edge-hello-repeat"]')
+  const plus = find('[data-insert-edge="edge-hello-repeat"]')
+  const unrelated = t.mock.method(find('[data-edge-line="edge-check-true"]'), 'setAttribute')
+  const before = [incoming.getAttribute('d'), outgoing.getAttribute('d'), plus.style.left]
+  const frames: FrameRequestCallback[] = []
+  t.mock.method(domWindow, 'requestAnimationFrame', (fn: FrameRequestCallback) => frames.push(fn))
+  const pointer = (type: string, clientX: number) =>
+    card.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true, clientX }))
+  pointer('pointerdown', 10)
+  for (let x = 20; x <= 70; x++) pointer('pointermove', x)
+  assert.equal(frames.length, 1)
+  assert.equal(card.style.left, '320px')
+  frames.shift()!(0)
+  assert.equal(card.style.left, '380px')
+  assert.notEqual(incoming.getAttribute('d'), before[0])
+  assert.notEqual(outgoing.getAttribute('d'), before[1])
+  assert.notEqual(plus.style.left, before[2])
+  assert.equal(hit.getAttribute('d'), outgoing.getAttribute('d'))
+  assert.equal(savedX(), 320)
+  pointer('pointermove', 85)
+  pointer('pointerup', 90)
+  assert.equal(card.style.left, '400px')
+  frames.shift()!(16)
+  assert.equal(card.style.left, '400px')
+  pointer('pointerdown', 90)
+  pointer('pointermove', 120)
+  pointer('pointercancel', 120)
+  frames.shift()!(32)
+  assert.equal(card.style.left, '400px')
+  assert.equal(unrelated.mock.callCount(), 0)
+  assert.ok(paths.every(path => path.isConnected), 'preserve both SVG layers')
+  await waitFor(() => savedX() === 400, 'save only the final point')
+})
+
+test('only the initiating pointer can pan, drag or connect and interruption rolls back the preview', async t => {
+  const workflowDir = makeTempDir('ui-pointer-owner-')
+  writeLoopWorkflow(workflowDir)
+  const host = await hostFor(t, { workflowDir })
+  const { definitions } = host.host.ctx
+  const saved = () => definitions.load(definitions.get('loop-test')!).graph
+  const before = saved()
+  const { root, domWindow } = mountWorkbench(t, host)
+  const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
+  const pointer = (target: HTMLElement, type: string, pointerId: number, clientX = 10) => {
+    const event = new domWindow.MouseEvent(type, { bubbles: true, clientX, clientY: 45 })
+    target.dispatchEvent(Object.assign(event, { pointerId }))
+  }
+  await waitFor(() => find('[data-node-id="hello"]'), 'load loop')
+  const card = find('[data-node-id="hello"]')
+  const canvas = find('.fx-canvas')
+  const world = find('.fx-world')
+  const transform = world.style.transform
+  pointer(canvas, 'pointerdown', 1)
+  pointer(card, 'pointerdown', 2)
+  pointer(root, 'pointermove', 2, 50)
+  pointer(root, 'pointerup', 2)
+  assert.equal(world.style.transform, transform)
+  pointer(root, 'pointermove', 1, 50)
+  assert.notEqual(world.style.transform, transform)
+  pointer(root, 'pointercancel', 1)
+  assert.equal(world.style.transform, transform)
+  assert.ok(!canvas.classList.contains('panning'))
+  const left = card.style.left
+  pointer(card, 'pointerdown', 3)
+  pointer(root, 'pointermove', 3, 60)
+  pointer(root, 'pointerup', 4)
+  await waitFor(() => card.style.left !== left, 'drag preview frame')
+  assert.notEqual(card.style.left, left)
+  pointer(root, 'lostpointercapture', 3)
+  assert.equal(card.style.left, left)
+  pointer(card.querySelector<HTMLElement>('.fx-port.out')!, 'pointerdown', 5)
+  pointer(root, 'pointermove', 5, 60)
+  pointer(root, 'pointerup', 6, 120)
+  assert.ok(root.classList.contains('is-connecting'))
+  assert.equal(find('.fx-step-picker'), null)
+  domWindow.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.ok(!root.classList.contains('is-connecting'))
+  pointer(root, 'pointerup', 5, 120)
+  assert.equal(find('.fx-step-picker'), null)
+  assert.deepEqual(saved(), before)
+})
+
+test('compact editor reserves the full toolbar width and layers both menus above the inspector', async t => {
+  const restoreDom = installDom(undefined, true)
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  const kernel = await boot({ plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }] })
+  t.after(() => {
+    for (const { context } of kernel.plugins.values()) context.dispose()
+    restoreDom()
+  })
+  const rootEl = document.createElement('main')
+  document.body.append(rootEl)
+  const node = { id: 'task', type: 'bash', config: {} }
+  const state = Object.assign(createState(), {
+    loading: false, workflow: { id: 'example' }, selectedNodeId: node.id, draft: { nodes: [node], edges: [] },
+  })
+  renderEditor({ rootEl, state })
+  const find = (selector: string) => rootEl.querySelector<HTMLElement>(selector)!
+  const style = (selector: string) => window.getComputedStyle(find(selector))
+  assert.equal(style('.fx-canvas').overflow, 'clip')
+  assert.equal(style('.fx-canvas').getPropertyValue('touch-action'), 'pinch-zoom')
+  // jsdom parses container queries but has no layout engine. Apply the compact
+  // rules to the mounted editor and check the cascade against the desktop rules.
+  const compact = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules])
+    .find((rule): rule is CSSContainerRule => 'conditionText' in rule && rule.conditionText === 'workbench (width < 560px)')
+  assert.ok(compact)
+  const sheet = document.createElement('style')
+  sheet.textContent = [...compact.cssRules].map(rule => rule.cssText).join('\n')
+  document.head.append(sheet)
+  assert.equal(style('.fx-editor-panel').position, 'absolute')
+  assert.equal(style('.fx-editor-panel').width, 'auto')
+  assert.equal(style('.fx-canvas-wrap').overflow, 'visible')
+  assert.ok(Number(style('.fx-zoom-bar').zIndex) > Number(style('.fx-editor-panel').zIndex))
+  for (const name of ['run-menu', 'more-menu']) {
+    const toggle = find(`.fx-zoom-bar [data-action="${name}"]`)
+    toggle.focus()
+    toggle.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    const menu = find('.fx-zoom-bar [role="menu"]:not([hidden])')
+    assert.ok(menu.contains(document.activeElement))
+    assert.equal(window.getComputedStyle(menu).overflowY, 'auto')
+    document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    assert.equal(document.activeElement, toggle)
+    assert.ok(menu.hidden)
+  }
 })
 
 test('node settings keep the default navigation width and reserve scrollbar space when help opens', async t => {

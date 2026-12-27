@@ -20,6 +20,33 @@ import { renderLatestRunContext } from './run-context.js'
 import { syncTerminals } from './terminal.js'
 import { renderZoomBar } from './world.js'
 import { retryFields } from './retry.js'
+import { restoreJsonErrors } from './field-errors.js'
+import { nodeControls } from './node-controls.js'
+
+function nodeHelp(state, node) {
+  const trigger = triggerMetaFor(state, node.type)
+  const meta = nodeMetaFor(state, node.type)
+  const helpDescription = trigger
+    ? node.description || trigger.description || ''
+    : nodeDisplayDescription(state, node) || meta?.description || ''
+  const helpText = trigger?.help || meta?.help || ''
+  return h('div', { class: 'fx-help-popover', role: 'note', 'data-help-popover': '' },
+    h('div', { class: 'fx-help-desc', text: helpDescription || '该节点暂无说明。' }),
+    helpText && h('div', { class: 'fx-help-text', text: helpText }),
+    h('div', { class: 'fx-help-text', text: '聚焦画板上的节点标题后，按方向键移动，按回车编辑。也可展开「连线与位置」移动或改接节点。' }))
+}
+
+export function toggleNodeHelp(state, button) {
+  const node = selectedNode(state)
+  if (!node) return
+  const inspector = button.closest('.fx-inspector')
+  const open = state.helpNodeId !== node.id
+  state.helpNodeId = open ? node.id : null
+  button.classList.toggle('active', open)
+  button.setAttribute('aria-expanded', String(open))
+  if (open) inspector.querySelector('[data-node-warnings]').after(nodeHelp(state, node))
+  else inspector.querySelector('[data-help-popover]')?.remove()
+}
 
 function renderNodeInspector(state, node) {
   const meta = nodeMetaFor(state, node.type)
@@ -28,10 +55,6 @@ function renderNodeInspector(state, node) {
   const properties = schema && typeof schema === 'object' && schema.properties ? schema.properties : null
   const required = new Set(schema && Array.isArray(schema.required) ? schema.required : [])
   const helpOpen = state.helpNodeId === node.id
-  const helpDescription = trigger
-    ? node.description || trigger.description || ''
-    : nodeDisplayDescription(state, node) || meta?.description || ''
-  const helpText = trigger?.help || meta?.help || ''
   const fields = []
   const warnings = nodeWarnings(state, node)
   for (const [key, property] of Object.entries(properties || {})) {
@@ -42,19 +65,20 @@ function renderNodeInspector(state, node) {
   if (!properties) {
     fields.push(
       h(
-        'div',
+        'label',
         { class: 'fx-field' },
-        h('div', { class: 'fx-field-label' }, h('span', { text: 'config（JSON）' })),
+        h('span', { class: 'fx-field-label', text: 'config（JSON）' }),
         h('textarea', {
           class: 'fx-textarea',
           'data-config-json': '',
+          'aria-label': 'config（JSON）',
           text: pretty(node.config || {}),
         }),
-        h('div', { class: 'fx-field-error', 'data-field-error': '' }),
+        h('span', { class: 'fx-field-error', 'data-field-error': '' }),
       ),
     )
   }
-  return h(
+  const panel = h(
     'div',
     { class: 'fx-side-scroll' },
     h(
@@ -87,26 +111,22 @@ function renderNodeInspector(state, node) {
         h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-panel-close', 'data-action': 'back', text: '关闭' }),
       ),
       h('div', { 'data-node-warnings': '' }, warnings.length ? renderWarnings(warnings) : null),
-      helpOpen
-        ? h(
-            'div',
-            { class: 'fx-help-popover', role: 'note', 'data-help-popover': '' },
-            h('div', { class: 'fx-help-desc', text: helpDescription || '该节点暂无说明。' }),
-            helpText ? h('div', { class: 'fx-help-text', text: helpText }) : null,
-          )
-        : null,
+      helpOpen && nodeHelp(state, node),
+      nodeControls(state, node),
       h(
         'div',
         { class: 'fx-fields' },
         h(
-          'div',
+          'label',
           { class: 'fx-field' },
-          h('div', { class: 'fx-field-label' }, h('span', { text: '节点标题' }), h('span', { class: 'fx-field-req', text: '*' })),
+          h('span', { class: 'fx-field-label' }, '节点标题', h('span', { class: 'fx-field-req', 'aria-hidden': 'true', text: '*' })),
           h('input', {
             class: 'fx-input',
             type: 'text',
             value: node.title || nodeDisplayTitle(state, node),
             'data-node-title': '',
+            required: true,
+            'aria-label': '节点标题',
             placeholder: nodeDisplayTitle(state, node),
           }),
         ),
@@ -116,6 +136,8 @@ function renderNodeInspector(state, node) {
       h('div', { 'data-node-run-context-slot': '' }, renderLatestRunContext(state, node)),
     ),
   )
+  restoreJsonErrors(state.workflow, node.id, panel)
+  return panel
 }
 
 function renderEdgeInspector(state, edge) {
@@ -172,7 +194,10 @@ function renderSidebar(state) {
 export function renderEditorPanel(state) {
   const content = renderSidebar(state)
   if (!content) return null
-  return h('aside', { class: 'fx-sidebar fx-editor-panel' },
+  return h('aside', {
+    class: 'fx-sidebar fx-editor-panel' + (selectedEdge(state) ? ' fx-edge-panel' : ''),
+    'data-panel-key': JSON.stringify([state.workflow.id, state.selectedNodeId, state.selectedEdgeId]),
+  },
     h('div', { 'data-sidebar': '', class: 'fx-sidebar-inner' }, content))
 }
 

@@ -21,6 +21,7 @@ export const BASE_ENABLED = [
   'flowx-node-delay',
   'flowx-node-human',
   'flowx-plugins',
+  'flowx-discovery',
   'trigger-webhook',
   'ui-plugins',
 ]

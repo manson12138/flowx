@@ -1,0 +1,52 @@
+import type { Disposer } from '@flowx/kernel'
+
+export type Args = Record<string, unknown>
+export type Approve = (title: string, detail: string) => Promise<void>
+export interface DiscoveryTool {
+  name: string
+  label: string
+  uiLabel: string
+  description: string
+  readOnly: boolean
+  inputSchema: Args
+  execute(input: unknown, signal?: AbortSignal): Promise<{ success: boolean; text: string }>
+}
+
+export interface DiscoverySession {
+  instructions: string
+  tools: DiscoveryTool[]
+  signal: AbortSignal
+}
+
+export interface SessionOptions {
+  scope: 'summary' | 'read' | 'manage'
+  signal: AbortSignal
+  /** A provider has reviewed the exact call. Staged code still needs local approval. */
+  reviewed?: boolean
+  approve(title: string, detail: string, signal: AbortSignal): Promise<boolean>
+}
+
+export interface Contribution {
+  name: string
+  description: string
+  /** Public JSON only. Never include configuration, credentials or private state. */
+  documentation?: string
+  operation?: {
+    input: {
+      toJSONSchema(options: { io: 'input' }): Args
+      safeParse(value: unknown): { success: true; data: Args } | { success: false }
+    }
+    execute(input: Args, signal: AbortSignal): Promise<unknown> | unknown
+  }
+}
+
+export interface DiscoveryService {
+  register(resource: Contribution): Disposer
+  session(options: SessionOptions): DiscoverySession
+}
+
+declare module '@flowx/kernel' {
+  interface Context {
+    discovery?: DiscoveryService
+  }
+}

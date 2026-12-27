@@ -187,6 +187,47 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   assert.match(afterExample, /\/flowx\/client\/flowx-nav-test\.js\?rev=/)
 })
 
+test('static scripts revalidate privately, including after replacement, rollback and removal', async t => {
+  const host = await hostFor(t, { plugins: { 'flowx-client-modules': { pollIntervalMs: 60_000 } } })
+  const modules = host.host.ctx.clientModules
+  const clientPath = join(makeTempDir('client-validators-'), 'demo.js')
+  const original = 'export const version = 1'
+  writeFileSync(clientPath, original)
+  const first = modules.upsert({ name: 'etag-test', clientPath })
+  const revalidate = (url: string, etag: string) => host.url(url, { headers: { 'If-None-Match': etag } })
+  for (const url of ['/flowx/client-kernel.js', '/flowx/vendor/ui.js', first.url]) {
+    const response = await host.url(url)
+    const tag = response.headers.get('etag')!
+    assert.match(tag, /^"[^"]+"$/)
+    assert.equal(response.headers.get('cache-control'), 'private, no-cache')
+    assert.ok((await response.text()).length)
+    const cached = await revalidate(url, '"old", W/' + tag)
+    assert.equal(cached.status, 304)
+    assert.equal(cached.headers.get('etag'), tag)
+    assert.equal(cached.headers.get('cache-control'), 'private, no-cache')
+    assert.equal(await cached.text(), '')
+  }
+  for (const url of ['/', '/flowx/status', '/api/workflows', '/flowx/storage/etag-test']) {
+    const response = await host.url(url)
+    assert.equal(response.status, 200, url)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal(response.headers.has('etag'), false)
+  }
+  const tag = (await host.url(first.url)).headers.get('etag')!
+  writeFileSync(clientPath, 'export const version = 2')
+  modules.refresh()
+  assert.equal((await revalidate(first.url, tag)).status, 404)
+  const changed = await revalidate('/flowx/client/etag-test.js', tag)
+  assert.equal(changed.status, 200)
+  assert.notEqual(changed.headers.get('etag'), tag)
+  assert.match(await changed.text(), /version = 2/)
+  writeFileSync(clientPath, original)
+  modules.refresh()
+  assert.equal((await revalidate(first.url, tag)).status, 304)
+  modules.remove('etag-test')
+  assert.equal((await revalidate(first.url, tag)).status, 404)
+})
+
 test('browser imports share a revision and only resolve published plugin sources', async (t) => {
   const host = await hostFor(t, {
     plugins: { 'flowx-client-modules': { pollIntervalMs: 60_000 } },
@@ -212,6 +253,8 @@ test('browser imports share a revision and only resolve published plugin sources
   const relative = 'entry.modules/views/card.js'
   const original = prefix + relative
   const card = await host.url(original)
+  const headers = { 'If-None-Match': card.headers.get('etag')! }
+  assert.equal((await host.url(original, { headers })).status, 304)
   assert.match(card.headers.get('content-type') ?? '', /javascript/)
   assert.equal(await card.text(), 'export const card = 1')
   for (const file of [
@@ -228,9 +271,9 @@ test('browser imports share a revision and only resolve published plugin sources
   assert.equal(modules.refresh(), true)
   const second = modules.list().find((item) => item.name === 'demo')!
   assert.notEqual(first.rev, second.rev)
-  assert.equal((await host.url(original)).status, 404)
+  assert.equal((await host.url(original, { headers })).status, 404)
   const updated = original.replace(first.rev, second.rev)
-  assert.equal(await (await host.url(updated)).text(), 'export const card = 2')
+  assert.equal(await (await host.url(updated, { headers })).text(), 'export const card = 2')
   assert.equal(modules.refresh(), false)
   modules.remove('demo')
   assert.equal((await host.url(updated)).status, 404)

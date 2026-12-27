@@ -1,0 +1,1 @@
+Store JSON with ctx.storage.get(key), set(key,value), delete(key) and entries(). Host calls are synchronous. Await every page call. Host and page partitions are separate per plugin and shared across local windows. Keep credentials and private state on the host. Never persist data with localStorage, sessionStorage, IndexedDB, cookies, Cache API or custom data directories.

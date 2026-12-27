@@ -50,6 +50,33 @@ export function revealSelectedNode(app) {
     state.panX -= right - canvas.clientWidth
     applyTransform(app)
   }
+  revealCanvasControl(app, card)
+}
+
+// Keep focus in the same coordinate system as dragging. Native overflow scrolling
+// would add a second offset that Fit and port hit testing don't know about.
+export function revealCanvasControl(app, control) {
+  const canvas = canvasEl(app)
+  if (!canvas?.contains(control) || !canvas.clientWidth || !canvas.clientHeight) return
+  const rect = control.getBoundingClientRect()
+  const view = canvas.getBoundingClientRect()
+  const bar = app.rootEl.querySelector('.fx-zoom-bar')?.getBoundingClientRect()
+  let { left, top, bottom } = view
+  // An edge inspector can overlay either end of the canvas to avoid
+  // intercepting the second click on a line.
+  const edgePanel = app.rootEl.querySelector('.fx-edge-panel')?.getBoundingClientRect()
+  if (edgePanel && edgePanel.left < view.right) {
+    if (edgePanel.height >= view.height) left = edgePanel.right
+    else if (edgePanel.top <= view.top) top = edgePanel.bottom
+    else bottom = edgePanel.top
+  }
+  const dx = Math.max(left + 8 - rect.left, Math.min(0, view.right - 8 - rect.right))
+  if (bar && rect.right + dx > bar.left && rect.left + dx < bar.right) bottom = Math.min(bar.top, bottom)
+  const dy = Math.max(top + 8 - rect.top, Math.min(0, bottom - 8 - rect.bottom))
+  if (!dx && !dy) return
+  app.state.panX += dx
+  app.state.panY += dy
+  applyTransform(app)
 }
 
 export function followLiveStep(app) {

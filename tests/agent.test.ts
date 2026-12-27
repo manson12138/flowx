@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { existsSync, globSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { agentStore } from '../packages/agent/src/store.ts'
-import { runtimeTools } from '../packages/agent/src/context.ts'
 import type { Prompt } from '../packages/agent/src/provider.ts'
 import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
 import { channelHome } from '../packages/agent-codex/src/channel.ts'
-import { makeTempDir, sleep, writeSteps } from './helpers.ts'
+import { makeTempDir, writeSteps } from './helpers.ts'
 import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 function options(fixture = 'agent-server') {
@@ -41,7 +41,22 @@ async function until(host: TestHost, id: string, predicate: (snapshot: any) => b
   } while (true)
 }
 
+async function waitForExit(binary: string, pid: number) {
+  const path = binary + '.closed-' + pid
+  for (let i = 0; i < 200 && !existsSync(path); i++) await sleep(15)
+  assert.ok(existsSync(path), 'server did not exit')
+}
+
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
+
+async function processInfo(host: TestHost, project: string, chat?: string) {
+  const result = await json(host, '/turns', { ...prompt, project, chat, text: 'process info', channel: { name: 'forged' } })
+  const state = await until(host, result.chat, s => s.turns.at(-1).status !== 'running')
+  const turn = state.turns.at(-1)
+  assert.equal(turn.status, 'completed', turn.error)
+  assert.equal(turn.items.length, 1)
+  return { chat: result.chat, info: JSON.parse(turn.items[0].text) }
+}
 
 test('Codex bypasses loopback without changing inherited proxies or the host environment', () => {
   const proxies = {
@@ -95,7 +110,7 @@ test('Agent routes check the write header, isolate approvals and restore history
   assert.equal((await host.url('/api/agent/turns', { method: 'POST', body: {} })).status, 403)
   assert.equal((await api(host, '/projects', { cwd: '../' })).status, 400)
   const project = (await json(host)).projects[0].id
-  assert.deepEqual((await json(host)).commands.map((c: { name: string }) => c.name), ['/创建插件'])
+  assert.equal((await json(host)).commands, undefined)
   assert.deepEqual((await json(host, '/models/codex'))[0].efforts, ['high'])
   const stream = await api(host, '/events')
   assert.equal(stream.status, 200)
@@ -354,7 +369,7 @@ test('A provider belongs to its registering plugin, including cancellation and s
 
 async function runtimeHost(t: TestContext) {
   const config = options()
-  config.enabledPlugins.push('flowx-definitions', 'flowx-run-store-sqlite')
+  config.enabledPlugins.push('flowx-definitions', 'flowx-run-store-sqlite', 'flowx-discovery')
   const workflowDir = makeTempDir('agent-workflows-')
   for (let i = 1; i <= 8; i++) writeSteps(workflowDir, 'f' + i, ['bash', { command: 'private-command' }])
   const host = await hostFor(t, { ...config, workflowDir })
@@ -412,6 +427,29 @@ test('a failed unsubscribe retires the shared server without blocking new turns 
   await until(host, pending.chat, s => s.turns[0].status === 'interrupted')
 })
 
+test('ordinary Codex counts 15 idle minutes from the last concurrent turn and restores chat history', async t => {
+  const config = options()
+  const host = await hostFor(t, { ...config, enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
+  const project = (await json(host)).projects[0].id
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { chat, info: first } = await processInfo(host, project)
+  const idle = 15 * 60_000
+  t.mock.timers.tick(idle - 1)
+  const pending = await json(host, '/turns', { ...prompt, project, text: 'weather-approval' })
+  const [request] = (await until(host, pending.chat, s => s.requests.length)).requests
+  assert.equal((await processInfo(host, project)).info.pid, first.pid)
+  t.mock.timers.tick(idle * 2)
+  await json(host, '/chats/' + pending.chat + '/reply', { request: request.id, accept: true })
+  await until(host, pending.chat, s => s.turns[0].status === 'completed')
+  t.mock.timers.tick(idle - 1)
+  assert.equal((await processInfo(host, project)).info.pid, first.pid)
+  t.mock.timers.tick(idle)
+  await waitForExit(config.plugins['flowx-agent-codex'].binary, first.pid)
+  const { info: resumed } = await processInfo(host, project, chat)
+  assert.notEqual(resumed.pid, first.pid)
+  assert.deepEqual(resumed.previous, ['process info'])
+})
+
 test('channels use independent Codex servers and interrupts while project turns share one server', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),
@@ -425,27 +463,17 @@ test('channels use independent Codex servers and interrupts while project turns 
     const channel = agents.attachChannel(chat, connection.signal, { async send(text) { sent.push(text) } })
     return { connection, channel }
   }
-  async function closed(pid: number) {
-    const path = config.plugins['flowx-agent-codex'].binary + '.closed-' + pid
-    for (let i = 0; i < 200 && !existsSync(path); i++) await sleep(15)
-    assert.ok(existsSync(path), 'server did not exit')
-  }
-  const info = async (id?: string) => {
-    const result = await json(host, '/turns', { ...prompt, project, chat: id, text: 'process info', channel: { name: 'forged' } })
-    const state = await until(host, result.chat, s => s.turns.at(-1).status !== 'running')
-    const turn = state.turns.at(-1)
-    assert.equal(turn.status, 'completed', turn.error)
-    assert.equal(turn.items.length, 1)
-    return JSON.parse(turn.items[0].text)
-  }
+  const closed = (pid: number) => waitForExit(config.plugins['flowx-agent-codex'].binary, pid)
+  const info = async (id?: string) => (await processInfo(host, project, id)).info
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const { connection, channel } = attach()
   const first = await info(chat)
   assert.equal(first.sandbox, 'read-only')
-  assert.deepEqual(first.tools, ['flowx_workflows', 'flowx_run_history'])
+  assert.deepEqual(first.tools, ['flowx_read'])
   const ordinary = await info()
   assert.notEqual(ordinary.pid, first.pid)
   assert.equal(ordinary.sandbox, 'workspace-write')
-  assert.ok(ordinary.tools.includes('flowx_workflow'))
+  assert.ok(ordinary.tools.includes('flowx_call'))
   assert.equal((await info()).pid, ordinary.pid)
   await channel.receive({ id: 'from-phone', text: 'process info' })
   assert.equal(sent.length, 2)
@@ -455,8 +483,10 @@ test('channels use independent Codex servers and interrupts while project turns 
   const other = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project, provider: 'codex', mode: 'read-only' })()
   const telegram = new AbortController()
   agents.attachChannel(other, telegram.signal, { async send() {} })
-  const waiting = await json(host, '/turns', { ...prompt, project, chat, text: 'wait' })
-  await until(host, chat, s => s.turns.at(-1).items.length > 0 && s.turns.at(-1).status === 'running')
+  const waiting = await json(host, '/turns', { ...prompt, project, chat, text: 'weather-approval' })
+  const [approval] = (await until(host, chat, s => s.requests.length)).requests
+  t.mock.timers.tick(6 * 60_000)
+  assert.equal((await json(host, '/chats/' + chat)).requests[0].id, approval.id)
   const [second, parallel] = await Promise.all([info(other), info()])
   assert.notEqual(second.pid, first.pid)
   assert.notEqual(second.pid, ordinary.pid)
@@ -521,7 +551,7 @@ async function clawProject(t: test.TestContext, turns = 2) {
   let channel = attach(chat)
   t.after(() => { controller.abort(); return host.host.stop() })
   return {
-    state, states, update, project, get host() { return host }, get chat() { return chat },
+    state, states, update, project, binary: plugin.binary, get host() { return host }, get chat() { return chat },
     async receive(text: string, expected = 'completed') {
       await channel.receive({ id: text, text })
       const last = (await json(host, '/chats/' + chat)).turns.at(-1)
@@ -567,6 +597,51 @@ test('Weixin and Telegram keep separate Codex processes, native memories and thr
     assert.deepEqual(thread.turns.map((turn: any) => turn.text), expected)
     assert.deepEqual(thread.turns.map((turn: any) => turn.pid), [scope.project.pid, scope.project.pid])
   }
+})
+
+test('Weixin and Telegram sleep independently after 5 idle minutes and resume their native threads', async t => {
+  const f = await clawProject(t, 4)
+  const { agents } = f.host.host.ctx
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
+    provider: 'codex', mode: 'read-only' })()
+  const telegram = agents.attachChannel(chat, controller.signal, {
+    space: 'telegram', spaceOwner: 'bot:person', async send() {},
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const picker = () => json(f.host, '/models/codex?channel=' + chat)
+  assert.equal((await picker()).find((m: any) => m.default).id, 'gpt-6.10-astra')
+  assert.equal(existsSync(join(f.host.dataDir, 'codex', 'messaging')), false)
+  await f.receive('first')
+  await telegram.receive({ id: '1', text: 'one' })
+  const wx = f.state()
+  const [tg] = f.states('telegram')
+  const idle = 5 * 60_000
+  t.mock.timers.tick(idle - 1)
+  await f.receive('second')
+  assert.equal(f.state().threads[0].turns[1].pid, wx.project.pid)
+  await picker()
+  t.mock.timers.tick(1)
+  await waitForExit(f.binary, tg.project.pid)
+  assert.equal(existsSync(f.binary + '.closed-' + wx.project.pid), false)
+  t.mock.timers.tick(idle - 1)
+  await waitForExit(f.binary, wx.project.pid)
+  assert.ok((await json(f.host)).channels.every((c: any) => c.connected))
+  await f.receive('third')
+  await telegram.receive({ id: '2', text: 'two' })
+  for (const [before, after] of [[wx, f.state()], [tg, f.states('telegram')[0]]]) {
+    assert.equal(after.home, before.home)
+    assert.equal(after.project.id, before.project.id)
+    assert.equal(after.threads.length, 1)
+    const [thread] = after.threads
+    assert.equal(thread.id, before.threads[0].id)
+    assert.equal(thread.memory, 'enabled')
+    assert.notEqual(thread.turns.at(-1).pid, before.project.pid)
+    assert.deepEqual(thread.history, [])
+  }
+  assert.deepEqual(f.state().threads[0].turns.map((turn: any) => turn.text), ['first', 'second', 'third'])
+  assert.deepEqual(f.states('telegram')[0].threads[0].turns.map((turn: any) => turn.text), ['one', 'two'])
 })
 
 test('native memory home survives restart and rebinding only for the same channel, account and project', async t => {
@@ -740,7 +815,7 @@ test('Codex discovers and calls read-only runtime MCP tools on new and resumed t
     chat = result.chat
     const { turns } = await until(host, result.chat, s => s.turns[i]?.status !== 'running')
     assert.equal(turns[i].status, 'completed', JSON.stringify(turns[i]))
-    assert.match(JSON.stringify(turns[i].items), /查询工作流数量和匹配项/)
+    assert.match(JSON.stringify(turns[i].items), /读取 Flowx 资料/)
   }
 })
 
@@ -803,7 +878,7 @@ test('Codex reads node parameters and waits for a single Flowx approval before s
     const turn = finished.turns.at(-1)
     assert.equal(turn.status, 'completed')
     assert.equal(turn.items.at(-1).status, accept ? 'completed' : 'failed')
-    assert.equal(turn.items.at(-1).detail, accept ? undefined : '用户未批准操作')
+    assert.equal(turn.items.at(-1).detail, accept ? undefined : 'User declined the action')
     assert.equal(!!definitions.get('approval-demo'), accept)
     assert.doesNotMatch(JSON.stringify(finished), /Bearer |inputSchema|proceed\?/)
   }
@@ -816,7 +891,7 @@ test('Codex MCP confirmations require an explicit single decision, including req
   const path = '/chats/' + chat + '/reply'
   const [first] = (await until(host, chat, s => s.requests.length)).requests
   assert.equal(first.kind, 'permissions')
-  assert.match(first.detail, /flowx_runtime · flowx_workflow/)
+  assert.match(first.detail, /flowx_runtime · flowx_read/)
   assert.match(first.detail, /agent\.call/)
   assert.equal(first.sessionHint, undefined)
   assert.equal((await api(host, path, { request: first.id, accept: true, scope: 'session' })).status, 400)
@@ -828,7 +903,7 @@ test('Codex MCP confirmations require an explicit single decision, including req
   assert.deepEqual(result.requests, [])
 })
 
-test('Cross-provider plugin command and scoped MCP access expose only bounded metadata on demand', async t => {
+test('Unmodified messages and scoped MCP access expose only bounded metadata on demand', async t => {
   const host = await runtimeHost(t)
   const { definitions, runStore } = host.host.ctx
   const fullReads = [
@@ -851,31 +926,31 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
           assert.equal((await fetch(url)).status, 401)
           assert.equal((await fetch(url, { headers })).status, 405)
           assert.equal((await fetch(url, { headers: { ...headers, Origin: 'https://example.com' } })).status, 403)
-          const call = async (name: string, args: object) => {
+          const call = async (id: string, args: object) => {
             const res = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } }) })
+              body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'flowx_read', arguments: { id, args } } }) })
             const { result } = await res.json()
             assert.doesNotMatch(JSON.stringify(result), /private-|waitId|payload|input|output|trigger:/)
             return result
           }
-          const stats = JSON.parse((await call('flowx_run_history', {})).content[0].text)
+          const stats = JSON.parse((await call('runs', {})).content[0].text)
           assert.equal(stats.sampled, 20)
           assert.equal(stats.counts.waiting, 1)
           assert.equal(stats.recent.length, 3)
-          const filtered = JSON.parse((await call('flowx_run_history', { definitionId: 'f1', limit: 50 })).content[0].text)
+          const filtered = JSON.parse((await call('runs', { definitionId: 'f1', limit: 50 })).content[0].text)
           assert.equal(filtered.sampled, 50)
           assert.equal(filtered.counts.completed, 25)
-          const match = JSON.parse((await call('flowx_workflows', { query: '日报' })).content[0].text)
+          const match = JSON.parse((await call('workflows', { query: '日报' })).content[0].text)
           assert.equal(match.total, 1)
           assert.equal(match.workflows[0].triggersEnabled, false)
-          assert.equal((await call('flowx_run_history', { fields: ['input'] })).isError, true)
-          assert.equal((await call('flowx_workflows', {})).isError, true)
+          assert.equal((await call('runs', { fields: ['input'] })).isError, true)
+          assert.equal((await call('workflows', {})).isError, true)
         },
       })
     },
   })
   const meta = await json(host)
-  assert.deepEqual(meta.commands.map((c: { name: string }) => c.name), ['/创建插件'])
+  assert.equal(meta.commands, undefined)
   const data = { provider: 'fixture', project: meta.projects[0].id }
   async function send(text: string) {
     const { chat } = await json(host, '/turns', { ...data, text })
@@ -887,18 +962,7 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
   }
   assert.equal(await send('介绍 /创建插件'), '介绍 /创建插件')
   assert.equal(await send('/tmp/foo'), '/tmp/foo')
-  const guide = await send('/创建插件 新增导航页')
-  assert.ok(guide.includes(join(host.dataDir, 'plugin-dev')))
-  assert.ok(guide.includes(join(host.dataDir, 'plugins')))
-  assert.doesNotMatch(guide, /packages\/|plugins\/flowx-|\.flowx\//)
-  assert.match(guide, /ctx\.nodes\.register\(\{/)
-  assert.match(guide, /plugin.json/)
-  assert.match(guide, /shell.registerPage/)
-  assert.match(guide, /运行时 ctx\.storage/)
-  assert.match(guide, /禁止 localStorage、sessionStorage、IndexedDB/)
-  assert.match(guide, /插件测试代码只能放在该插件自己的源码目录内/)
-  assert.match(guide, /新增导航页$/)
-  assert.ok(Buffer.byteLength(guide) < 4096)
+  assert.equal(await send('/创建插件 新增导航页'), '/创建插件 新增导航页')
   assert.equal(catalog.mock.callCount() + history.mock.callCount(), 0)
   assert.equal(await send('/工作流'), '/工作流')
   assert.equal(await send('/执行历史'), '/执行历史')
@@ -911,7 +975,7 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
   assert.equal(history.mock.callCount(), 2)
 })
 
-test('Only the Flowx project gets management tools and command expansion in manual chats', async t => {
+test('Only the Flowx project gets discovery in manual chats', async t => {
   const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const prompts: Prompt[] = []
   h.host.ctx.plugin({
@@ -943,8 +1007,8 @@ test('Only the Flowx project gets management tools and command expansion in manu
   assert.equal(plain.mcp, undefined)
   assert.equal((await json(h, '/projects', { cwd: self.cwd })).id, self.id)
   const managed = await send(self.id)
-  assert.match(managed.text, /plugin.json/)
-  assert.ok(managed.mcp?.labels.flowx_workflow)
+  assert.equal(managed.text, text)
+  assert.ok(managed.mcp?.labels.flowx_call)
 })
 
 test('MCP queries share a per-turn byte budget and stop immediately on cancellation', async t => {
@@ -955,17 +1019,19 @@ test('MCP queries share a per-turn byte budget and stop immediately on cancellat
       id: '甲'.repeat(128), title: '乙'.repeat(64), triggersEnabled: true,
     })),
   }))
-  let live = true
-  const tools = runtimeTools(ctx, () => live)
-  const query = tools[0]!
-  assert.equal(query.execute({ limit: 5 }).success, true)
-  assert.equal(query.execute({ limit: 5 }).success, true)
-  assert.match(query.execute({ limit: 5 }).text, /摘要过长/)
-  assert.equal(query.execute({}).success, true)
-  assert.equal(query.execute({}).success, false)
-  const next = runtimeTools(ctx, () => live)
-  live = false
-  assert.equal(next[0]!.execute({}).success, false)
+  const controller = new AbortController()
+  const create = () => ctx.discovery!.session({ scope: 'summary', signal: controller.signal,
+    async approve() { assert.fail('summary requested approval') } }).tools[0]
+  const tool = create()
+  const query = (args = {}) => tool.execute({ id: 'workflows', args })
+  assert.equal((await query({ limit: 5 })).success, true)
+  assert.equal((await query({ limit: 5 })).success, true)
+  assert.match((await query({ limit: 5 })).text, /Summary too large/)
+  assert.equal((await query()).success, true)
+  assert.equal((await query()).success, false)
+  const next = create()
+  controller.abort()
+  assert.equal((await next.execute({ id: 'workflows' })).success, false)
   assert.equal(catalog.mock.callCount(), 4)
 })
 

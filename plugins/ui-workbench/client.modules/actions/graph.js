@@ -1,5 +1,6 @@
 import { editNode, scheduleAutosave } from './autosave.js'
-import { defaultPosition, insertionPosition } from '../canvas/layout.js'
+import { defaultPosition, insertionPosition, nodeMoves } from '../canvas/layout.js'
+import { positionCard } from '../canvas/edges.js'
 import {
   connectOutput,
   edgeFrom,
@@ -10,6 +11,7 @@ import {
 } from '../model/graph.js'
 import { createNode, insertNode } from '../model/nodes.js'
 import { showToast } from '../ui/toast.js'
+import { revealCanvasControl } from '../canvas/viewport.js'
 import { renderEditor } from '../views/editor.js'
 import { showStepPicker } from '../views/next-step.js'
 
@@ -45,6 +47,7 @@ function insertStep(app, node, next) {
 export function deleteNode(app, id) {
   const { state } = app
   if (state.history.open || !nodeById(state, id)) return
+  state.workflow.invalidFields?.delete(id)
   state.draft.nodes = state.draft.nodes.filter((node) => node.id !== id)
   state.draft.edges = state.draft.edges.filter((edge) => edge.from !== id && edge.to !== id)
   if (state.selectedNodeId === id) {
@@ -55,6 +58,22 @@ export function deleteNode(app, id) {
   scheduleAutosave(app)
   renderEditor(app)
   showToast(app, '已删除节点及相连的连线')
+}
+
+export function moveNode(app, id, key) {
+  const { state, rootEl } = app
+  const node = nodeById(state, id)
+  if (!node || state.history.open || app.dragState || app.connectState || !Object.hasOwn(nodeMoves, key)) return
+  const card = [...rootEl.querySelectorAll('.fx-node')].find(item => item.dataset.nodeId === id)
+  if (!card) return
+  const { name, dx, dy } = nodeMoves[key]
+  const x = (node.position?.x ?? 120) + dx
+  const y = (node.position?.y ?? 220) + dy
+  node.position = { x, y }
+  positionCard(app, card, node.position)
+  revealCanvasControl(app, card)
+  rootEl.querySelector('.fx-move-status').textContent = `${card.querySelector('.fx-node-title').textContent} 已向${name}移动`
+  scheduleAutosave(app, { defer: true })
 }
 
 export function deleteEdge(app, edge) {

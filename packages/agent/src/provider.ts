@@ -1,3 +1,4 @@
+import type { DiscoverySession } from '@flowx/discovery'
 import type { Disposer } from '@flowx/kernel'
 
 export interface Model {
@@ -40,6 +41,8 @@ export interface Prompt {
   images: string[]
   /** Streamable HTTP endpoint, valid for this turn only. Never send headers to the model. */
   mcp?: RuntimeMcp
+  /** In-process alternative to MCP. Valid only during run(). */
+  tools?: DiscoverySession
 }
 
 export interface RuntimeMcp {
@@ -47,6 +50,7 @@ export interface RuntimeMcp {
   url: string
   headers: Record<string, string>
   labels: Record<string, string>
+  writes: string[]
 }
 
 export interface Item {
@@ -104,8 +108,9 @@ export interface AgentProvider {
   /** Apps connector required to start a turn. Local session lookup does not need it. */
   readonly requiresApp?: string
   supportsMcp?: boolean
+  supportsTools?: boolean
   /** Only for tools the provider subjects to its own approval policy before dispatch. */
-  reviewsMcpTool?(mode: string, name: string): boolean
+  reviewsMcpWrites?(mode: string): boolean
   /** Restore context from Flowx messages instead of a provider session handle. */
   history?: 'messages'
   canResume?(session: string): boolean

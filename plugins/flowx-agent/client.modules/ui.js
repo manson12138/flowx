@@ -61,7 +61,14 @@ export function icon(name, size = 17) {
 }
 
 export function button(title, onClick, content, props = {}) {
-  return h('button', { type: 'button', title, 'aria-label': title, onClick, ...props }, ...(Array.isArray(content) ? content : [content ?? title]))
+  const children = Array.isArray(content) ? content : [content ?? title]
+  // Keep the words on the button available to voice control, including
+  // selected project/model names wrapped in spans. Icons use the action alone.
+  const visible = children.map(child => typeof child === 'string' ? child
+    : child?.props?.['aria-hidden'] ? null : child?.props?.children)
+    .filter(text => typeof text === 'string').join(' ')
+  const label = visible && !title.includes(visible) ? visible + '，' + title : title
+  return h('button', { type: 'button', title, 'aria-label': label, onClick, ...props }, ...children)
 }
 
 export function Menu({ title, trigger, children, className = '', closeOnSelect = true, disabled }) {

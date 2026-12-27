@@ -126,11 +126,7 @@ export const css = `
   @keyframes ag-chat-menu-in { from { opacity:0; transform:scale(.92) } }
 }
 .ag-popup > small { display:block; padding:5px 9px; font-size:12px; color:var(--ag-muted) }
-.ag-commands { width:370px; max-width:100%; bottom:calc(100% + 8px) }
-.ag-commands button { justify-content:start; gap:12px }
-.ag-commands button[aria-selected=true] { background:var(--fx-tint) }
-.ag-commands strong { min-width:70px; font-weight:550 }
-.ag-commands small,.ag-hint { font-size:12px; color:var(--fx-muted) }
+.ag-hint { font-size:12px; color:var(--fx-muted) }
 .ag-hint { display:flex; align-items:center; padding:0 5px 7px; gap:4px }
 .ag-hint button { padding:1px }
 .ag-channel button { margin-left:auto; color:var(--fx-blue); flex:none; padding:3px 6px }
@@ -143,15 +139,64 @@ export const css = `
 .ag-messages article + article { margin-top:36px }
 .ag-user { background:light-dark(#f4f4f4,var(--fx-panel-2)); padding:10px 16px; margin:0 0 46px auto; max-width:70%; width:fit-content; white-space:pre-wrap; border-radius:22px; color:var(--ag-ink) }
 .ag-user img { display:block; max-width:100%; max-height:230px; border-radius:9px }
-.ag-message { white-space:pre-wrap; margin:14px 0 }
+.ag-message { margin:14px 0 }
 .ag-message:last-child { margin-bottom:0 }
-.ag-message > button { color:var(--fx-faint); padding:4px; margin:6px 0 0 -4px }
-.ag-message section,.ag-plan,.ag-messages code { background:var(--fx-panel-2); border-radius:10px; margin:9px 0 }
-.ag-message section header { display:flex; align-items:center; justify-content:space-between; padding:6px 10px; color:var(--fx-label); font-size:12px }
+/* Reserve the space used by the streaming status when the reply finishes. */
+.ag-message > button { color:var(--fx-faint); padding:4px; margin:12px 0 0 -4px }
+.ag-message section,.ag-plan { background:var(--fx-panel-2); border-radius:10px }
+.ag-message section header { display:flex; align-items:center; gap:4px; padding:6px 10px; color:var(--fx-label); font-size:12px }
+.ag-message section header > span:first-child { min-inline-size:0; margin-inline-end:auto; overflow-wrap:anywhere }
+.ag-message section header > button,.ag-code-count { flex:none; white-space:nowrap }
+.ag-code-count { color:var(--fx-muted); font-variant-numeric:tabular-nums }
+.ag-message .ag-code-toggle { gap:3px; font-size:inherit }
+.ag-code-toggle[aria-expanded=true] svg { transform:rotate(180deg) }
 .ag-messages a { color:var(--fx-blue) }
-.ag-message h3 { margin:6px 0 }
-.ag-messages code { padding:1px 6px; border-radius:6px; font:13px var(--fx-mono); background:var(--fx-hover) }
-.ag-plan { white-space:pre-wrap; padding:12px }
+.ag-literal { white-space:pre-wrap }
+.ag-md :where(p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,hr) { margin:0 }
+.ag-md > * + *, .ag-md blockquote > * + * { margin-block-start:.8em }
+.ag-md :is(h1,h2,h3,h4,h5,h6) { line-height:1.4; font-weight:650; text-wrap:pretty }
+.ag-md h1 { font-size:1.5em }
+.ag-md h2 { font-size:1.3em }
+.ag-md h3 { font-size:1.17em }
+.ag-md h4 { font-size:1.08em }
+.ag-md h5,.ag-md h6 { font-size:1em }
+.ag-md h6 { color:var(--ag-label) }
+.ag-md hr { border:0; border-top:1px solid var(--fx-border-strong) }
+.ag-md blockquote { padding-inline-start:1em; border-inline-start:3px solid var(--fx-border-strong); color:var(--ag-label) }
+.ag-md :is(ul,ol) { padding-inline-start:1.85em }
+.ag-md li + li,.ag-md li > :is(ul,ol) { margin-block-start:.2em }
+.ag-md li > p + p { margin-block-start:.5em }
+.ag-md ul > .ag-md-task::marker { content:'' }
+.ag-md input[type=checkbox] { width:1em; height:1em; margin:0 .45em 0 0; vertical-align:-.12em }
+.ag-md ul > .ag-md-task > input,.ag-md ul > .ag-md-task > p > input { margin-inline-start:-1.45em }
+.ag-md code { padding:1px 5px; border-radius:5px; font:13px var(--fx-mono); background:var(--fx-hover); white-space:pre-wrap }
+.ag-md section pre { max-height:calc(20lh + 20px) }
+.ag-md pre.ag-code-expanded { max-height:none }
+.ag-md pre code {
+  --ag-gutter:calc((var(--ag-digits) + 1.5) * 1ch);
+  display:block; padding:0; padding-inline-start:var(--ag-gutter); background:none; font:inherit; color:var(--fx-ink);
+}
+.ag-md pre [data-line] {
+  display:inline-block; box-sizing:border-box; inline-size:var(--ag-gutter); margin-inline-start:calc(-1 * var(--ag-gutter));
+  padding-inline-end:1.5ch; text-align:end; color:var(--fx-muted); pointer-events:none;
+}
+.ag-md pre [data-line]::before { content:attr(data-line); user-select:none }
+.ag-md pre :is(.hljs-comment,.hljs-quote,.hljs-meta) { color:var(--fx-muted) }
+.ag-md pre :is(.hljs-keyword,.hljs-name,.hljs-selector-tag,.hljs-deletion) { color:var(--fx-red) }
+.ag-md pre :is(.hljs-title,.hljs-built_in,.hljs-type,.hljs-section,.hljs-selector-class) { color:var(--fx-purple) }
+.ag-md pre :is(.hljs-string,.hljs-regexp,.hljs-link,.hljs-addition,.hljs-bullet) { color:var(--fx-green) }
+.ag-md pre :is(.hljs-number,.hljs-literal,.hljs-symbol,.hljs-variable,.hljs-template-variable) { color:var(--fx-amber) }
+.ag-md pre :is(.hljs-attr,.hljs-attribute,.hljs-property,.hljs-selector-id,.hljs-doctag) { color:var(--fx-blue) }
+.ag-md .ag-md-image button { padding:1px 6px; color:var(--fx-blue); background:var(--fx-panel-2); white-space:normal; max-width:100% }
+.ag-md-image a { display:block; margin-block:6px }
+.ag-md-image img { display:block; width:min(100%,480px); height:auto; aspect-ratio:16/9; object-fit:contain; border-radius:8px; background:var(--fx-panel-2) }
+.ag-table { overflow-x:auto; border:1px solid var(--ag-line); border-radius:10px; white-space:normal }
+.ag-table table { width:100%; border-spacing:0 }
+.ag-table :is(th,td) { min-width:7em; padding:8px 10px; vertical-align:top; text-wrap:pretty }
+.ag-table th { background:var(--fx-panel-2); font-weight:600 }
+.ag-table td { border-top:1px solid var(--ag-line) }
+.ag-table :is(th,td) + :is(th,td) { border-left:1px solid var(--ag-line) }
+.ag-plan { white-space:pre-wrap; padding:12px; margin:9px 0 }
 .ag-messages small { color:var(--fx-muted); font-size:13px }
 .ag-working { color:var(--ag-subtle); margin-top:14px }
 .fx-agent pre { margin:0; max-height:280px; overflow:auto; padding:10px; white-space:pre-wrap; font:12px/1.55 var(--fx-mono) }

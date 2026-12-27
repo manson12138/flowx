@@ -69,9 +69,23 @@ export function connect(binary?: string, isolated?: PrivateServer) {
   const listeners = new Map<string, { receive(event: Event): void; disconnect(error: Error): void }>()
   let retiring: Error | undefined
   const ended = Promise.withResolvers<Error>()
+  const idleMs = (isolated ? 5 : 15) * 60_000
+  let idle: NodeJS.Timeout | undefined
+  let users = 0
+
+  // Count complete turns as well as individual RPCs. A turn can be silent for
+  // a long time while a tool runs or waits for a decision in Flowx.
+  function hold() {
+    clearTimeout(idle)
+    users++
+    return () => {
+      if (--users === 0 && !failure && !retiring) idle = setTimeout(close, idleMs).unref()
+    }
+  }
 
   function close(error = new Error('Codex 已断开，请在 Apps 中重新检测 ChatGPT-Codex')) {
     if (failure) return
+    clearTimeout(idle)
     failure = error
     ended.resolve(error)
     for (const listener of listeners.values()) listener.disconnect(error)
@@ -100,8 +114,10 @@ export function connect(binary?: string, isolated?: PrivateServer) {
       const data = JSON.parse(line)
       // Auth refresh can arrive before a thread is loaded or between turns.
       if (isolated && data.method === 'account/chatgptAuthTokens/refresh' && data.id != null) {
+        const release = hold()
         void isolated.refresh(data.params).then(result => write({ id: data.id, result }))
           .catch(() => close(new Error('无法刷新通讯会话的 Codex 登录，请在 Apps 中重新检测')))
+          .finally(release)
         return
       }
       if (data.method) {
@@ -128,6 +144,7 @@ export function connect(binary?: string, isolated?: PrivateServer) {
   }
   async function call(method: string, params: Payload = {}, timeoutMs = 45000) {
     if (failure) throw failure
+    const release = hold()
     const id = ++sequence
     const result = Promise.withResolvers<Payload>()
     const timer = setTimeout(() => {
@@ -137,11 +154,12 @@ export function connect(binary?: string, isolated?: PrivateServer) {
       retire(error)
     }, timeoutMs)
     pending.set(id, result)
-    write({ id, method, params })
     try {
+      write({ id, method, params })
       return await result.promise
     } finally {
       clearTimeout(timer)
+      release()
     }
   }
   // A lost reply can leave an unknown loaded thread. Drain other active
@@ -162,7 +180,7 @@ export function connect(binary?: string, isolated?: PrivateServer) {
   })
   void ready.catch(close)
   return {
-    ready, call, close, retire, write, unsupported, ended: ended.promise,
+    ready, call, hold, close, retire, write, unsupported, ended: ended.promise,
     get reusable() { return !failure && !retiring },
     get busy() { return listeners.size > 0 },
     listen(threadId: string, receive: (event: Event) => void, disconnect: (error: Error) => void) {

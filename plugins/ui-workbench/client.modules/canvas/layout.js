@@ -1,6 +1,13 @@
 import { canvasEl, worldEl } from './viewport.js'
 import { nodeById, nodeCardWidth } from '../model/graph.js'
 
+export const nodeMoves = {
+  ArrowLeft: { name: '左', symbol: '←', dx: -16, dy: 0 },
+  ArrowUp: { name: '上', symbol: '↑', dx: 0, dy: -16 },
+  ArrowDown: { name: '下', symbol: '↓', dx: 0, dy: 16 },
+  ArrowRight: { name: '右', symbol: '→', dx: 16, dy: 0 },
+}
+
 // Align the new input with its anchor, but leave room below for Bash output.
 const inputOffset = type => type === 'bash' ? 114 : 85
 const reservedHeight = type => type === 'bash' ? 315 : 200

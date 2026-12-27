@@ -9,6 +9,7 @@ import {
   nodeDisplayDescription,
   nodeDisplayTitle,
   nodeMetaFor,
+  nodeOutputs,
 } from '../model/graph.js'
 import { historyNodeInfo, historyStepOutcomeText, summarizeValue } from '../model/history.js'
 import { EFFECT_LABELS, formatDuration, historyStateLabel } from '../shared/format.js'
@@ -56,7 +57,13 @@ function nodeHeading(state, node, history) {
     h('div', { class: 'fx-node-head' },
       renderNodeIcon(node.type, 'fx-node-icon'),
       h('div', { class: 'fx-node-heading' },
-        h('div', { class: 'fx-node-title', text: nodeDisplayTitle(state, node) }),
+        h(history ? 'div' : 'button', {
+          class: 'fx-node-title', text: nodeDisplayTitle(state, node),
+          ...(!history && {
+            type: 'button', 'data-action': 'select-node',
+            'aria-description': node.id + '，按回车编辑，方向键移动节点',
+          }),
+        }),
         h('div', { class: 'fx-node-type', text: node.type })),
       effect && h('span', { class: `fx-node-tag${isTrigger ? ' trigger' : ''}`, text: effect })),
     originBadge(state, node.type, 'fx-node-origin'),
@@ -68,18 +75,7 @@ export function renderNodeCard(state, node, options = {}) {
   const historyMode = options.history === true
   const historyInfo = historyMode ? options.historyInfo || historyNodeInfo(state, node) : null
   const isTrigger = node.type.startsWith('trigger.')
-  const outputPorts =
-    node.type === 'flow.if'
-      ? [
-          { port: 'out:true', edgePort: 'true', label: '是', title: '条件为真 (true) 时走这里' },
-          { port: 'out:false', edgePort: 'false', label: '否', title: '条件为假 (false) 时走这里' },
-        ]
-      : isLoopNodeType(node.type)
-        ? [
-            { port: 'out:body', edgePort: 'body', label: '循环体', title: '每次迭代执行的 body 分支' },
-            { port: 'out:done', edgePort: 'done', label: '完成', title: '循环结束后的 done 分支' },
-          ]
-        : [{ port: 'out', edgePort: undefined, label: '', title: '拖到目标节点左侧的输入端口' }]
+  const outputPorts = nodeOutputs(node.type)
   const isControl = node.type === 'flow.if' || isLoopNodeType(node.type)
   const selectedId = historyMode ? state.history.selectedNodeId : state.selectedNodeId
   const cardClasses = [

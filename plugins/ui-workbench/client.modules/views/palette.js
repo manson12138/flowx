@@ -50,6 +50,7 @@ function renderPaletteCard(state, entry) {
       'data-action': 'add-node',
       'data-type': entry.type,
       title: `添加 ${entry.title}`,
+      'aria-label': `添加 ${entry.title}（${entry.type}）`,
       text: '+',
     }),
   )

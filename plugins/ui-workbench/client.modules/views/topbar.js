@@ -8,6 +8,8 @@ function setSaveStatus(status, edit) {
   const error = edit?.error
   status.classList.toggle('error', Boolean(error))
   const label = error ? '自动保存失败' : edit ? '正在保存…' : ''
+  if (status.title === (error?.message || label) && status.classList.contains('error') === !!error) return
+  status.setAttribute('aria-live', error ? 'polite' : 'off')
   status.title = error?.message || label
   if (error?.conflict) {
     status.replaceChildren(h('span', { class: 'fx-conflict-label', text: '版本冲突，' }), h('button', {
@@ -63,6 +65,7 @@ export function renderTopbar(state) {
   const status = h('span', { class: 'fx-save-status', role: 'status' })
   setSaveStatus(status, state.workflow?.edit)
   return h('header', { class: 'fx-topbar fx-editor-actions' },
+    h('h1', { class: 'fx-sr-only', text: '工作流编辑器' }),
     state.workflow && h('label', { class: 'fx-workflow-title' },
       h('span', { class: 'fx-title-field' }, h('input', {
         'data-workflow-title': state.workflow.id, 'data-scroll-title': '', 'aria-label': '工作流名称',

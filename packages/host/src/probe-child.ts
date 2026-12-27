@@ -63,6 +63,17 @@ async function test(): Promise<ProbeReport> {
         })
       },
     })
+    // A probe may register public capabilities but never receives a live session.
+    const capabilities = new Set<string>()
+    ctx.provide('discovery', {
+      register({ name }: { name: string }) {
+        if (!name || capabilities.has(name)) throw new Error('Duplicate or invalid capability: ' + name)
+        return ctx.kernel.currentFiber!.ctx.effect(() => {
+          capabilities.add(name)
+          return () => { capabilities.delete(name) }
+        })
+      },
+    })
     ctx.provide('definitions', {})
     ctx.provide('workflows', {})
   }

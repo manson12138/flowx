@@ -24,6 +24,7 @@ export interface Listing {
   dir: string
   version?: string
   image?: string
+  maintainers?: number[]
 }
 
 function relativePath(value: unknown): value is string {
@@ -56,7 +57,7 @@ export function parseIndex(text: string): Listing[] {
     const invalid = (message: string) => new HttpError(400, 'INVALID_INDEX', `index.jsonl 第 ${i + 1} 行${message}`)
     let item
     try { item = JSON.parse(line) } catch { throw invalid('不是有效的 JSON') }
-    const { name, title, version, description = '', types = [], banner, dir, image } = item ?? {}
+    const { name, title, version, description = '', types = [], banner, dir, image, maintainers } = item ?? {}
     if (typeof name !== 'string' || !pluginNamePattern.test(name)) throw invalid('的插件名无效')
     if (entries.has(name)) throw invalid('的插件名重复：' + name)
     if (!relativePath(dir)) throw invalid('的插件目录无效')
@@ -68,9 +69,13 @@ export function parseIndex(text: string): Listing[] {
     }
     if (!Array.isArray(types) || types.some(type => typeof type !== 'string')) throw invalid('的插件类型须为字符串数组')
     if (banner !== undefined && (typeof banner !== 'string' || !banner.trim())) throw invalid('的推荐文案无效')
+    if (maintainers !== undefined && (!Array.isArray(maintainers) || !maintainers.length ||
+        maintainers.some(id => !Number.isSafeInteger(id) || id <= 0) || new Set(maintainers).size !== maintainers.length)) {
+      throw invalid('的维护者须为唯一的 GitHub 数字 ID 列表')
+    }
     const labels = [...new Set(types.map(type => type.trim()).filter(Boolean))]
     entries.set(name, {
-      name, description, dir, ...(title && { title }), ...(version && { version }), ...(image && { image }),
+      name, description, dir, ...(maintainers && { maintainers }), ...(title && { title }), ...(version && { version }), ...(image && { image }),
       ...(labels.length && { types: labels }), ...(banner && { banner: banner.trim() }),
     })
   }

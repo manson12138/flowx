@@ -28,7 +28,8 @@ export function trackManualRun(app, runId) {
 }
 
 function canShowLiveView(app) {
-  return !app.state.busy && !app.dragState && !app.connectState && !document.querySelector('.fx-modal[open]') &&
+  return !app.state.busy && !app.state.workflow?.invalidFields?.size && !app.dragState && !app.connectState &&
+    !document.querySelector('.fx-modal[open]') &&
     !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid')
 }
 
@@ -163,11 +164,15 @@ export async function refreshRuns(app, options = {}) {
   }
 }
 
+export function needsRunRefresh(app) {
+  return !!app.rootEl && (!!app.state.pendingRun || (app.rootEl.isConnected && !document.hidden))
+}
+
 function scheduleRunRefresh(app) {
-  if (app.runRefreshTimer !== null) return
+  if (app.runRefreshTimer !== null || !needsRunRefresh(app)) return
   app.runRefreshTimer = window.setTimeout(() => {
     app.runRefreshTimer = null
-    void refreshRuns(app, { silent: true })
+    if (needsRunRefresh(app)) void refreshRuns(app, { silent: true })
   }, 120)
 }
 

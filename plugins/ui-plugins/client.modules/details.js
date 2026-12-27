@@ -66,7 +66,7 @@ async function showUsage(plugin, features, impact, signal) {
   }
 }
 
-export function details(plugin, client, busy, signal) {
+export function details(plugin, client, busy, signal, marketplace) {
   const [kind, label] = status(plugin)
   const { host } = plugin
   const system = plugin.source === 'system'
@@ -90,6 +90,7 @@ export function details(plugin, client, busy, signal) {
     h('header', { class: 'fx-plugin-heading' },
       h('h1', { text: plugin.name }),
       !system && h('div', { class: 'fx-plugin-actions' },
+        marketplace && h('button', { class: 'fx-btn', 'data-action': 'submit-plugin', text: '提交到默认市场', disabled: busy }),
         h('button', { type: 'button', class: 'fx-btn', 'data-action': 'export-plugin', disabled: busy, text: '导出插件' }),
         (plugin.active || plugin.loadError) && plugin.enabled && plugin.hasHostEntry && plugin.hotReloadable &&
           h('button', { class: 'fx-btn', 'data-action': 'reload-plugin', disabled: busy, text: '重新加载' }),

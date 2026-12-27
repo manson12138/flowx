@@ -1,3 +1,4 @@
+import { submissions } from './submissions.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
 import { isNewer, type PluginInstaller } from '@flowx/plugin-manager'
@@ -37,6 +38,7 @@ export function apply(ctx: Context, config: unknown) {
   const notify = () => ctx.emit('flowx/client-invalidate', 'marketplace')
   const updates = new MarketUpdates(ctx.storage,
     (repo, signal, previous) => catalog(repo, configDir, signal, previous), notify)
+  submissions(ctx, installer, dataDir, updates, lifetime.signal)
   ctx.on('flowx/plugins-changed', notify)
   const check = () => updates.check(repositories(), lifetime.signal)
   ctx.on('flowx/host-ready', check)

@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { managementTools } from '../packages/agent/src/management.ts'
+import type { Context } from '@flowx/kernel'
 import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
 import type { TurnSink } from '../packages/agent/src/provider.ts'
 import { makeTempDir } from './helpers.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+
+function management(ctx: Context, sink: TurnSink) {
+  return ctx.discovery!.session({ scope: 'manage', signal: sink.signal,
+    approve: async (title, detail, signal) => (await sink.ask({ title, detail }, signal)).accept })
+}
 
 const settings = () => ({ enabledPlugins: [...BASE_ENABLED, 'flowx-agent'], workflowDir: makeTempDir() })
 const id = 'agent-demo'
@@ -32,13 +37,14 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
       return { accept, answers: {} }
     },
   }
-  const tools = managementTools(ctx, { mode: 'ask', text: '创建并调试工作流' }, sink)
-  await withRuntimeMcp(tools, controller.signal, async server => {
+  const session = management(ctx, sink)
+  await withRuntimeMcp(session, async server => {
     const call = async (name: string, action: string, args: object, error = false) => {
       const res = await fetch(server.url, {
         method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-          params: { name: 'flowx_' + name, arguments: { action, ...args } } }),
+          params: name === 'read' ? { name: 'flowx_read', arguments: { id: action } }
+            : { name: 'flowx_call', arguments: { id: 'action:' + name + '.' + action, args } } }),
       })
       assert.equal(res.status, 200)
       const { result } = await res.json()
@@ -47,7 +53,7 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
     }
     const edit = (action: string, args = {}, error = false) => call('workflow', action, { id, ...args }, error)
     const run = (action: string, args: object, error = false) => call('run', action, args, error)
-    const node = await call('workflow', 'nodes', { node: 'human.confirm' })
+    const node = await call('read', 'node:human.confirm', {})
     assert.equal(node.builtin, true)
     assert.equal(node.plugin, 'flowx-node-human')
     assert.deepEqual(node.inputSchema.required, ['question'])
@@ -119,10 +125,10 @@ test('an auto mode name alone cannot skip Flowx approval without provider review
     signal: new AbortController().signal, session() {}, item() {},
     async ask() { return { accept: false, answers: {} } },
   }
-  const [edit] = managementTools(ctx, { mode: 'auto', text: '创建早报' }, sink)
-  const result = await edit.execute({ action: 'create', id, graph }, sink.signal)
+  const edit = management(ctx, sink).tools[2]
+  const result = await edit.execute({ id: 'action:workflow.create', args: { id, graph } }, sink.signal)
   assert.equal(result.success, false)
-  assert.match(result.text, /未批准/)
+  assert.match(result.text, /User declined/)
   assert.equal(ctx.definitions.get(id), undefined)
 })
 
@@ -130,13 +136,12 @@ test('read-only MCP rejects writes and workflow-origin turns retain only the two
   const h = await hostFor(t, settings())
   const ctx = h.host.ctx
   const signal = new AbortController().signal
-  const tools = managementTools(ctx, { mode: 'read-only', text: '/创建插件' }, {
-    signal, session() {}, item() {}, async ask() { assert.fail('unexpected approval') },
-  })
-  assert.deepEqual(tools.map(tool => tool.name), ['flowx_workflow', 'flowx_run', 'flowx_plugins'])
-  for (const [i, action] of ['create', 'start', 'install'].entries()) {
-    assert.equal(tools[i]!.readOnly, true)
-    assert.equal((await tools[i]!.execute({ action, id, graph }, signal)).success, false)
+  const { tools } = ctx.discovery!.session({ scope: 'read', signal, async approve() { assert.fail('unexpected approval') } })
+  assert.deepEqual(tools.map(tool => tool.name), ['flowx_search', 'flowx_read', 'flowx_call'])
+  assert.ok(tools.every(t => t.readOnly))
+  for (const op of ['workflow.create', 'run.start', 'plugin.install']) {
+    assert.equal((await tools[2].execute({ id: 'action:' + op, args: { id, graph } })).success, false)
+    assert.equal((await tools[1].execute({ id: 'action:' + op })).success, false)
   }
   ctx.plugin({
     name: 'mcp-fixture', inject: ['agents'],
@@ -145,7 +150,7 @@ test('read-only MCP rejects writes and workflow-origin turns retain only the two
         id: 'fixture', name: 'fixture', supportsMcp: true, modes: [{ id: 'ask', name: 'Ask' }],
         async models() { return [] },
         async run(prompt) {
-          assert.deepEqual(Object.keys(prompt.mcp!.labels), ['flowx_workflows', 'flowx_run_history'])
+          assert.deepEqual(Object.keys(prompt.mcp!.labels), ['flowx_read'])
         },
       })
     },
@@ -160,22 +165,23 @@ test('an interrupted approval cannot write, and invalid graph checks never read 
   const ctx = h.host.ctx
   const controller = new AbortController()
   const signal = controller.signal
-  const [tool] = managementTools(ctx, { mode: 'ask', text: 'create' }, {
+  const tool = management(ctx, {
     signal, session() {}, item() {},
     async ask() {
       controller.abort()
       return { accept: true, answers: {} }
     },
-  })
-  const create = await tool!.execute({ action: 'create', id, graph }, signal)
+  }).tools[2]
+  const create = await tool!.execute({ id: 'action:workflow.create', args: { id, graph } }, signal)
   assert.equal(create.success, false)
   assert.equal(ctx.definitions.get(id), undefined)
   ctx.definitions.saveGraph({ id, ...graph })
   const reads = t.mock.method(ctx.workflows, 'listSummaries')
   const other = new AbortController().signal
-  const result = await tool!.execute({ action: 'validate', id, graph: {
+  const read = ctx.discovery!.session({ scope: 'read', signal: other, async approve() { return false } })
+  const result = await read.tools[2].execute({ id: 'action:workflow.validate', args: { id, graph: {
     nodes: [{ id: 'step', type: 'plugin.missing' }], edges: [],
-  } }, other)
+  } } }, other)
   assert.deepEqual(JSON.parse(result.text).missingNodes, ['plugin.missing'])
   assert.equal(reads.mock.callCount(), 0)
 })

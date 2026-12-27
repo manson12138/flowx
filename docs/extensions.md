@@ -180,6 +180,7 @@ async function openSettings(ctx) {
 | `dir` | 必填。相对市场根目录的插件文件夹，须直接包含 `plugin.json`。目录和插件文件不能使用符号链接 |
 | `title`、`description` | 可选。显示名称和简介，省略标题时显示插件名 |
 | `types` | 可选。字符串数组，类型名称由仓库定义。去掉首尾空白，忽略空项和重复项 |
+| `maintainers` | 默认市场投稿必填。维护者的 GitHub 数字账号 ID 数组，元素不可重复 |
 | `banner` | 可选。非空的纯文本推荐语。横幅使用插件标题和图标，建议用一句话介绍用途。超过三条时只展示前三条 |
 | `version` | 可选。填写时必须与 `plugin.json` 一致 |
 | `image` | 可选。HTTPS 图片地址或相对市场根目录的 PNG、JPEG、WebP、GIF、SVG 文件。本地缩略图每张上限 256 KiB，每次合计上限 4 MiB |
@@ -188,27 +189,32 @@ async function openSettings(ctx) {
 
 下载时发现仓库有新提交，市场会自动同步列表，按插件名继续预览。审批窗显示本次下载的版本。若审批期间仓库再次变化，市场会同步列表并停止这次安装，重新点击插件图标即可核对新版，无需手动刷新。
 
+## 向默认市场投稿
+
+1. 在 **插件 → 插件市场 → 提交插件** 选择开发目录、外部目录、安装副本或本机文件夹。在外部插件详情也可以点 **提交到默认市场**。使用安装副本前，请核实再发布权限和本机数据。系统插件不能投稿。
+2. 展示名称、简介和分类用于市场卡片。图标可选插件目录内不超过 256 KiB 的图片。更新说明会出现在 PR 中。**保存草稿** 只保存来源和文案，继续编辑本机文件夹的草稿时要重新选择文件。
+3. [连接 GitHub](apps.md#github)，点击 **检查并预览**。主机静态检查清单、入口、文件名和常见密钥，不会执行插件。请人工复核文件变化、注册内容、索引和 PR 说明。单个插件最多 4000 个文件、16 MiB。排除隐藏文件、依赖、缓存、日志和本地数据，拒绝凭据文件和链接。插件需要自带运行所需依赖或使用平台接口。
+4. 勾选公开发布确认后，Flowx 在你的公开 Fork 上推送独立分支并向 `wwog/flowx:main` 提交 PR。仓库所有者使用同仓分支。**推送就会公开源码**，关闭 PR 不会撤回已公开的代码。推送后网络中断时，可在 **我的投稿** 重新检查并继续。
+5. 打开 **我的投稿** 查看审核状态及 PR。按意见修改源文件，点 **更新投稿**，重新核对并提交到原 PR。若主分支变动引起索引冲突，重新预览会从最新主分支生成索引。分支被外部修改时需在 GitHub 处理。合并后，刷新默认市场取得对应版本即显示 **已上架**。被关闭的投稿可重新发起。
+6. 发布新版本前先提高 `plugin.json` 的版本号。新投稿默认登记作者的 GitHub 数字 ID，更新时须匹配已有维护者列表。推荐横幅与维护者变更由仓库管理者另行审核。投稿只修改一个插件目录与对应索引行。
+
+维护者请在 GitHub 核对 PR 作者、代码行为、依赖与授权来源，结合 [市场检查](../.github/workflows/marketplace.yml) 的结果决定要求修改、关闭或合并。CI 使用基准分支的检查器读取提交对象，不执行插件。静态检查无法证明代码安全。
+
 ## 画布插件触发器
 
 主机插件可通过 `ctx.nodes.register` 声明 `trigger.<类型>`，保留名为 `manual`、`schedule` 和 `workflow`。目录将节点的输入 schema 作为触发配置，固定值按普通节点检查，配置在运行前读取，不能引用运行变量。触发器只作入口，图执行跳过其 `execute`。由插件监听事件、去重并调用 `ctx.workflows.start(id, input, { trigger: { type, triggerId } })`，其中 `type` 去掉 `trigger.`，`triggerId` 是已连线的入口 ID。自动触发开关和应用依赖由工作台统一检查。示例见 [Telegram 触发器](../examples/external-plugins/flowx-telegram/src/updates.mjs)。
 
 ## 市场插件的节点和页面
 
-[Telegram](apps.md#telegram) 支持热加载，安装后直接在 Apps 连接。城市天气、RSS、GitHub 和 [Astra 开屏动画](#开屏动画)支持热加载。前三者在导航栏中打开，Astra 在设置中使用。下表的列表查询默认取 10 条，`limit` 可设为 1 至 50，结果含 `items` 和 `count`。
+[Telegram](apps.md#telegram) 支持热加载，安装后直接在 Apps 连接。城市天气、RSS 和 [Astra 开屏动画](#开屏动画)支持热加载。前两者在导航栏中打开，Astra 在设置中使用。下表的列表查询默认取 10 条，`limit` 可设为 1 至 50，结果含 `items` 和 `count`。
 
 | 节点 | 输入和结果 |
 | --- | --- |
 | `rss.read` | 必填公开 RSS 或 Atom 地址 `url`。返回频道标题与文章，不添加订阅 |
 | `rss.latest` | 刷新 RSS 页的订阅，按链接去重并按发布时间倒序汇总。可传 `unreadOnly`。失败来源列入 `failed`，该来源的旧文章只在页面保留 |
-| `github.repository` | 必填 `repo`。返回仓库简介、默认分支、星标、Fork 数和最后推送时间等 |
-| `github.issues` | 必填 `repo`。按更新时间倒序查询 Issue，排除 PR，最多检查最近 150 条记录 |
-| `github.pulls` | 必填 `repo`。按更新时间倒序查询 PR，包含来源和目标分支、草稿及合并状态 |
-| `github.releases` | 必填 `repo`。排除草稿，可传 `stableOnly: true` 排除预发布版，最多查询三页 |
 | `weather.query` | 必填 `city`，同名城市可同时指定 `latitude`、`longitude`。返回 `current`、`daily`、`timezone` 和毫秒时间戳 `fetchedAt` |
 
 **RSS 订阅器**支持添加最多 30 个公开来源，每个来源保留最多 100 篇文章。打开页面时及此后每 15 分钟检查一次，若有来源至少 15 分钟未更新则自动刷新。可搜索文章、筛选未读和批量标记。两个节点都支持 `keyword` 搜索标题和摘要、`hours` 限定最近几小时，查询不会标记已读。例如定时运行 `rss.latest`，输入 `{"hours":24,"unreadOnly":true}` 即可汇总一天内未读的文章。
-
-**GitHub 助手**接受 `owner/repo` 或 GitHub 仓库链接。关注列表保存在本机，查询节点也可访问未关注的仓库。Issue 和 PR 可用 `state` 选择 `open`（默认）、`closed` 或 `all`。插件只读取 GitHub 数据。默认访问公开仓库。需要访问私有仓库时，可给主机进程设置只读的 `FLOWX_GITHUB_TOKEN`。同一主机的所有工作台用户和工作流都可查询令牌授权范围内的内容，节点结果会进入运行历史，请按需限制授权范围。
 
 **城市天气**把所选城市保存在运行时，打开其他窗口也会同步。按城市名查询常用城市或搜索首项。当前气温见 `current.temperature`（°C），风速见 `current.windSpeed`（km/h），`daily` 按当地日期排列。页面和节点对同一坐标的并发查询共用一次预报请求。从成功获取起缓存 60 分钟，刷新、切换城市和重启主机均保留有效结果。满 60 分钟后，打开的天气页自动更新。失败后可立即重试。
 
@@ -222,7 +228,7 @@ async function openSettings(ctx) {
 
 ## 安装、停用与移除
 
-从插件市场、浏览器文件夹、本机路径或 Git 安装时，页面会先展示审批窗。点击 **取消** 或按 Esc 可放弃。主机只读取清单并静态分析不超过 1 MiB 的主机和浏览器入口文件。预览不执行插件，可能遗漏动态注册或包含未执行的代码。Git 仓库中的插件目录只能包含普通文件和目录，不能使用符号链接。插件作者可在 `plugin.json` 的可选 `registrations` 对象中列出字符串数组，补充动态生成的内容。支持 `nodes`、`triggers`、`routes`、`services`、`pages`、`views`、`slots`、`clientServices`、`requires` 和 `clientRequires`。参见 [GitHub 助手清单](../examples/external-plugins/flowx-github/plugin.json)。这些信息用于核对，插件实际权限仍取决于运行环境。
+从插件市场、浏览器文件夹、本机路径或 Git 安装时，页面会先展示审批窗。点击 **取消** 或按 Esc 可放弃。主机只读取清单并静态分析不超过 1 MiB 的主机和浏览器入口文件。预览不执行插件，可能遗漏动态注册或包含未执行的代码。Git 仓库中的插件目录只能包含普通文件和目录，不能使用符号链接。插件作者可在 `plugin.json` 的可选 `registrations` 对象中列出字符串数组，补充动态生成的内容。支持 `nodes`、`triggers`、`routes`、`services`、`pages`、`views`、`slots`、`clientServices`、`requires` 和 `clientRequires`。这些信息用于核对，插件实际权限仍取决于运行环境。
 
 | 来源 | 配置或位置 | 行为 |
 | --- | --- | --- |
@@ -235,6 +241,32 @@ async function openSettings(ctx) {
 `plugin.json` 必须有非空的 `name` 和 `version`。安装时名称以英文字母或数字开头，其余可用字母、数字、点、下划线和连字符。入口须位于插件目录内。按需在主机配置文件的 `plugins.<插件名>` 对象中传递参数，例如 Webhook 路由。没有参数时可省略整个 `plugins` 字段。普通主机插件可导出 `Config.safeParse` 校验配置。
 
 `enabledPlugins` 省略时默认选中所有发现的插件，再排除外部和安装来源中已停用或移除的项。插件详情中的 `allowed` 表示配置允许，`enabled` 表示下次启动时启用，`active` 表示当前加载状态。普通主机插件需要重启。纯客户端插件可即时更新。最终以安装接口的 `restartRequired` 和 `hotReloaded` 为准。
+
+## 向 Agent 公开能力
+
+启用 `flowx-discovery` 后，插件的公开清单和已注册节点会自动出现在目录中。只提供节点的插件无需额外操作。要增加可搜索的说明或可调用的操作，可以声明注入 `discovery`，在同步 `apply` 内登记。建议用英文填写面向模型的 description 和 documentation。发现插件保留扩展提供的原文。以下示例借用节点服务提供的 Zod 来定义输入。
+
+```js
+export const inject = ['nodes', 'discovery']
+
+export function apply(ctx) {
+  const z = ctx.nodes.z
+  ctx.discovery.register({
+    name: 'upper',
+    description: 'Convert text to uppercase',
+    documentation: 'Pass a string in the text field.',
+    operation: {
+      input: z.strictObject({ text: z.string() }),
+      execute({ text }, signal) {
+        signal.throwIfAborted()
+        return { text: text.toUpperCase() }
+      },
+    },
+  })
+}
+```
+
+若插件名为 `example`，用 `flowx_search` 搜索 `kind=capability`，再读取 `capability:example/upper`。允许管理的会话还能读取 `action:example/upper` 的输入 Schema，调用时须用户逐次批准。省略 `operation` 只发布说明。返回值应为公开 JSON，说明、默认值、错误和结果都不得包含凭据、配置或私有状态。长操作须响应取消信号。登记随插件卸载撤销。热加载插件仅获得注册方法，无法借此开启发现会话。
 
 ## 主机热加载
 

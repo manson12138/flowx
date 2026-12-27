@@ -10,6 +10,7 @@ import { renderEditorPanel, renderSidebarOnly } from './inspector.js'
 import { renderRunPanel } from './run-panel.js'
 import { renderTopbar } from './topbar.js'
 import { syncTerminals } from './terminal.js'
+import { toastAnnouncements } from '../ui/toast.js'
 
 function renderWorkflowPage(state) {
   return [
@@ -24,22 +25,26 @@ export function renderEditor(app) {
   if (!rootEl) return
   if (app.connectState) clearConnection(app)
   if (!state.history.open) renderWorkflowTree(app)
-  const scrollTop = rootEl.querySelector('[data-sidebar]')?.scrollTop || 0
+  const previousPanel = rootEl.querySelector('.fx-editor-panel')
+  const scrollTop = previousPanel?.querySelector('.fx-side-scroll')?.scrollTop || 0
   const page = state.history.open ? renderHistoryPage(state) : renderWorkflowPage(state)
   // Live updates and playback replace the canvas. Leave the modal mounted so
   // its focus, filters and in-flight page request survive those updates.
   const picker = rootEl.querySelector('.fx-run-picker')
-  if (picker && (picker.dataset.editorId ?? null) === state.selectedWorkflowId) {
-    for (const child of [...rootEl.children]) if (child !== picker) child.remove()
-    rootEl.prepend(...page)
-  } else {
-    rootEl.replaceChildren(...page)
+  const announcements = rootEl.querySelector('[data-announcements]')
+  for (const child of [...rootEl.children]) {
+    if (child === announcements || (child === picker && (picker.dataset.editorId ?? null) === state.selectedWorkflowId)) continue
+    child.remove()
   }
+  rootEl.prepend(...page)
+  if (!announcements) rootEl.append(toastAnnouncements())
   applyTransform(app)
   syncTerminals(app)
   for (const log of rootEl.querySelectorAll('.fx-history-node .fx-terminal-log')) log.scrollTop = log.scrollHeight
-  const sidebar = rootEl.querySelector('[data-sidebar]')
-  if (sidebar) sidebar.scrollTop = scrollTop
+  const panel = rootEl.querySelector('.fx-editor-panel')
+  if (panel && panel.dataset.panelKey === previousPanel?.dataset.panelKey) {
+    panel.querySelector('.fx-side-scroll').scrollTop = scrollTop
+  }
 
   requestAnimationFrame(() => {
     // A newer render or plugin disposal may have replaced this page.

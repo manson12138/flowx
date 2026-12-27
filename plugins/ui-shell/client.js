@@ -103,6 +103,11 @@ button { cursor: pointer; }
   background: var(--fx-bg); box-shadow: -1px 0 var(--fx-border);
 }
 .fx-shell-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
+.fx-skip-main {
+  position: fixed; z-index: 100; inset: 8px auto auto 8px; padding: 10px 16px; border-radius: 8px;
+  background: var(--fx-ink); color: var(--fx-inverse); transform: translateY(calc(-100% - 16px));
+}
+.fx-skip-main:focus { transform: none; }
 ${NAVIGATION} { -webkit-user-select: none; user-select: none; }
 ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false"]), dialog, [popover], [data-run-slot]) {
   -webkit-user-select: text; user-select: text;
@@ -464,9 +469,10 @@ ${storageStyles}
 .fx-settings .fx-empty { color: var(--fx-muted); }
 
 .fx-main { position: relative; flex: 1; min-height: 0; display: flex; min-width: 0; }
+.fx-main:has(> .fx-editor-panel) { container: workbench / size; }
 .fx-canvas-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--fx-canvas); overflow: hidden; }
 .fx-canvas {
-  position: absolute; inset: 0; overflow: hidden; cursor: grab;
+  position: absolute; inset: 0; overflow: clip; cursor: grab; touch-action: pinch-zoom;
   background: var(--fx-canvas);
 }
 .fx-canvas.panning { cursor: grabbing; }
@@ -485,7 +491,7 @@ ${storageStyles}
 .fx-node {
   position: absolute; min-height: 86px; padding: 14px 16px 13px;
   background: var(--fx-card); border: 1px solid var(--fx-border-strong); border-radius: 15px;
-  box-shadow: 0 8px 24px var(--fx-shadow); cursor: grab; user-select: none;
+  box-shadow: 0 8px 24px var(--fx-shadow); cursor: grab; -webkit-user-select: none; user-select: none;
   z-index: 2;
 }
 :where(.fx-editor:not(.is-connecting)) .fx-node:hover { border-color: var(--fx-focus); }
@@ -512,6 +518,16 @@ ${storageStyles}
   font-size: 16px; font-weight: 700;
 }
 .fx-node-heading { min-width: 0; flex: 1; }
+button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: inherit; }
+.fx-node:has(.fx-node-title:focus-visible) { outline: 3px solid var(--fx-purple); outline-offset: 3px; }
+.fx-move-status, .fx-sr-only { position: absolute; margin: 0; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+.fx-node-controls { border-block: 1px solid var(--fx-border); }
+.fx-node-controls summary { padding-block: 9px; font-weight: 550; cursor: pointer; }
+.fx-node-controls > div { margin-bottom: 10px; }
+.fx-node-controls .fx-field-row .fx-dropdown { flex: 1; min-width: 0; }
+.fx-node-controls .fx-mini { min-height: 24px; }
+.fx-node-controls .fx-icon-btn { background: var(--fx-panel-2); font-size: 16px; }
+.fx-node-controls .fx-icon-btn:hover { background: var(--fx-tint); }
 .fx-node-title { font-size: 15px; font-weight: 650; color: var(--fx-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: .005em; }
 .fx-node-type { margin-top: 2px; font-size: 11px; color: var(--fx-muted); font-family: var(--fx-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-node-origin { margin-top: 6px; }
@@ -627,6 +643,7 @@ ${storageStyles}
 .fx-run-toggle:is(:hover, [aria-expanded="true"]) { color: var(--fx-inverse); background: var(--fx-primary-hover); }
 .fx-toolbar-group [role="menu"] {
   position: absolute; bottom: calc(100% + 8px);
+  max-height: calc(100cqh - 86px); overflow-y: auto; overscroll-behavior: contain;
   padding: 5px; background: var(--fx-card); border: 1px solid var(--fx-border);
   border-radius: 13px; box-shadow: 0 12px 32px var(--fx-shadow-deep);
 }
@@ -731,6 +748,33 @@ ${storageStyles}
   border-left: none; border-right: 1px solid var(--fx-border);
 }
 .fx-editor-panel .fx-sidebar-inner { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+/* Anchor the toolbar to the entire editor. Its menus can extend over the sheet. */
+@container workbench (width < 560px) {
+  .fx-canvas-wrap:has(+ .fx-editor-panel) { container-type: normal; overflow: visible; }
+  .fx-canvas-wrap:has(+ .fx-editor-panel:not(.fx-edge-panel)) .fx-canvas { bottom: 60%; }
+  .fx-editor-panel {
+    position: absolute; inset: 40% 0 72px; width: auto; max-width: none; z-index: 16;
+    border: 0; border-block: 1px solid var(--fx-border);
+  }
+  .fx-editor-panel.fx-edge-panel { top: 52%; }
+  .fx-editor-panel.fx-edge-panel-top { top: 0; bottom: 52%; }
+  .fx-canvas-wrap .fx-zoom-bar { bottom: 8px; z-index: 28; }
+  .fx-editor-panel .fx-side-head { padding: 8px 16px; }
+}
+@container workbench (width < 560px) and (height < 420px) {
+  .fx-canvas-wrap:has(+ .fx-editor-panel:not(.fx-edge-panel)) .fx-canvas { bottom: 76%; }
+  .fx-editor-panel:not(.fx-edge-panel) { top: 24%; }
+  .fx-editor-panel .fx-sidebar-inner:has(.fx-side-head) { overflow-y: auto; display: block; }
+  .fx-toolbar-group .fx-run-menu button { padding-block: 4px; }
+}
+@media (pointer: coarse) {
+  .fx-zoom-bar :is(.fx-btn, .fx-icon-btn), .fx-toolbar-group [role="menu"] button,
+  .fx-node-controls :is(button, summary) {
+    min-width: 44px; min-height: 44px;
+  }
+  .fx-node-controls .fx-field-row { flex-wrap: wrap; }
+  .fx-node-controls .fx-field-row .fx-dropdown { min-width: 100px; }
+}
 .fx-panel-close { margin-left: auto; }
 .fx-side-head { padding: 22px 22px 14px; flex: 0 0 auto; }
 .fx-side-title-row { display: flex; align-items: baseline; gap: 8px; }
@@ -871,7 +915,7 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 /* ---------- run history on the workflow canvas ---------- */
 .fx-active-run { display: contents; }
 .fx-history-topbar .fx-top-actions { flex: none; margin-left: auto; }
-.fx-history-title { min-width: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 700; font-size: 13px; color: var(--fx-ink); }
+.fx-history-title { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 700; font-size: 13px; color: var(--fx-ink); }
 .fx-history-title .fx-wf-meta { color: var(--fx-faint); font-weight: 400; }
 .fx-history-browse { min-width: max-content; }
 .fx-history-browse span { padding-left: 8px; margin-left: 3px; border-left: 1px solid var(--fx-border-strong); color: var(--fx-label); font: 11px var(--fx-mono); }
@@ -1153,7 +1197,8 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 }
 @media (max-width: 850px) {
   .fx-history-topbar { height: auto; flex-basis: auto; flex-wrap: wrap; padding-block: 8px; }
-  .fx-history-title, .fx-history-topbar .fx-top-divider, .fx-history-topbar .fx-top-spacer { display: none; }
+  .fx-history-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .fx-history-topbar .fx-top-divider, .fx-history-topbar .fx-top-spacer { display: none; }
 }
 .fx-editor-actions .fx-top-actions { flex: none; }
 .fx-active-run svg, .fx-save-status svg, .fx-btn[data-action="cancel-run"] svg { display: none; }
@@ -1404,7 +1449,7 @@ const PAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const NO_WINDOW_DRAG = [
   'button', 'a', 'input', 'textarea', 'select', 'option', 'label', 'summary', 'iframe',
   'video', 'audio', 'canvas', 'dialog', '[popover]', '[contenteditable]', '[draggable=true]',
-  '[tabindex]', '[data-action]', '[data-no-drag]', '[aria-haspopup]', '[aria-expanded]',
+  '[tabindex]:not(.fx-shell-main[tabindex="-1"])', '[data-action]', '[data-no-drag]', '[aria-haspopup]', '[aria-expanded]',
   ...'button link tab switch checkbox radio menuitem menuitemcheckbox menuitemradio option combobox listbox slider textbox searchbox spinbutton scrollbar separator treeitem gridcell'.split(' ').map(role => `[role="${role}"]`),
 ].join(',')
 
@@ -1442,7 +1487,12 @@ export function apply(ctx) {
     root.replaceChildren()
     const shell = el('div', 'fx-shell')
     const disposeTitleScroll = installTitleScroll(shell)
-    const nav = el('div', 'fx-shell-nav')
+    const originalTitle = document.title
+    const nav = el('aside', 'fx-shell-nav')
+    nav.setAttribute('aria-label', '工作台侧栏')
+    const skip = el('a', 'fx-skip-main', '跳到主要内容')
+    skip.href = '#fx-main-content'
+    nav.append(skip)
     const brand = el('div', 'fx-brand-row')
     function save(key, value) {
       const prefs = ctx.manifest.preferences ??= {}
@@ -1468,6 +1518,7 @@ export function apply(ctx) {
     settings.append(gear.node, el('span', '', '设置'))
     settings.onclick = () => navigate('settings')
     const navList = el('nav', 'fx-nav-list')
+    navList.setAttribute('aria-label', '页面导航')
     const cancelTabDrag = installTabReorder(navList, TAB_SIZE + TAB_GAP, ids => {
       // Only permute live pages. A temporarily absent plugin keeps its slot.
       let index = 0
@@ -1495,6 +1546,13 @@ export function apply(ctx) {
     const scrim = el('div', 'fx-nav-scrim')
     nav.append(scrim)
     const main = el('main', 'fx-shell-main')
+    main.id = 'fx-main-content'
+    main.tabIndex = -1
+    skip.onclick = event => {
+      event.preventDefault()
+      closeSidebar()
+      main.focus({ preventScroll: true })
+    }
     shell.append(nav, main)
     root.appendChild(shell)
     const compact = window.matchMedia?.('(max-width: 760px)')
@@ -1712,6 +1770,8 @@ export function apply(ctx) {
       if (destroyed) return
       if (!pages.has(activeView)) activeView = 'main'
       const page = pages.get(activeView)
+      document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')
+      main.setAttribute('aria-label', page.label)
       closeSidebar()
       sidebar?.remove()
       sidebar = undefined
@@ -1863,6 +1923,7 @@ export function apply(ctx) {
     })
     return () => {
       destroyed = true
+      document.title = originalTitle
       stopPageTransition()
       slide?.cancel()
       for (const animation of iconAnimations) animation.cancel()

@@ -48,6 +48,7 @@ export function restoreDraft(app, workflow, saved) {
 export function discardDraft(app, workflow) {
   clearSaveTimers(workflow.edit)
   workflow.edit = null
+  workflow.invalidFields?.clear()
   rememberDraft(app, workflow)
 }
 

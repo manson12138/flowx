@@ -1,3 +1,4 @@
+import { submissionPanel } from './client.modules/submissions.js'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { recommendations } from './client.modules/banner.js'
 import { marketGrid, typesOf } from './client.modules/grid.js'
@@ -16,6 +17,10 @@ export function apply(ctx) {
   let showingUpdates = false
   let readingUpdates
   const listeners = new Set()
+  const posts = new Set()
+  ctx.on('invalidate', key => {
+    if (key === 'submissions') for (const changed of posts) changed()
+  })
   const lifetime = new AbortController()
   const catalogs = new Map()
   const summary = { count: 0, repositories: {}, plugins: [], failed: [], catalogs: [] }
@@ -73,7 +78,7 @@ export function apply(ctx) {
     }
   })
   ctx.provide('pluginMarketplace', ({
-    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer,
+    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer, readFileBase64, submissionSource,
   }) => {
     let catalog
     let featured = []
@@ -173,8 +178,32 @@ export function apply(ctx) {
       return items.filter(item => !pending.has(item.name))
     }
 
+    const posting = submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64,
+      showMarket(name) {
+        selected = 'flowx'
+        switchList(false)
+        search.value = exactName = name
+        renderList()
+      },
+    })
+    posts.add(posting.changed)
+    signal.addEventListener('abort', () => posts.delete(posting.changed), { once: true })
+    const mine = h('button', { type: 'button', text: '我的投稿', onClick: () => openPosts() })
+    const upload = h('button', { class: 'fx-btn fx-btn-primary', onClick: () => openPosts(true) }, icon('add'), '提交插件')
+    function openPosts(start) {
+      if (busy) return
+      mine.setAttribute('aria-pressed', 'true')
+      for (const tab of [browse, available]) tab.setAttribute('aria-pressed', 'false')
+      controls.hidden = recheck.hidden = add.hidden = form.hidden = true
+      posting.open(start)
+    }
     function switchList(show) {
-      if (busy || (show === showingUpdates && browse.hasAttribute('aria-pressed'))) return
+      if (busy || (posting.panel.hidden && show === showingUpdates && browse.hasAttribute('aria-pressed'))) return
+      if (!posting.panel.hidden) {
+        posting.close()
+        scrollContainer.scrollTop = 0
+      }
+      mine.setAttribute('aria-pressed', 'false')
       showingUpdates = show
       browse.setAttribute('aria-pressed', String(!show))
       available.setAttribute('aria-pressed', String(show))
@@ -479,14 +508,14 @@ export function apply(ctx) {
     }
 
     switchList(false)
+    if (submissionSource) openPosts(submissionSource)
     return h('section', { class: 'fx-market' },
       h('style', { text: styles }),
       h('header', { class: 'fx-plugin-heading' }, h('h1', { text: '插件市场' }),
-        h('div', { class: 'fx-plugin-actions' }, updateAll, add)),
-      h('p', { class: 'fx-market-warning', text: '插件可立即运行并访问本机文件和网络，请仅安装可信插件。' }),
+        h('div', { class: 'fx-plugin-actions' }, updateAll, add, upload)),
       form,
       h('div', { class: 'fx-market-tabs' },
-        h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available), controls, recheck),
-      info, hint, status, filters, banner.root, list)
+        h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available, mine), controls, recheck),
+      info, hint, status, filters, banner.root, list, posting.panel)
   })
 }

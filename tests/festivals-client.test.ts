@@ -77,8 +77,8 @@ async function workbench(t: TestContext, {
       return Response.json({ ok: true })
     }
     if (path === '/api/agent') return Response.json({
-      providers: [], channels: [], chats: [], commands: [{ name: '/创建插件', hint: '创建插件' }],
-      projects: [{ name: 'flowx', id: 'p', self: true, bindings: {} }],
+      providers: [], channels: [], chats: [],
+      projects: [{ name: 'flowx', id: 'p', cwd: '/work/flowx', self: true, bindings: {} }],
     })
     throw Error(path)
   })
@@ -130,23 +130,23 @@ test('development preview switches artwork, preserves the Agent draft and cleans
   assert.equal(intros.length, 1)
   assert.ok(bursts() > opening)
   click('[data-nav=agent]')
-  await until(() => find('textarea[placeholder*="新春"][placeholder*="指令"]'))
+  await until(() => find('textarea[placeholder*="新春"]'))
   assert.ok(find('.ag-empty .fx-fest-mascot[aria-label="春节 Agent"]'))
   click('.ag-empty button[aria-label="创建插件"]')
   const input = find('textarea') as HTMLTextAreaElement
-  await until(() => input.value === '/创建插件 ')
+  await until(() => input.value === '帮我创建一个插件，')
   prefs.set('preview', 'mid-autumn')
   sync()
   await until(() => find('textarea[placeholder*="中秋"]'))
   assert.equal(input, find('textarea'))
-  assert.equal(input.value, '/创建插件 ')
+  assert.equal(input.value, '帮我创建一个插件，')
   await kernel.updateModules(entries.filter(entry => entry.name !== plugin))
   await until(() => find('.ag-empty > svg'))
   assert.equal(find('.fx-fest-overlay, .fx-fest-pin, .fx-fest-scene'), null)
   assert.equal(root.dataset.festival, undefined)
   assert.equal(root.style.colorScheme, 'dark')
-  assert.equal(input.placeholder, '向 Agent 提问，输入 / 使用指令')
-  assert.equal(input.value, '/创建插件 ')
+  assert.equal(input.placeholder, '向 Agent 提问')
+  assert.equal(input.value, '帮我创建一个插件，')
 })
 
 test('festival settings keep the same banner, focused choice and latest scroll through saves and sync', async t => {

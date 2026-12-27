@@ -1,0 +1,95 @@
+/// <reference lib="dom" />
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { setupClient } from './dom.ts'
+import { waitFor } from './helpers.ts'
+
+const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+function button(label: string) {
+  return [...document.querySelectorAll<HTMLButtonElement>('.fx-market button')].find(b => b.textContent === label)!
+}
+const base = '/api/marketplace/submissions'
+const plugin = { name: 'demo', version: '1', description: '示例', source: 'external', dir: '/demo', enabled: true }
+const info = { ...plugin, icons: [], title: '测试插件', types: ['功能增强'], warnings: [] }
+const record = { name: 'demo', version: '1', fields: { title: '测试插件' }, number: 42, id: 'id', status: 'review' }
+const ready = () => waitFor(() => !find('.fx-post [aria-busy]'))
+
+test('market submissions retain draft edits, require public confirmation and preserve history position', async t => {
+  const start = setupClient(t)
+  let submits = 0, reads = 0
+  const records: object[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
+    if (url === '/api/marketplace/updates') return Response.json({ catalogs: [], count: 0, repositories: {}, plugins: [] })
+    if (url === '/api/plugins') return Response.json({ plugins: [plugin] })
+    if (url === '/api/nodes') return Response.json({ nodes: [] })
+    if (url === base) {
+      reads++
+      return Response.json({ enabled: true, account: 'alice', sources: ['dev:other', 'external:demo'], drafts: [], records })
+    }
+    if (url.startsWith(base + '/')) {
+      assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
+      const body = JSON.parse(String(init.body))
+      if (url === base + '/inspect') {
+        assert.equal(body.source, 'external:demo')
+        return Response.json(info)
+      }
+      if (url === base + '/preview') return Response.json({
+        ...info, entry: info, changes: [{ path: 'plugin.json', action: '新增', size: 32 }],
+        filesCount: 1, size: 32, ticket: 'once', account: 'alice',
+      })
+      if (url === base + '/submit') {
+        submits++
+        assert.equal(body.confirm, true)
+        assert.equal(body.ticket, 'once')
+        assert.equal(body.notes, '编辑后')
+        records.push(record)
+      }
+      return Response.json({ ok: true })
+    }
+    return Response.json({})
+  })
+  const kernel = await start(['flowx-marketplace', 'ui-plugins', 'ui-shell'])
+  find('[data-nav=plugins]').click()
+  await waitFor(() => find('[data-plugin-name=demo]'))
+  find('[data-plugin-name=demo]').click()
+  find('[data-action=submit-plugin]').click()
+  await waitFor(() => button('下一步'))
+  await ready()
+  button('下一步').click()
+  await waitFor(() => button('保存草稿'))
+  await ready()
+  const root = find('.fx-settings')
+  const notes = find('textarea[aria-label=更新说明]') as HTMLTextAreaElement
+  notes.value = '编辑后'
+  notes.focus()
+  root.scrollTop = 220
+  button('保存草稿').click()
+  await waitFor(() => find('.fx-post-message').textContent === '已保存草稿')
+  await ready()
+  const previous = reads
+  kernel.emit('invalidate', 'submissions')
+  await waitFor(() => reads > previous)
+  assert.equal(document.activeElement, notes)
+  assert.equal(root.scrollTop, 220)
+  button('检查并预览').click()
+  await waitFor(() => button('确认并提交 PR'))
+  await ready()
+  assert.match(find('.fx-post pre').textContent, /新增.*plugin.json/)
+  assert.equal(button('确认并提交 PR').disabled, true)
+  assert.equal(submits, 0)
+  find('.fx-post-consent input').click()
+  button('确认并提交 PR').click()
+  button('确认并提交 PR').click()
+  const article = await waitFor(() => find('.fx-post-list article'))
+  await ready()
+  assert.equal(submits, 1)
+  assert.equal(article.querySelector('a')!.href, 'https://github.com/wwog/flowx/pull/42')
+  root.scrollTop = 166
+  button('我的投稿').click()
+  button('刷新').click()
+  await ready()
+  assert.equal(root.scrollTop, 166)
+  assert.equal(article, find('.fx-post-list article'))
+  button('浏览市场').click()
+  assert.ok(find('.fx-post').hidden)
+})

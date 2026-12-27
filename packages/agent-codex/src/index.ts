@@ -11,10 +11,8 @@ export const inject = ['agents']
 
 const appId = 'codex'
 
-// Codex reviews the full arguments before calling these tools. Plugin publishing
-// still needs Flowx's local review of the staged files.
-function reviewsMcpTool(mode: string, name: string) {
-  return mode === 'auto' && (name === 'flowx_workflow' || name === 'flowx_run')
+function reviewsMcpWrites(mode: string) {
+  return mode === 'auto'
 }
 
 async function checkAccount(rpc: Connection) {
@@ -123,7 +121,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     if (mcp) overrides['mcp_servers.' + mcp.name] = {
       url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
       tools: Object.fromEntries(Object.keys(mcp.labels).map(name => [name, {
-        approval_mode: reviewsMcpTool(input.mode, name) ? 'auto' : 'approve',
+        approval_mode: reviewsMcpWrites(input.mode) && mcp.writes.includes(name) ? 'auto' : 'approve',
       }])),
       tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
     }
@@ -191,7 +189,6 @@ interface SharedServer {
   rpc: Connection
   login?(): Promise<void>
   checking?: Promise<Model[]>
-  catalog?: Model[]
 }
 
 // A retiring process may still own other threads. Keep it reachable for
@@ -205,7 +202,10 @@ function serverPool(create: () => SharedServer) {
         current = create()
         const { rpc } = current
         live.add(rpc)
-        void rpc.ended.then(() => live.delete(rpc))
+        void rpc.ended.then(() => {
+          live.delete(rpc)
+          if (current?.rpc === rpc) current = undefined
+        })
       }
       return current
     },
@@ -279,30 +279,32 @@ export function apply(ctx: Context, raw: unknown) {
   })
 
   async function withCodex<T>(action: (rpc: Connection, list: Model[]) => Promise<T>, signal?: AbortSignal, channel?: ChannelBinding) {
+    let release: (() => void) | undefined
     async function verify() {
       signal?.throwIfAborted()
       const server = channel ? channelServer(channel) : ordinary.get()
       const { rpc } = server
-      // A model picker must not switch credentials in the middle of a turn.
-      if (channel && !signal && server.catalog) return { rpc, list: server.catalog }
+      release = rpc.hold()
       server.checking ??= (async () => {
-        server.catalog = undefined
         await server.login?.()
-        server.catalog = await models(rpc)
-        return server.catalog
+        return models(rpc)
       })().finally(() => { server.checking = undefined })
       return { rpc, list: await server.checking }
     }
     const apps = ctx.get<AppsService>('apps')
-    const { rpc, list } = await (apps ? apps.checkLocal(connector, verify, signal) : verify())
-    signal?.throwIfAborted()
-    channel?.signal.throwIfAborted()
-    return action(rpc, list)
+    try {
+      const { rpc, list } = await (apps ? apps.checkLocal(connector, verify, signal) : verify())
+      signal?.throwIfAborted()
+      channel?.signal.throwIfAborted()
+      return await action(rpc, list)
+    } finally {
+      release?.()
+    }
   }
   ctx.agents.register({
     id: appId, name: 'Codex', supportsMcp: true, history: 'messages',
     get requiresApp() { return ctx.apps ? appId : undefined },
-    defaultChatMode: 'auto', reviewsMcpTool,
+    defaultChatMode: 'auto', reviewsMcpWrites,
     modes: [
       { id: 'ask', name: '由我批准', hint: '需要额外权限时询问我' },
       { id: 'auto', name: '帮我批准', hint: '由 Codex 按需审核权限和工作流操作' },
@@ -310,8 +312,9 @@ export function apply(ctx: Context, raw: unknown) {
       { id: 'full-access', name: '完全访问', hint: '不受工作区限制，无需批准',
         confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },
     ],
-    models: channel => withCodex(async (_, list) => channel?.space ? channelModels(list) : list,
-      undefined, channel),
+    // Browsing a channel only needs the local catalog. Check its private
+    // server's login and models when a turn actually uses it.
+    models: channel => withCodex(async (_, list) => channel?.space ? channelModels(list) : list, channel?.signal),
     run: (input, sink) => withCodex((rpc, available) => {
       const list = input.channel?.space ? channelModels(available) : available
       const model = input.model ? list.find(m => m.id === input.model) : list.find(m => m.default)

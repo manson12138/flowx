@@ -34,7 +34,7 @@ export function picker(field, button, placeholder, load, choose, remote = false,
     }
   } }, h('div', { class: 'fx-field-row' }, search,
     refreshable && h('button', { type: 'button', class: 'fx-mini', text: '刷新列表', onclick: () => refresh() }),
-    h('button', { type: 'button', class: 'fx-mini', 'data-close-picker': '', 'aria-label': '收起选项', text: '关闭', onclick: close })), list)
+    h('button', { type: 'button', class: 'fx-mini', 'data-close-picker': '', 'aria-label': '关闭选项', text: '关闭', onclick: close })), list)
   field.append(panel)
   button.setAttribute('aria-expanded', 'true')
   search.focus()

@@ -7,7 +7,7 @@ import { HttpError, routeGroup, type RouteHandler, type RouteOptions } from '@fl
 export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, startup = false, group = {}): PluginLike {
   const requires = plugin.inject ?? []
   for (const name of requires) {
-    if (!['nodes', 'server', 'apps', 'definitions', 'workflows'].includes(name)) throw new Error('Hot reload does not support inject: ' + name)
+    if (!['nodes', 'server', 'apps', 'definitions', 'workflows', 'discovery'].includes(name)) throw new Error('Hot reload does not support inject: ' + name)
   }
   return {
     ...plugin,
@@ -117,7 +117,7 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
         provide(name: string, value: unknown) {
           registering()
           if (typeof name !== 'string' || !name || ['nodes', 'server', 'workflows', 'agents', 'runStore',
-            'clientModules', 'definitions', 'apps', 'blobs', 'triggers', 'pluginDev', 'pluginInstaller', 'hostLifecycle', 'desktop'].includes(name)) {
+            'clientModules', 'definitions', 'apps', 'blobs', 'triggers', 'discovery', 'github', 'pluginDev', 'pluginInstaller', 'hostLifecycle', 'desktop'].includes(name)) {
             throw new Error('Invalid hot service: ' + name)
           }
           if (!startup && ctx.kernel.pluginServices().some(p => p.requires.includes(name))) {
@@ -139,6 +139,12 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
             }
           })
         },
+        discovery: requires.includes('discovery') ? {
+          register(resource: Parameters<NonNullable<Context['discovery']>['register']>[0]) {
+            registering()
+            return ctx.discovery!.register(resource)
+          },
+        } : undefined,
         nodes: requires.includes('nodes') ? {
           z: ctx.nodes.z,
           entry: (name: string) => owns(name) ? ctx.nodes.entry(name) : undefined,

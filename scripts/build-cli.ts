@@ -4,6 +4,7 @@ import {
 } from 'node:fs'
 import { dirname, join, parse, resolve } from 'node:path'
 import { build } from 'esbuild'
+import { skillFiles } from '../packages/discovery/src/skills.ts'
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
 import { defaultRepository, parseIndex } from '../packages/marketplace/src/catalog.ts'
 import { buildTmm, nativeDir, nativeFile } from './build-tmm.ts'
@@ -45,13 +46,14 @@ export async function assembleCli(dest: string) {
   }
   for (const file of [
     'client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js',
-    'app-jira/src/icon.svg', 'app-tapd/src/icon.svg', 'app-tmm/src/icon.png',
+    'app-github/src/icon.svg', 'app-jira/src/icon.svg', 'app-tapd/src/icon.svg', 'app-tmm/src/icon.png',
     'app-weixin/src/icon.png', 'agent-codex/src/icon.png',
     ...festivalArtwork.map(file => 'festivals/src/' + file),
   ]) {
     copy('packages/' + file, 'node_modules/@flowx/' + file)
   }
 
+  for (const file of skillFiles) copy('packages/discovery/skills/' + file, 'node_modules/@flowx/discovery/skills/' + file)
   copy('packages/festivals/node_modules/lunar-typescript/LICENSE', 'node_modules/@flowx/festivals/LICENSE.lunar-typescript')
 
   // Only publish declared entries, browser modules and explicit release assets.

@@ -8,6 +8,7 @@ import { agentStore, directory, inputTitle, type Chat, type Turn } from './store
 import { withRuntimeMcp } from './mcp.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { channelDialog } from './channel-dialog.ts'
+import { channelProgress } from './channel-progress.ts'
 import { rasterType } from './tool-images.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
 import { checkBinding, type Task } from './tasks.ts'
@@ -537,7 +538,9 @@ export function apply(ctx: Context, raw: unknown) {
     const stored = { text: input.text, images: input.images, to: direct ? entry.channel : undefined,
       localOnly: blocked ? true : undefined }
     if (direct) channel?.dialog.update()
-    return enqueue(entry, stored, { ...options, dialog: deliver && !direct ? channel?.dialog : undefined }, execute)
+    const dialog = deliver && !direct ? channel?.dialog : undefined
+    const progress = deliver && !direct ? channelProgress(deliver) : undefined
+    return enqueue(entry, stored, { ...options, dialog, progress }, execute)
 
     async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
@@ -593,6 +596,7 @@ export function apply(ctx: Context, raw: unknown) {
           if (!message.text) text = '请结合当前对话，简要说明图片内容。'
           send('refresh', { started: entry.id })
         } catch (error) {
+          progress?.stop()
           signal.throwIfAborted()
           const hint = error instanceof HttpError ? error.message : '无法读取图片，请重新发送。'
           if (deliver) await deliver(hint, signal).catch(() => {})
@@ -602,7 +606,8 @@ export function apply(ctx: Context, raw: unknown) {
       if (bindings.length) text = '项目绑定 ' + JSON.stringify(bindings) + '\n\n' + text
       const prompt = { ...input, text, channel: channel?.binding }
       if (!origin?.worktree) {
-        try { await invoke(prompt, sink) }
+        // Stop progress before starting delivery of either a final reply or an error.
+        try { await invoke(prompt, sink).finally(progress?.stop) }
         catch (error) {
           if (message && deliver && !signal.aborted) {
             const hint = input.images.length ? 'Agent 未能处理图片，请在 Flowx 检查所选模型是否支持图片。'

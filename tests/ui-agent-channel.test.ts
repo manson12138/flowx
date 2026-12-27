@@ -48,6 +48,7 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const rows = () => [...document.querySelectorAll('.ag-messages article')]
   const request = await waitFor(() => find('.ag-request'))
+  assert.match(find('.ag-channel').textContent, /进度和最终回复会同步到微信/)
   assert.deepEqual(rows().map(row => row.querySelector('.ag-user,.ag-literal')?.textContent), ['早报', '继续', '已收到'])
   const thread = find('.ag-messages')
   thread.scrollTop = 142

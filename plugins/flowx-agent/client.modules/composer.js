@@ -146,7 +146,7 @@ export function Composer({ project, projects, select, settings, open, draft, cha
       input.current?.focus()
     } }),
     chat?.connected && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
-      h('span', { role: 'status' }, chat.sendBlocked || 'Agent 的最终回复会同步到' + chat.channel + '。'),
+      h('span', { role: 'status' }, chat.sendBlocked || '进度和最终回复会同步到' + chat.channel + '。'),
       button('直发' + chat.channel, () => submit({ direct: true, text: text.trim() }), undefined, {
         title: chat.sendBlocked || '直接发送文字，不调用 Agent',
         disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || !!images.length,

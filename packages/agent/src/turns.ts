@@ -4,6 +4,7 @@ import { HttpError, type eventStream } from '@flowx/server'
 import type { agentStore, Chat, Turn, TurnInput } from './store.ts'
 import type { ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
 import type { channelDialog, Request } from './channel-dialog.ts'
+import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
 
@@ -28,6 +29,7 @@ export interface TurnOptions {
   message?: ChannelMessage
   direct?: boolean
   dialog?: ReturnType<typeof channelDialog>
+  progress?: ReturnType<typeof channelProgress>
 }
 
 export function requests(job?: Active) {
@@ -94,6 +96,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     let permissionsChanged = false
     function syncDialog() {
       if (!options.dialog) return
+      options.progress?.waiting(!!job.pending.size || !!job.question)
       const first = job.pending.values().next().value
       if (first && running()) {
         options.dialog.update({ turn: turn.id, ...first, autoReview: first.request.questions ? undefined : autoReview })
@@ -132,11 +135,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           turn.status = 'running'
           flush(true)
         }
+        options.progress?.start(turn)
         void Promise.resolve().then(() => execute(turn, sink))
           .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
       },
       finish(error) {
         if (turn.status !== 'running' && turn.status !== 'queued') return
+        options.progress?.stop()
         turn.status = signal.aborted ? 'interrupted' : error ? 'failed' : 'completed'
         if (turn.status === 'failed') turn.error = error
         job.steer = undefined
@@ -151,6 +156,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       },
     }
     signal.addEventListener('abort', () => {
+      options.progress?.stop()
       options.dialog?.update()
       if (turn.status === 'queued') job.finish()
     }, { once: true })

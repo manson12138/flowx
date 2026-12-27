@@ -79,6 +79,8 @@ export interface Item {
   }
   status?: string
   phase?: 'commentary' | 'partial_answer' | 'final_answer'
+  /** Structured plan counts. Step text stays on the local client. */
+  plan?: { completed: number; total: number }
   action?: {
     type: 'command' | 'read' | 'search' | 'list' | 'edit' | 'web' | 'image'
     target?: string

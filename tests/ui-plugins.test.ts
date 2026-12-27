@@ -1060,6 +1060,49 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
   await waitFor(() => !find('dialog.fx-modal'), 'unmount cancels the plugin dialog')
 })
 
+test('installed details keep the recorded GitHub owner and update matching market attribution in place', async t => {
+  const start = setupClient(t)
+  const plugins = [
+    { name: 'known', owner: 'installed-owner' }, { name: 'matched' }, { name: 'local', owner: null },
+  ].map(item => ({ ...item, version: '1', source: 'installed', dir: '/plugins/' + item.name }))
+  const summary = {
+    count: 0, repositories: {}, catalogs: [], installed: { known: '1', matched: '2', local: '1' },
+    owners: { known: 'other-market', matched: 'matched-user', local: 'unrelated' },
+  }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/plugins') return Response.json({ plugins })
+    if (url === '/api/marketplace/updates') return Response.json(summary)
+    throw new Error(url)
+  })
+  const kernel = await start(marketPlugins)
+  kernel.get('shell').navigate('plugins', { pluginDir: plugins[0].dir })
+  const page = await waitFor(() => find('.fx-plugin-details'), 'installed detail')
+  const owner = () => document.querySelector<HTMLAnchorElement>('.fx-plugin-owner a')
+  assert.match(page.textContent, /所有者.*GitHub.*@installed-owner/)
+  assert.equal(owner()?.href, 'https://github.com/installed-owner')
+  assert.equal(owner()?.target, '_blank')
+  assert.equal(owner()?.rel, 'noopener noreferrer')
+  button('.fx-plugin-row[data-plugin-name=local]').click()
+  assert.equal(owner(), null)
+  button('.fx-plugin-row[data-plugin-name=matched]').click()
+  const detail = find('.fx-plugin-details')
+  const root = find('.fx-plugins-page')
+  root.scrollTop = 156
+  assert.equal(owner(), null)
+  summary.installed.matched = '1'
+  kernel.emit('marketplace/updates', summary)
+  const link = owner()!
+  assert.equal(link.href, 'https://github.com/matched-user')
+  link.focus()
+  kernel.emit('marketplace/updates', summary)
+  assert.equal(document.activeElement, link)
+  assert.equal(root.scrollTop, 156)
+  assert.equal(find('.fx-plugin-details'), detail)
+  kernel.emit('marketplace/updates', { ...summary, owners: {} })
+  assert.equal(owner(), null)
+  assert.doesNotMatch(detail.textContent, /matched-user/)
+})
+
 test('the marketplace switches Git sources, filters listings and opens installed plugin details', async t => {
   const start = setupClient(t)
   const base = '/api/marketplace/repositories'

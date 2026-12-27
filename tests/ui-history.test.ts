@@ -2439,16 +2439,17 @@ test('only the initiating pointer can pan, drag or connect and interruption roll
   const { root, domWindow } = mountWorkbench(t, host)
   const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
   const pointer = (target: HTMLElement, type: string, pointerId: number, clientX = 10) => {
-    const event = new domWindow.MouseEvent(type, { bubbles: true, clientX, clientY: 45 })
+    const event = new domWindow.MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 45 })
     target.dispatchEvent(Object.assign(event, { pointerId }))
+    return event.defaultPrevented
   }
   await waitFor(() => find('[data-node-id="hello"]'), 'load loop')
   const card = find('[data-node-id="hello"]')
   const canvas = find('.fx-canvas')
   const world = find('.fx-world')
   const transform = world.style.transform
-  pointer(canvas, 'pointerdown', 1)
-  pointer(card, 'pointerdown', 2)
+  assert.equal(pointer(canvas, 'pointerdown', 1), true, 'pan suppresses native mouse handling')
+  assert.equal(pointer(card, 'pointerdown', 2), false, 'leave unrelated pointers alone')
   pointer(root, 'pointermove', 2, 50)
   pointer(root, 'pointerup', 2)
   assert.equal(world.style.transform, transform)
@@ -2456,9 +2457,8 @@ test('only the initiating pointer can pan, drag or connect and interruption roll
   assert.notEqual(world.style.transform, transform)
   pointer(root, 'pointercancel', 1)
   assert.equal(world.style.transform, transform)
-  assert.ok(!canvas.classList.contains('panning'))
   const left = card.style.left
-  pointer(card, 'pointerdown', 3)
+  assert.equal(pointer(card, 'pointerdown', 3), true, 'node drag suppresses native mouse handling')
   pointer(root, 'pointermove', 3, 60)
   pointer(root, 'pointerup', 4)
   await waitFor(() => card.style.left !== left, 'drag preview frame')
@@ -2496,6 +2496,7 @@ test('compact editor reserves the full toolbar width and layers both menus above
   const style = (selector: string) => window.getComputedStyle(find(selector))
   assert.equal(style('.fx-canvas').overflow, 'clip')
   assert.equal(style('.fx-canvas').getPropertyValue('touch-action'), 'pinch-zoom')
+  assert.equal(style('.fx-canvas').cursor, 'move')
   // jsdom parses container queries but has no layout engine. Apply the compact
   // rules to the mounted editor and check the cascade against the desktop rules.
   const compact = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules])

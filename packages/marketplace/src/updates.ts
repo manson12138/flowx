@@ -10,7 +10,7 @@ type ReadCatalog = (repo: Repository, signal: AbortSignal, previous?: Catalog) =
 
 export class MarketUpdates {
   private readonly indexes = new Map<string, {
-    revision: string; source: Catalog['source']; entries: Map<string, Candidate>
+    revision: string; source: Catalog['source']; entries: Map<string, Candidate>; owners: Map<string, string>
   }>()
   private readonly pending = new Map<string, { controller: AbortController; done: PromiseWithResolvers<void> }>()
   private readonly queue: Repository[] = []
@@ -48,10 +48,12 @@ export class MarketUpdates {
   // Search and update badges share a lightweight index, without thumbnails.
   private index({ repository, revision, source, plugins }: Catalog) {
     const entries = new Map<string, Candidate>()
-    for (const { name, version, title, description, types } of plugins) {
+    const owners = new Map<string, string>()
+    for (const { name, version, title, description, types, owner } of plugins) {
       entries.set(name, { name, version, title, description, types })
+      if (owner) owners.set(name, owner)
     }
-    this.indexes.set(repository.id, { revision, source, entries })
+    this.indexes.set(repository.id, { revision, source, entries, owners })
   }
 
   private restore(id: string) {
@@ -123,6 +125,7 @@ export class MarketUpdates {
 
   summary(installed: Map<string, string>, repos: Repository[]) {
     const newest = new Map<string, Update>()
+    const owners = new Map<string, string | undefined>()
     const repositories: Record<string, number> = {}
     // Ties follow configured order, regardless of which request finished first.
     const catalogs = repos.map(repository => {
@@ -135,6 +138,12 @@ export class MarketUpdates {
       let count = 0
       for (const [name, current] of installed) {
         const item = index.entries.get(name)
+        // Only attribute an untracked copy when all exact matches agree.
+        if (item?.version === current) {
+          const owner = index.owners.get(name)
+          if (!owners.has(name)) owners.set(name, owner)
+          else if (owners.get(name) !== owner) owners.set(name, undefined)
+        }
         if (!item?.version || !isNewer(item.version, current)) continue
         updateFrom[name] = current
         count++
@@ -148,6 +157,7 @@ export class MarketUpdates {
     })
     const plugins = [...newest.values()].sort((a, b) => a.name.localeCompare(b.name))
     return { count: plugins.length, repositories, plugins, catalogs, installed: Object.fromEntries(installed),
+      owners: Object.fromEntries([...owners].filter(([, owner]) => owner)),
       checking: this.pending.size > 0, failed: [...this.failed] }
   }
 

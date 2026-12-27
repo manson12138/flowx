@@ -14,12 +14,12 @@ function capturePointer(app, event) {
   }
 }
 
-function beginPan(app, event, canvas) {
+function beginPan(app, event) {
   const { state } = app
+  event.preventDefault()
   app.dragState = {
     kind: 'pan',
     pointerId: event.pointerId,
-    canvas,
     startX: event.clientX,
     startY: event.clientY,
     panX: state.panX,
@@ -27,7 +27,6 @@ function beginPan(app, event, canvas) {
     fitOnPanelClose: state.fitOnPanelClose,
     moved: false,
   }
-  canvas.classList.add('panning')
   capturePointer(app, event)
 }
 
@@ -53,7 +52,7 @@ export function onPointerDown(app, event) {
 
   const canvas = target.closest('.fx-canvas')
   if (state.history.open) {
-    if (canvas) beginPan(app, event, canvas)
+    if (canvas) beginPan(app, event)
     return
   }
 
@@ -94,7 +93,7 @@ export function onPointerDown(app, event) {
     capturePointer(app, event)
     return
   }
-  if (canvas) beginPan(app, event, canvas)
+  if (canvas) beginPan(app, event)
 }
 
 function dragPosition(drag, event, zoom) {
@@ -159,7 +158,6 @@ export function onPointerUp(app, event) {
       revealSelectedNode(app)
     }
   } else if (current.kind === 'pan') {
-    current.canvas.classList.remove('panning')
     if (event.type !== 'pointerup') {
       app.state.panX = current.panX
       app.state.panY = current.panY

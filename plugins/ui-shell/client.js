@@ -520,10 +520,9 @@ ${storageStyles}
 .fx-main:has(> .fx-editor-panel) { container: workbench / size; }
 .fx-canvas-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--fx-canvas); overflow: hidden; }
 .fx-canvas {
-  position: absolute; inset: 0; overflow: clip; cursor: grab; touch-action: pinch-zoom;
+  position: absolute; inset: 0; overflow: clip; cursor: move; touch-action: pinch-zoom;
   background: var(--fx-canvas);
 }
-.fx-canvas.panning { cursor: grabbing; }
 .fx-grid {
   position: absolute; inset: 0; pointer-events: none;
   background-image: radial-gradient(circle, var(--fx-grid) 1.1px, transparent 1.2px);

@@ -142,7 +142,7 @@ function render() {
         h, icon, apiRequest, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
         refreshPlugins: refreshAfterMarketChange, scrollContainer: root, readFileBase64,
       })
-    : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal) : installPage()
+    : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal, view.ctx) : installPage()
   root.replaceChildren(h('div', { class: 'fx-settings-inner' },
     notice && h('div', { class: 'fx-plugin-notice ' + notice.kind, role: 'status', text: notice.message }),
     state.error && h('div', { class: 'fx-plugin-notice error', role: 'alert' }, state.error,

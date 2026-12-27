@@ -140,6 +140,7 @@ test('a Git market installs only the selected plugin, publishes the client and p
   assert.equal(result.status, 200, await result.clone().text())
   const installed = await result.json()
   assert.equal(installed.plugin.source, 'installed')
+  assert.equal(installed.plugin.owner, listing.owner)
   assert.equal(installed.plugin.active, true)
   assert.equal(installed.hotReloaded, true)
   assert.equal(installed.restartRequired, false)
@@ -155,6 +156,11 @@ test('a Git market installs only the selected plugin, publishes the client and p
   assert.equal((await next.url(path, { method: 'DELETE' })).status, 200)
   assert.equal((await next.url(path + '/plugins')).status, 404)
   assert.equal((await next.url('/flowx/client/test-page.js')).status, 200)
+  const copy = async () => (await (await next.url('/api/plugins')).json()).plugins.find((p: any) => p.name === listing.name)
+  assert.equal((await copy()).owner, listing.owner)
+  const local = await next.url('/api/plugins/install/local', { method: 'POST', body: { path: installed.plugin.dir, owner: 'forged' } })
+  assert.equal(local.status, 200, await local.clone().text())
+  assert.equal((await copy()).owner, null)
   assert.deepEqual((await (await next.url(base)).json()).repositories, initial)
 })
 
@@ -255,6 +261,25 @@ test('market reads share a pending refresh and removal discards its result', asy
   await sleep(0)
   assert.equal(saved.size, 0)
   assert.equal(market.summary(new Map(), []).checking, false)
+})
+
+test('installed owner suggestions require an exact version and matching attribution across markets', () => {
+  const market = new MarketUpdates({
+    get: () => undefined, set: () => {}, delete: () => false, entries: () => [],
+  }, async () => { throw new Error('offline') }, () => {})
+  const other = { ...defaultRepository, id: 'other' }
+  const installed = new Map([[listing.name, listing.version]])
+  const owners = () => market.summary(installed, [defaultRepository, other]).owners
+  const catalog = { repository: defaultRepository, revision: 'a', source: 'git' as const,
+    plugins: [{ ...listing, description: '' }] }
+  market.remember(catalog)
+  assert.deepEqual(owners(), { [listing.name]: listing.owner })
+  market.remember({ ...catalog, repository: other, plugins: [{ ...catalog.plugins[0], owner: 'other-owner' }] })
+  assert.deepEqual(owners(), {})
+  market.remember({ ...catalog, repository: other, plugins: [{ ...catalog.plugins[0], version: '2', owner: 'other-owner' }] })
+  assert.deepEqual(owners(), { [listing.name]: listing.owner })
+  installed.set(listing.name, '0.9')
+  assert.deepEqual(owners(), {})
 })
 
 test('the default market never shows cached plugins from a different repository, ref or directory', async () => {
@@ -365,7 +390,7 @@ test('market update requires a reviewed newer installation and handles batch fai
   }
   assert.ok((await list()).every((item: any) => !item.updateFrom))
   assert.equal((await post('/api/plugins/enabled', { name: second.name, enabled: false })).status, 200)
-  const newer = items.map(item => ({ ...item, version: '1.10.0' }))
+  const newer = items.map(item => ({ ...item, version: '1.10.0', owner: 'renamed' }))
   for (const item of newer) {
     writeFileSync(join(root, item.dir, 'plugin.json'), JSON.stringify({
       name: item.name, version: item.version, client: 'client.js',
@@ -394,6 +419,10 @@ test('market update requires a reviewed newer installation and handles batch fai
   assert.equal(results[0].error.code, 'PLUGIN_CHECK_FAILED')
   assert.equal(results[1].hotReloaded, true)
   assert.equal(results[1].plugin.version, '1.10.0')
+  assert.equal(results[1].plugin.owner, 'renamed')
+  const copies = (await (await url('/api/plugins')).json()).plugins
+  assert.equal(copies.find((p: any) => p.name === second.name).owner, null)
+  assert.equal(copies.find((p: any) => p.name === listing.name).owner, 'renamed')
   assert.match(await (await url('/flowx/client/test-page.js')).text(), /new-view/)
   assert.equal((await update(approved[0])).status, 409)
   assert.deepEqual((await list()).map((item: any) => item.updateFrom), [undefined, '1'])

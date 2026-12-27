@@ -60,6 +60,13 @@ export function el(tag, className, text) {
   return node
 }
 
+export function githubProfile(login) {
+  return h('a', {
+    href: 'https://github.com/' + login, target: '_blank', rel: 'noopener noreferrer',
+    text: '@' + login + ' ↗', 'aria-label': '@' + login + ' 的 GitHub 主页',
+  })
+}
+
 export function h(tag, attrs = {}, ...children) {
   const isSvg = SVG_TAGS.has(tag)
   const element = isSvg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)

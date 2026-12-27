@@ -78,6 +78,12 @@ ${themePalette({
 .fx-plugin-heading h1 { min-width: 0; }
 .fx-plugin-meta { color: var(--fx-muted); font-size: 12px; margin: 12px 0 18px; }
 .fx-plugin-meta span + span:not(.fx-plugin-status) { padding-left: 10px; border-left: 1px solid var(--fx-border); }
+.fx-plugin-owner {
+  display: flex; gap: 6px; margin: -8px 0 18px; color: var(--fx-muted); font-size: 13px; line-height: 20px;
+  white-space: nowrap; overflow-anchor: none;
+}
+.fx-plugin-owner a { color: var(--fx-blue); text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
+.fx-plugin-owner a:hover { text-decoration: underline; }
 .fx-plugin-status { padding: 3px 8px; border-radius: 7px; font-weight: 500; background: var(--fx-panel-2); }
 .fx-plugin-status.running { color: var(--fx-green); background: var(--fx-green-bg); }
 .fx-plugin-status.pending { color: var(--fx-amber); background: var(--fx-amber-bg); }

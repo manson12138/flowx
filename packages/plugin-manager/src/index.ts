@@ -43,6 +43,8 @@ export type PluginSource = 'system' | 'external' | 'installed'
 export interface PluginInfo {
   name: string
   version: string
+  /** GitHub login from this installation. Null means the source had no attribution. */
+  owner?: string | null
   description: string
   source: PluginSource
   dir: string
@@ -86,14 +88,17 @@ interface Preview {
 interface Review {
   preview?: boolean
   fingerprint?: unknown
+  owner?: string
 }
+
+type MarketEntry = { name: string; version?: string; owner?: string }
 
 export interface PluginInstaller {
   submissionSources(): Array<{ name: string; source: PluginSource; dir: string }>
   exportForNodes(types: string[]): ReturnType<typeof packPlugin>[]
   installedVersions(): Map<string, string>
   installDirectory(
-    dir: string, expected: { name: string; version?: string }, signal: AbortSignal,
+    dir: string, expected: MarketEntry, signal: AbortSignal,
     review: Review & { updateFrom?: string },
   ): Promise<InstallResult | Preview>
 }
@@ -332,6 +337,10 @@ class PluginManager {
     }
     if (manifest.entry) info.hostEntry = relative(manifest.dir, manifest.entry)
     if (manifest.client) info.clientEntry = relative(manifest.dir, manifest.client)
+    if (source === 'installed' && dirname(manifest.dir) === this.installedDir) {
+      const record = this.ctx.storage.get('installation:' + manifest.name) as { version: string; owner: string | null } | undefined
+      if (record?.version === manifest.version) info.owner = record.owner
+    }
     try {
       info.updatedAt = statSync(manifest.dir).mtime.toISOString()
     } catch {
@@ -482,8 +491,10 @@ class PluginManager {
       this.removeFiles(plugin)
       this.ctx.nodes?.setPluginState(plugin.name, 'removed')
       // Cleanup must not roll back the fiber after removal has committed.
-      try { this.ctx.storage.delete('nodes:' + plugin.name) }
-      catch (error) { console.warn('Could not clear plugin registrations', plugin.name, error) }
+      try {
+        this.ctx.storage.delete('nodes:' + plugin.name)
+        this.ctx.storage.delete('installation:' + plugin.name)
+      } catch (error) { console.warn('Could not clear plugin metadata', plugin.name, error) }
     }
     if (this.revisions.hasRevision(plugin.name)) {
       await this.revisions.change(plugin.name, undefined, remove, { signal })
@@ -587,7 +598,7 @@ class PluginManager {
         throw new HttpError(409, 'PLUGIN_CHANGED', '插件内容或本地状态已变化，请重新核对后再操作')
       }
     }
-    const commit = () => this.replaceFiles(stagingRoot, stagedDir, target, manifest.name)
+    const commit = () => this.replaceFiles(stagingRoot, stagedDir, target, manifest, review.owner)
     if (hot) {
       await this.revisions.change(manifest.name, manifest, commit, { signal, installedDir: target })
     } else {
@@ -601,10 +612,11 @@ class PluginManager {
     return this.result(this.describe(installed, 'installed'), hot)
   }
 
-  private replaceFiles(staging: string, staged: string, target: string, name: string) {
+  private replaceFiles(staging: string, staged: string, target: string, { name, version }: PluginManifest, owner?: string) {
     const backup = join(this.dataDir, '.plugin-replacing')
     if (existsSync(backup)) throw new Error('上一次安装未完成，请重启以恢复插件')
     const replacing = existsSync(target)
+    const previousState = this.state
     if (replacing) renameSync(target, backup)
     try {
       renameSync(staged, target)
@@ -612,15 +624,18 @@ class PluginManager {
       if (this.state.removed.includes(name)) {
         this.save({ ...this.state, removed: this.state.removed.filter(item => item !== name) })
       }
+      // Local, Git and development replacements must not inherit a previous market's owner.
+      this.ctx.storage.set('installation:' + name, { version, owner: owner ?? null })
     } catch (error) {
       if (existsSync(target)) renameSync(target, staged)
       if (replacing) renameSync(existsSync(backup) ? backup : join(staging, 'previous'), target)
+      if (this.state !== previousState) this.save(previousState)
       throw error
     }
   }
 
   async installDirectory(
-    dir: string, expected: { name: string; version?: string }, signal: AbortSignal,
+    dir: string, expected: MarketEntry, signal: AbortSignal,
     review: Review & { updateFrom?: string },
   ) {
     const current = this.list().plugins.find(plugin => plugin.name === expected.name)
@@ -639,7 +654,7 @@ class PluginManager {
       if (manifest.name !== expected.name || (expected.version !== undefined && manifest.version !== expected.version)) {
         throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的名称或版本与市场索引不一致')
       }
-      return this.finalizeStagedPlugin(staging, staged, signal, review)
+      return this.finalizeStagedPlugin(staging, staged, signal, { ...review, owner: expected.owner })
     })
   }
 

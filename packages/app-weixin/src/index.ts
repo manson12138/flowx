@@ -235,7 +235,7 @@ export function apply(ctx: Context, config: unknown) {
   const connector: Connector = {
     id: 'weixin', name: '微信', category: '即时通讯',
     view: 'weixin',
-    description: '扫码绑定微信 ClawBot，在「微信 · OpenClaw」会话与 Flowx Agent 对话。两端提问的最终回复都会发到微信。',
+    description: '扫码绑定微信 ClawBot，在「微信 · OpenClaw」会话与 Flowx Agent 对话。长任务进度和最终回复都会发到微信。',
     icon: new URL('./icon.png', import.meta.url),
     agentChat: grant => session && grant.method === 'qr'
       ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,

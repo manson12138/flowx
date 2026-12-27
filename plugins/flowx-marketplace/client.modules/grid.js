@@ -1,3 +1,5 @@
+import { githubProfile } from '@flowx/client-modules/ui'
+
 export const typesOf = item => item.types?.length ? item.types : ['其他']
 const versionLabel = version => version.startsWith('v') ? version : 'v' + version
 
@@ -140,10 +142,7 @@ export function marketGrid(h, icon, scrollContainer, signal) {
       tile.owner = owner
       ownerRow.hidden = !owner
       ownerRow.replaceChildren()
-      if (owner) ownerRow.append('所有者 · GitHub', h('a', {
-        href: 'https://github.com/' + owner, target: '_blank', rel: 'noopener noreferrer',
-        text: '@' + owner + ' ↗', 'aria-label': '@' + owner + ' 的 GitHub 主页',
-      }))
+      if (owner) ownerRow.append('所有者 · GitHub', githubProfile(owner))
     }
     tile.details.replaceChildren(...[
       item.description && h('p', { text: item.description }),

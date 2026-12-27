@@ -1,4 +1,4 @@
-import { h, apiRequest } from '@flowx/client-modules/ui'
+import { h, apiRequest, githubProfile } from '@flowx/client-modules/ui'
 
 export function status(plugin) {
   if (plugin.host?.state === 'pending') return ['pending', '等待依赖']
@@ -66,7 +66,28 @@ async function showUsage(plugin, features, impact, signal) {
   }
 }
 
-export function details(plugin, client, busy, signal) {
+function ownerLine(plugin, ctx, signal) {
+  const market = ctx.get('marketplaceUpdates')
+  if (plugin.owner === null || (!plugin.owner && !market)) return
+  const row = h('div', { class: 'fx-plugin-owner', text: '所有者 · 暂无信息' })
+  let shown
+  function sync(summary) {
+    const owner = plugin.owner ?? (summary.installed?.[plugin.name] === plugin.version ? summary.owners?.[plugin.name] : undefined)
+    if (shown === owner) return
+    const focused = row.contains(document.activeElement)
+    shown = owner
+    if (owner) {
+      const link = githubProfile(owner)
+      row.replaceChildren('所有者 · GitHub', link)
+      if (focused) link.focus({ preventScroll: true })
+    } else row.textContent = '所有者 · 暂无信息'
+  }
+  sync(market)
+  if (!plugin.owner) signal.addEventListener('abort', ctx.on('marketplace/updates', sync), { once: true })
+  return row
+}
+
+export function details(plugin, client, busy, signal, ctx) {
   const [kind, label] = status(plugin)
   const { host } = plugin
   const system = plugin.source === 'system'
@@ -104,6 +125,7 @@ export function details(plugin, client, busy, signal) {
       h('span', { text: 'v' + plugin.version }),
       h('span', { 'data-plugin-source': plugin.source, text: source }),
       h('span', { 'data-plugin-hot': String(plugin.hotReloadable), text: plugin.hotReloadable ? '热重载' : '需重启' })),
+    installed && ownerLine(plugin, ctx, signal),
     plugin.loadError && plugin.enabled && h('p', { role: 'alert', text: plugin.loadError }),
     h('p', { text: plugin.description || '插件未提供说明。' }),
     h('h2', { text: '功能与依赖' }), features,

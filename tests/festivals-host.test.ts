@@ -29,15 +29,20 @@ test('The twelve festival windows open two local dates before the 2026 observanc
   }
 })
 
-test('Labour Day covers April 29 through May 3 inclusive', () => {
+test('Labour Day starts on April 29 and ends at local midnight after May 1', () => {
   assert.equal(active('2026-04-28'), null)
-  for (const date of ['2026-04-29', '2026-04-30', '2026-05-01', '2026-05-02', '2026-05-03']) {
-    assert.deepEqual(active(date), { id: 'labour', date: '2026-05-01' })
+  const labour = { id: 'labour', date: '2026-05-01' }
+  for (const date of ['2026-04-29', '2026-04-30', '2026-05-01']) {
+    assert.deepEqual(active(date), labour)
   }
-  assert.equal(active('2026-05-04'), null)
+  const lastMoment = festivalState(new Date('2026-05-01T23:59:59.999'))
+  assert.deepEqual(lastMoment.active, labour)
+  assert.equal(lastMoment.refreshAfterMs, 1)
+  assert.equal(active('2026-05-02'), null)
+  assert.equal(active('2026-05-03'), null)
 })
 
-test('Other observances leave the normal theme or the retained festival window intact', () => {
+test('Other observances do not extend festival windows', () => {
   for (const date of [
     '01-26', '02-03', '02-10', '02-11', '02-21', '02-23', '03-13', '03-20', '03-30',
     '04-13', '04-19', '05-24', '07-19', '08-06', '08-27', '11-09', '11-23', '12-22',
@@ -46,28 +51,33 @@ test('Other observances leave the normal theme or the retained festival window i
   }
   assert.equal(active('2026-04-02'), null)
   assert.deepEqual(active('2026-04-04'), { id: 'qingming', date: '2026-04-05' })
-  assert.deepEqual(active('2026-06-21'), { id: 'dragon-boat', date: '2026-06-19' })
+  assert.deepEqual(active('2026-06-19'), { id: 'dragon-boat', date: '2026-06-19' })
+  assert.equal(active('2026-06-20'), null)
+  assert.equal(active('2026-06-21'), null)
   assert.equal(active('2026-06-22'), null)
 })
 
-test('Festival windows include two local dates on either side, including across years', () => {
-  for (let day = 23; day <= 27; day++) {
+test('Christmas and New Year each end on the festival date, including across years', () => {
+  for (let day = 23; day <= 25; day++) {
     assert.deepEqual(active('2026-12-' + day), { id: 'christmas', date: '2026-12-25' })
   }
-  assert.equal(active('2026-12-28'), null)
-  assert.equal(active('2026-12-29'), null)
-  for (const date of ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']) {
+  for (let day = 26; day <= 29; day++) {
+    assert.equal(active('2026-12-' + day), null)
+  }
+  for (const date of ['2026-12-30', '2026-12-31', '2027-01-01']) {
     assert.deepEqual(active(date), { id: 'new-year', date: '2027-01-01' })
   }
-  assert.equal(active('2027-01-04'), null)
+  assert.equal(active('2027-01-02'), null)
+  assert.equal(active('2027-01-03'), null)
 })
 
 test('Lunar festivals skip leap months and overlapping windows select the later date', () => {
   assert.deepEqual(active('2027-02-03'), { id: 'eve', date: '2027-02-05' })
   assert.deepEqual(active('2027-02-04'), { id: 'spring', date: '2027-02-06' })
-  assert.deepEqual(active('2027-02-07'), { id: 'spring', date: '2027-02-06' })
-  assert.deepEqual(active('2027-02-08'), { id: 'spring', date: '2027-02-06' })
-  assert.equal(active('2027-02-09'), null)
+  assert.deepEqual(active('2027-02-05'), { id: 'spring', date: '2027-02-06' })
+  assert.deepEqual(active('2027-02-06'), { id: 'spring', date: '2027-02-06' })
+  assert.equal(active('2027-02-07'), null)
+  assert.equal(active('2027-02-08'), null)
   assert.deepEqual(active('2030-01-31'), { id: 'eve', date: '2030-02-02' })
   assert.deepEqual(active('2030-02-01'), { id: 'spring', date: '2030-02-03' })
   assert.equal(active('2028-04-01'), null)

@@ -28,7 +28,7 @@ function lunarFestival(day: Lunar) {
 
 function activeFestival(today: Solar) {
   // Search latest first, with fixed Gregorian dates taking precedence on ties.
-  for (let offset = 2; offset >= -2; offset--) {
+  for (let offset = 2; offset >= 0; offset--) {
     const solar = today.next(offset)
     const id = fixedDates.get(monthDay(solar)) ?? lunarFestival(solar.getLunar())
     if (id) return { id, date: solar.toYmd() }

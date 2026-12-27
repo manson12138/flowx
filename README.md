@@ -89,6 +89,8 @@ Flowx 的[自研内核](docs/kernel.md)采用 **Cordis 式的插件设计**。�
 
 **接入私人助手**　先在本机登录 Codex，再到 **Apps → AI 助手 → ChatGPT-Codex** 连接。用[微信扫码绑定 ClawBot](docs/apps.md#微信-clawbot) 并发一条私聊消息，或从插件市场安装 [Telegram](docs/apps.md#telegram) 并绑定自己的机器人。收发消息时请保持 Flowx 运行。
 
+**[节日氛围](docs/workbench.md#节日氛围)**　节日装饰提前两天出现，节日次日零点自动消失。可以在「设置 → 节日氛围」关闭。
+
 **桌面更新**　在「设置 → 软件更新」检查更新。桌面版会直接升级到最新稳定版。当前版本之后的任一稳定版标记了强制更新，就必须升级到最新版。普通更新可选「忽略此版本」，仍可在设置里手动下载，发布新版后会再次提醒。
 
 候选版更新前，请退出 Flowx、停止服务并备份 `~/Library/Application Support/Flowx-App/data/`。默认页面和 API 无需登录，请只运行可信插件和脚本，勿将端口直接开放到公网。

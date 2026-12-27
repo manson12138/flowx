@@ -79,7 +79,7 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
   const banner = h('div', { class: 'fx-fest-banner', role: 'status' }, visual, name, date, placeholder)
   const inner = h('div', { class: 'fx-settings-inner' },
     h('header', { class: 'fx-fest-heading' }, h('h1', {}, '节日氛围'), toggle),
-    h('p', {}, '节日前后各两天自动显示，重叠时优先显示较晚的节日。将鼠标移到 Flowx 角标上可关闭本次氛围。',
+    h('p', {}, '从节前两天显示到节日当天，重叠时优先显示较晚的节日。将鼠标移到 Flowx 角标上可关闭本次氛围。',
       canDecorate && '单独关闭窗饰会保留主题和动效。'),
     banner)
   const node = h('div', { class: 'fx-settings' }, h('style', {}, css), inner)

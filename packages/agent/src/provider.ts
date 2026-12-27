@@ -104,6 +104,8 @@ export interface Approval {
   reason?: string
   /** Readable representation of detail. The original remains available for inspection. */
   summary?: string
+  /** Text safe to use instead of local approval details in a linked private chat. */
+  channelDetail?: string
   once?: boolean
   /** Only the hint is sent to clients. The provider defines the exact reusable grant. */
   session?: { key: string; hint: string }

@@ -4,10 +4,12 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { agentStore } from '../packages/agent/src/store.ts'
+import { channelDialog } from '../packages/agent/src/channel-dialog.ts'
+import { reverse } from '../packages/agent-codex/src/events.ts'
 import { storeDetails } from '../packages/agent/src/tool-images.ts'
 import { LocalBlobStore } from '../packages/blobs/src/index.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import type { Prompt } from '../packages/agent/src/provider.ts'
+import type { Prompt, TurnSink } from '../packages/agent/src/provider.ts'
 import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
 import { toolDetails } from '../packages/agent-codex/src/tool-details.ts'
 import { channelHome } from '../packages/agent-codex/src/channel.ts'
@@ -496,6 +498,57 @@ test('ordinary Codex counts 15 idle minutes from the last concurrent turn and re
   const { info: resumed } = await processInfo(host, project, chat)
   assert.notEqual(resumed.pid, first.pid)
   assert.deepEqual(resumed.previous, ['process info'])
+})
+
+test('private approval notifications leave MCP parameters and file diffs on the host', async () => {
+  const { signal } = new AbortController()
+  const sent: string[] = []
+  const local: string[] = []
+  const dialog = channelDialog(async text => { sent.push(text) }, signal, () => {}, () => {})
+  const sink: TurnSink = {
+    signal, session() {}, item() {},
+    async ask(request) {
+      local.push(request.detail)
+      dialog.update({ turn: 'one', request: { ...request, id: String(local.length) } })
+      return { accept: false, answers: {} }
+    },
+  }
+  await reverse({ method: 'mcpServer/elicitation/request', params: {
+    mode: 'form', serverName: 'docs', requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'write', tool_params: { body: 'private document' } },
+  } }, sink, signal)
+  await reverse({ method: 'item/fileChange/requestApproval', params: { cwd: '/work' } }, sink, signal,
+    { id: 'edit', type: 'activity', text: 'notes.txt', detail: '+private patch' })
+  assert.match(local[0], /private document/)
+  assert.match(local[1], /private patch/)
+  assert.match(sent[0], /docs · write/)
+  assert.match(sent[1], /notes\.txt/)
+  assert.doesNotMatch(sent.join('\n'), /private document|private patch/)
+})
+
+test('a delayed approval from the same second cannot authorize a newer prompt', async t => {
+  const second = 1700000000000
+  t.mock.method(performance, 'now', () => second + 750 - performance.timeOrigin)
+  const accepted: string[] = []
+  const seen: string[] = []
+  const dialog = channelDialog(async () => ['prompt'], new AbortController().signal,
+    id => seen.push(id), () => {})
+  const response = { text: '允许此次', receivedAt: second + 800 }
+  dialog.update({ turn: 'turn', request: { id: 'a', title: '确认', detail: '' },
+    reply: () => { accepted.push('a') } })
+  await Promise.resolve()
+  dialog.respond({ ...response, id: 'earlier', createdAt: second + 100 })
+  dialog.respond({ ...response, id: 'ambiguous', createdAt: second })
+  dialog.respond({ ...response, id: 'different', createdAt: second, replyTo: 'old' })
+  assert.deepEqual(seen, ['earlier', 'ambiguous', 'different'])
+  assert.equal(accepted.length, 0)
+  dialog.respond({ ...response, id: 'current', createdAt: second + 790 })
+  assert.deepEqual(accepted, ['a'])
+  dialog.update({ turn: 'turn', request: { id: 'b', title: '确认', detail: '' },
+    reply: () => { accepted.push('b') } })
+  await Promise.resolve()
+  dialog.respond({ ...response, id: 'quoted', createdAt: second, replyTo: 'prompt' })
+  assert.deepEqual(accepted, ['a', 'b'])
 })
 
 test('private replies switch the live Codex reviewer only on acknowledgement and never grant a pending command', async t => {

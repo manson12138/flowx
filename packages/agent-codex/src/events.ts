@@ -186,6 +186,7 @@ function approval(method: string, p: Payload, item?: Item): Approval {
     ...[p.permissions, p.additionalPermissions, network].filter(Boolean).map(v => JSON.stringify(v, null, 2)),
   ].filter(Boolean).join('\n')
   const request: Approval = { kind, title, detail, itemId: p.itemId, reason: p.reason ?? undefined }
+  if (edit) request.channelDetail = [p.cwd, p.grantRoot, item?.text, '请在 Flowx 中核对文件差异。'].filter(Boolean).join('\n')
   if (permissions) {
     const summary = permissionSummary(p.permissions)
     if (summary?.networkOnly) {
@@ -221,9 +222,11 @@ export async function reverse(event: Event, sink: TurnSink, signal: AbortSignal,
         schema?.type !== 'object' || !schema.properties || Object.keys(schema.properties).length || schema.required?.length) {
       return { action: 'cancel', content: null, _meta: null }
     }
+    const tool = p.serverName + ' · ' + meta.tool_name
     const { accept } = await sink.ask({
       kind: 'permissions', title: '允许 Codex 调用 MCP 工具吗？',
-      detail: [p.serverName + ' · ' + meta.tool_name, p.environmentId, JSON.stringify(meta.tool_params, null, 2)]
+      channelDetail: tool + '\n请在 Flowx 中核对调用参数。',
+      detail: [tool, p.environmentId, JSON.stringify(meta.tool_params, null, 2)]
         .filter(Boolean).join('\n'),
     }, signal)
     return { action: accept ? 'accept' : 'decline', content: accept ? {} : null, _meta: null }

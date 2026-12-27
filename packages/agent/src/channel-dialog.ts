@@ -30,7 +30,8 @@ function describe({ request, autoReview }: Prompt, index: number) {
     autoReview && '「' + auto + '」切换后续审核，当前请求仍需单独允许',
   ].filter(Boolean)
   // Unstructured tool payloads stay local. Prefer the provider's readable permission summary.
-  const info = safeText(summary || (request.kind ? detail : ''))
+  const command = request.kind === 'command' || request.kind === 'network'
+  const info = safeText(request.channelDetail ?? summary ?? (command ? detail : ''))
   return ['需要确认 · ' + title, reason, info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
     actions.length ? '请单独回复\n' + actions.join('\n') : '请在 Flowx 中处理。'].filter(Boolean).join('\n')
 }
@@ -77,11 +78,14 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
     if (!text || signal.aborted) return false
     const command = text === once || text === session || text === auto
     if (!command && !prompt?.request.questions?.length) return false
-    // Telegram timestamps have one-second precision. Also compare the local
-    // batch time so messages already in flight cannot approve the next prompt.
+    // Only an explicit quote binds a second-precision Telegram timestamp
+    // to this exact prompt. A delayed, unquoted reply must not grant it.
     const wrongQuote = message.replyTo !== undefined && !messageIds.includes(message.replyTo)
+    const coarseTime = message.createdAt !== undefined && message.createdAt % 1000 === 0
+    const earliest = coarseTime && (!command || message.replyTo !== undefined)
+      ? Math.floor(shownAt / 1000) * 1000 : Math.floor(shownAt)
     if (!prompt || !shownAt || wrongQuote || (message.receivedAt !== undefined && message.receivedAt < shownAt) ||
-        (message.createdAt && message.createdAt < Math.floor(shownAt / 1000) * 1000)) {
+        (message.createdAt !== undefined && message.createdAt < earliest)) {
       if (!command && !wrongQuote && !prompt?.request.questions?.some(q => q.secret)) return false
       message.onAccept?.()
       record(message.id)

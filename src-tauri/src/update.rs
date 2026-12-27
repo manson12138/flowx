@@ -13,7 +13,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 const MARKER: &str = include_str!("../../releases/force-marker.txt");
 const MANIFEST: &str = "https://github.com/wwog/flowx/releases/latest/download/latest.json";
-const INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const INTERVAL: Duration = Duration::from_secs(2 * 3600);
 const RETRIES: u32 = 3;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -841,6 +841,11 @@ mod tests {
             notes: String::new(),
         })));
         session
+    }
+
+    #[test]
+    fn automatic_checks_are_two_hours_apart() {
+        assert_eq!(INTERVAL.as_secs(), 7200);
     }
 
     #[test]

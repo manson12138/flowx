@@ -1,3 +1,4 @@
+import { reviewPanel } from './reviews.js'
 import { deviceCodeModal } from '@flowx/client-modules/modal'
 
 const base = '/marketplace/submissions'
@@ -24,7 +25,16 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   remove.hidden = true
   const authorize = button('连接 GitHub', () => run(connect))
   authorize.hidden = true
-  const history = h('div', {}, actions(account, authorize, refresh, remove), list)
+  let reviews
+  const review = button('审核 PR', () => {
+    if (!data?.canReview || pending) return
+    reviews = new AbortController()
+    const view = reviewPanel({ h, apiRequest, signal: reviews.signal, button, link, actions, run, scrollContainer, back: () => open() })
+    page('reviews', view.node)
+    run(() => view.list(), '正在读取待审核 PR…')
+  })
+  const controls = actions(account, authorize, refresh, remove)
+  const history = h('div', {}, controls, list)
   let data, editor, timer, login, pending, reading, stage, generation = 0
   const post = (action, body = {}) => apiRequest(base + '/' + action, {
     method: 'POST', body, signal, headers: { 'x-flowx-apps': '1' },
@@ -53,6 +63,9 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   }
   function close() {
     generation++
+    reviews?.abort()
+    reviews = undefined
+    review.remove()
     stage = undefined
     clearTimeout(timer)
     stopLogin()
@@ -73,6 +86,9 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       !end.includes(row.status) && !(row.status === 'failed' && !row.number && !row.delist)))
   }
   function renderHistory() {
+    if (data.canReview) {
+      if (!review.parentNode) controls.append(review)
+    } else review.remove()
     remove.hidden = !data.account || !available().length
     authorize.hidden = !!data.account || !data.enabled
     account.textContent = data.account ? 'GitHub · @' + data.account : '请连接 GitHub 查看审核进度'
@@ -115,6 +131,10 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     if (read !== reading || revision !== generation || signal.aborted) return
     const accountChanged = data?.account !== result.account || data?.enabled !== result.enabled
     data = result
+    if (stage === 'reviews' && (!data.canReview || accountChanged)) {
+      open()
+      return
+    }
     if (stage === 'history') renderHistory()
     if (editor?.removing && ['edit', 'confirm'].includes(stage) && editor.account !== result.account) {
       editor = undefined
@@ -230,7 +250,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     const form = h('div', { class: 'fx-post-form' }, h('h2', { text: '申请下架 · @' + data.account }),
       h('label', {}, '默认市场中的插件', picker), h('label', {}, '下架原因', category),
       h('label', {}, '公开说明（至少 10 个文字或数字，最多 500 字）', reason),
-      h('p', { text: '仅原投稿人可申请。仓库所有者审核合并后，市场将移除插件目录和索引项。已安装的副本会保留，原名仍归你所有。' }),
+      h('p', { text: '仅原投稿人可申请。仓库所有者审核合并后，市场将移除插件目录和独立条目，GitHub Actions 自动更新索引。已安装的副本会保留，原名仍归你所有。' }),
       actions(button('返回我的投稿', () => open()), check))
     editor = { removing: true, account: data.account, form }
     page('edit', form)
@@ -321,7 +341,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       h('h2', { text: '核对下架申请' }),
       h('strong', { text: entry.title + ' · ' + entry.name + ' · ' + entry.version }),
       h('pre', { text: body }),
-      h('details', {}, h('summary', { text: '将删除 ' + changes.length + ' 个文件和一行市场索引' }),
+      h('details', {}, h('summary', { text: '将删除 ' + changes.length + ' 个文件和对应的市场条目' }),
         h('pre', { text: changes.map(c => entry.name + '/' + c.path).join('\n') })),
       h('small', { text: '申请理由和归属将公开保存在 ' + preview.archive + '。历史提交仍可查看。' }),
     ] : [
@@ -331,15 +351,15 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
           h('p', { text: entry.description }), h('small', { text: entry.types?.join(' · ') || '其他' }))),
       h('div', { text: (previous ? '更新 ' + previous + ' → ' + entry.version : '首次上架') + ' · ' +
         preview.filesCount + ' 个文件 · ' + Math.ceil(preview.size / 1024) + ' KiB' }),
-      h('small', { text: (previous ? '已核对原投稿人，只更新本插件和对应索引行。' : '仅新增本插件目录，并追加一行索引。') +
-        '请复核源码中是否含有密钥。' + preview.warnings.join('。') }),
+      h('small', { text: (previous ? '已核对原投稿人，只更新本插件和独立条目。' : '仅新增本插件目录和独立条目。') +
+        '合并后由 GitHub Actions 生成总索引。请复核源码中是否含有密钥。' + preview.warnings.join('。') }),
       h('details', { open: true }, h('summary', { text: '文件变化 · ' + entry.name }),
         h('pre', { text: changes.map(c => c.action + '  ' + c.path + '  (' + c.size + ' B)').join('\n') })),
       actions(file, inspect), contents,
       h('details', {}, h('summary', { text: '注册内容（静态分析）' }),
         h('pre', { text: Object.entries(preview.registrations || {}).filter(([, items]) => items.length)
           .map(([group, items]) => group + ' · ' + items.join('、')).join('\n') || '未识别到注册项' })),
-      h('details', {}, h('summary', { text: '市场索引与 PR 说明' }),
+      h('details', {}, h('summary', { text: '市场条目与 PR 说明' }),
         h('pre', { text: JSON.stringify(entry, null, 2) + '\n\n' + preview.title + '\n\n' + body })),
       h('h2', { text: '4 · 确认公开提交' }),
     ]
@@ -351,7 +371,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   }
 
   function open(start) {
-    if ((!start && stage === 'history') || (start && stage && stage !== 'history')) return
+    if ((!start && stage === 'history') || (start && stage && !['history', 'reviews'].includes(stage))) return
     close()
     editor = undefined
     const revision = generation

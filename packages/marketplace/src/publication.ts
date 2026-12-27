@@ -89,7 +89,7 @@ export function inspectFiles(input: File[], systems: string[], strict = false) {
     }
     const manifest = validatePluginDirectory(root)
     const { name, version, description = '' } = manifest
-    if (name.length > 100 || name.endsWith('.') || name.toLowerCase() === 'index.jsonl' ||
+    if (name.length > 100 || name.endsWith('.') || ['index.jsonl', 'listings'].includes(name.toLowerCase()) ||
         systems.some(id => id.toLowerCase() === name.toLowerCase())) invalid('名称不可用或与系统插件重名')
     if (version.length > 100 || !validVersion(version)) invalid('请在 plugin.json 填写有效的语义化版本')
     const raw = JSON.parse(readFileSync(join(root, 'plugin.json'), 'utf8'))

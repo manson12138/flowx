@@ -139,7 +139,7 @@
 
 ### 默认市场投稿
 
-`GET /api/marketplace/submissions` 返回可选源码、草稿、当前连接账号及其投稿记录。`owned` 列出默认市场归该账号所有的插件名称、标题与版本，`categories` 为下架原因选项。下列 POST 均以 `/api/marketplace/submissions` 为前缀，使用 JSON 和 `X-Flowx-Apps: 1`。主机检查请求来源。收到 `invalidate` 的 `submissions` 通知后重新读取本机状态。
+`GET /api/marketplace/submissions` 返回可选源码、草稿、当前连接账号及其投稿记录。`canReview` 表示已核实是默认仓库所有者。`owned` 列出默认市场归该账号所有的插件名称、标题与版本，`categories` 为下架原因选项。下列 POST 均以 `/api/marketplace/submissions` 为前缀，使用 JSON 和 `X-Flowx-Apps: 1`。主机检查请求来源。收到 `invalidate` 的 `submissions` 通知后重新读取本机状态。
 
 | 路径 | 用法 |
 | --- | --- |
@@ -152,7 +152,19 @@
 | `/delist-submit` | 原样提交上一步的申请字段，附 `ticket` 和 `confirm: true`，创建或更新下架 PR |
 | `/refresh` | 同步当前账号的 PR、检查、审核意见及合并状态，按需触发默认市场刷新 |
 
-预览和提交均以 GitHub 当前账号及 `wwog/flowx-marketplace:main` 为准。首次投稿只能新增目录并追加一行索引。升级仅限原投稿人，须提高版本并保留已有文件。下架仅限原投稿人，申请不接受客户端指定删除路径。返回记录的 `delist` 字段包含类别和说明。合并后从 `merged` 同步到 `delisted`，关闭未合并则为 `closed`。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
+预览和提交均以 GitHub 当前账号及 `wwog/flowx-marketplace:main` 为准。首次投稿只能新增目录和对应的 `listings/<插件名>.json`。投稿 PR 禁止改动 `index.jsonl`，合并后由 GitHub Actions 自动生成。升级仅限原投稿人，须提高版本并保留已有文件。下架仅限原投稿人，申请不接受客户端指定删除路径。返回记录的 `delist` 字段包含类别和说明。合并后从 `merged` 同步到 `delisted`，关闭未合并则为 `closed`。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
+
+### 默认市场审核
+
+以下接口使用 `POST /api/marketplace/reviews/<操作>`、JSON 和 `X-Flowx-Apps: 1`。主机逐次核对当前账号与仓库，非所有者返回 403。除 `list` 外，传入列表中的 `number`、`head`、`base`。PR 关闭或提交发生变化时返回 409，重新获取列表再审核。
+
+| 操作 | 行为 |
+| --- | --- |
+| `list` | 列出目标为 main 的开放 PR，`page` 从 1 开始，每页 30 条 |
+| `detail` | 返回文件、差异、市场校验、近期本人审核、合并条件和 AI 可用性。差异总计最多 30 万字符，缺失或截断时标记 `incomplete` 和文件级 `partial` |
+| `ai` | 传 `confirm: true`，将 PR 说明及差异交给只读 Codex，返回 `suggestion`，不写 GitHub |
+| `submit` | 传 `confirm: true`、`event`（`COMMENT`、`REQUEST_CHANGES`、`APPROVE`）和 `body`。只有批准可省略正文 |
+| `merge` | 另传 `confirm: true`，核实市场检查通过及当前提交已获所有者批准后合并。所有者本人的 PR 免自批 |
 
 ## 市场插件的接口
 

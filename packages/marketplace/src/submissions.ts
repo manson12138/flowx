@@ -7,6 +7,7 @@ import type { GitHub, GitHubSession } from '@flowx/app-github'
 import { isNewer, parseUploadedFiles, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { defaultRepository, marketplaceSlug } from './catalog.ts'
+import { isMarketOwner, registerReviews } from './reviews.ts'
 import { imageTypes } from './repository.ts'
 import { categories, type DelistInput } from './delisting.ts'
 import { canReplaceFailed, filePreview, prepare, prepareDelist, publish, review, terminal, type Submission } from './github.ts'
@@ -58,6 +59,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
     if (!github) invalid('请启用 flowx-apps 和 flowx-app-github')
     return github.session(signal)
   }
+  registerReviews(ctx, session, lifetime)
   const lock = (id: number, name: string) => id + ':' + name
   const save = (row: Submission) => {
     row.updated = Date.now()
@@ -85,7 +87,8 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
       ? await updates.getCatalog(defaultRepository.id).catch(() => undefined) : undefined
     const owned = catalog?.plugins.filter(item => submissionAuthor(item) === gh?.id && item.version && item.dir === item.name)
       .map(({ name, title, version }) => ({ name, title: title || name, version })) ?? []
-    return { owned, categories, enabled: !!github, account: gh?.login, error, sources: [...sources().dirs.keys()], drafts, records }
+    const canReview = gh && await isMarketOwner(gh).catch(() => false)
+    return { canReview: !!canReview, owned, categories, enabled: !!github, account: gh?.login, error, sources: [...sources().dirs.keys()], drafts, records }
   })
 
   async function refresh(gh: GitHubSession) {

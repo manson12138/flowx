@@ -2,11 +2,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { GitHubSession } from '@flowx/app-github'
 import { HttpError } from '@flowx/server'
 import { checkReservation, delisting, type Delisting, type DelistInput } from './delisting.ts'
-import { marketplaceSlug } from './catalog.ts'
+import { marketplaceSlug, parseIndex } from './catalog.ts'
 import { blobId, digest, invalid, publication, publicationFiles, type Metadata, type Snapshot, type TreeFile } from './publication.ts'
 
 const repo = 'repos/' + marketplaceSlug
-export const indexPath = 'index.jsonl'
+export const listingPath = (name: string) => 'listings/' + name + '.json'
 export type Submission = {
   id: string; author: number; name: string; version: string; fields: Metadata; source: string
   delist?: Delisting
@@ -38,12 +38,20 @@ async function readMarket(gh: GitHubSession, name: string, removing: boolean, ac
   const result = await gh.request(repo + '/git/trees/' + treeId + '?recursive=1')
   if (result.truncated) invalid('GitHub 返回的仓库文件列表不完整')
   const tree: TreeFile[] = result.tree
-  const indexFile = tree.find(f => f.path === indexPath)
-  if (!indexFile || indexFile.mode !== '100644' || indexFile.size > 1024 * 1024) invalid('官方市场索引不可用')
   const read = async (sha: string) => Buffer.from((await gh.request(repo + '/git/blobs/' + sha)).content, 'base64')
-  const bytes = await read(indexFile.sha)
-  if (blobId(bytes) !== indexFile.sha || !Buffer.from(bytes.toString()).equals(bytes)) invalid('市场索引内容不完整')
-  return { base, treeId, tree, read, before: bytes.toString() }
+  const path = listingPath(name)
+  const listings = tree.filter(f => f.path.toLowerCase() === path.toLowerCase())
+  if (!listings.length) return { base, treeId, tree, read, before: '' }
+  const [listing] = listings
+  if (listings.length !== 1 || listing.path !== path || listing.mode !== '100644' || listing.size > 1024 * 1024) {
+    invalid('市场条目不可用或名称大小写冲突')
+  }
+  const bytes = await read(listing.sha)
+  if (blobId(bytes) !== listing.sha || !Buffer.from(bytes.toString()).equals(bytes)) invalid('市场条目内容不完整')
+  const before = bytes.toString()
+  const rows = parseIndex(before)
+  if (rows.length !== 1 || rows[0].name !== name || rows[0].dir !== name) invalid('市场条目与插件名称不一致')
+  return { base, treeId, tree, read, before }
 }
 
 export async function prepareDelist(gh: GitHubSession, input: DelistInput, active?: Submission) {
@@ -62,7 +70,7 @@ export async function prepareDelist(gh: GitHubSession, input: DelistInput, activ
 export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Metadata, active?: Submission) {
   const { name, version, registrations } = snapshot
   const { base, treeId, tree, read, before } = await readMarket(gh, name, false, active)
-  const { index, entry, previous } = publication(before, gh.id, snapshot, fields, gh.login)
+  const { entry, previous } = publication(before, gh.id, snapshot, fields, gh.login)
   if (!previous) await checkReservation(name, version, gh.id, tree, read)
   const { prefix, changes } = await publicationFiles(snapshot, previous, tree, read)
   const title = (previous ? '更新' : '新增') + '插件 · ' + entry.title + ' ' + version
@@ -71,7 +79,7 @@ export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Met
     '## 注册内容（静态检查）', summary.join('\n') || '未识别到注册项', '## 更新说明', fields.notes || title,
     '已通过本地清单、路径和市场索引检查。请人工核对代码与权限。'].filter(Boolean).join('\n\n')
   const fingerprint = digest([gh.id, gh.login, base, changes, entry, title, body, active?.id, active?.head, active?.pendingHead])
-  return { base, tree: treeId, changes, prefix, index, entry, previous, title, body, fingerprint }
+  return { base, tree: treeId, changes, prefix, entry, previous, title, body, fingerprint }
 }
 
 type Proposal = Awaited<ReturnType<typeof prepare>>
@@ -159,8 +167,9 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
   const current = (await gh.request(git + '/ref' + ref, undefined, undefined, true))?.object.sha
   if (current && current === row.pendingHead) row.head = current
   if (current !== row.head || (existing && existing.head.sha !== current)) stale('投稿分支已被其他人修改，请在 GitHub 核对，Flowx 不会强制覆盖')
-  mark(row.delist ? '正在提交下架申请' : '正在提交插件文件和市场索引')
-  const tree: object[] = [{ path: indexPath, type: 'blob', mode: '100644', content: proposal.index }]
+  mark(row.delist ? '正在提交下架申请' : '正在提交插件文件和独立条目')
+  const tree: object[] = [{ path: listingPath(row.name), type: 'blob', mode: '100644',
+    ...('archive' in proposal ? { sha: null } : { content: JSON.stringify(proposal.entry) + '\n' }) }]
   if ('archive' in proposal) {
     tree.push({ ...proposal.archive, type: 'blob', mode: '100644' })
     for (const change of proposal.changes) {

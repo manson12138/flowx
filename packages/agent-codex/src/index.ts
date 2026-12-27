@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import type { AppsService, Connector } from '@flowx/apps'
 import type { ChannelBinding, Model, Prompt, TurnSink } from '@flowx/agent'
@@ -46,7 +49,7 @@ async function models(rpc: Connection) {
   return available
 }
 
-async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context, options: ChannelOptions) {
+async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context, options: ChannelOptions, reviewOnly = false) {
   const { signal } = sink
   const done = Promise.withResolvers<Payload | Error>()
   const approvals = new Map<string | number, AbortController>()
@@ -111,7 +114,11 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     const project = input.channel?.space
       ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
     signal.throwIfAborted()
-    const overrides: Payload = {}
+    const overrides: Payload = reviewOnly ? {
+      'features.shell_tool': false, 'features.memories': false, 'features.apps': false,
+      'memories.generate_memories': false, 'memories.use_memories': false,
+      web_search: 'disabled', mcp_servers: {},
+    } : {}
     if (project) {
       overrides['features.memories'] = true
       overrides['memories.generate_memories'] = true
@@ -127,7 +134,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     }
     const config = {
       cwd: input.cwd, model: input.model, approvalPolicy: policy, approvalsReviewer: reviewer, sandbox,
-      config: project || mcp ? overrides : undefined,
+      config: project || mcp || reviewOnly ? overrides : undefined,
     }
     const result = project?.resume
       ? await rpc.call('thread/resume', { ...config, threadId: project.resume, excludeTurns: true })
@@ -313,6 +320,23 @@ export function apply(ctx: Context, raw: unknown) {
       release?.()
     }
   }
+  // Never forward a chat, project, Flowx tools, or GitHub credentials to a PR review.
+  ctx.provide('marketplaceReviewAI', (text: string, signal: AbortSignal) => withCodex(async (rpc, models) => {
+    const model = models.find(m => m.default) ?? models[0]
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'flowx-review-')))
+    let result = ''
+    try {
+      await run(rpc, { cwd, text, images: [], mode: 'read-only', model: model.id, effort: model.defaultEffort }, {
+        signal, session() {},
+        item(item) { if (item.type === 'message') result = item.text },
+        async ask() { return { accept: false, answers: {} } },
+      }, ctx, options, true)
+      if (!result.trim()) throw new Error('Codex 没有返回审核建议')
+      return result
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  }, signal))
   ctx.agents.register({
     id: appId, name: 'Codex', supportsMcp: true, history: 'messages',
     get requiresApp() { return ctx.apps ? appId : undefined },

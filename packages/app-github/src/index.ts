@@ -98,7 +98,7 @@ export const device: DeviceMethod = {
 export interface GitHubSession {
   id: number
   login: string
-  request(path: string, body?: object, method?: 'PATCH', optional?: boolean): Promise<any>
+  request(path: string, body?: object, method?: 'PATCH' | 'PUT', optional?: boolean): Promise<any>
 }
 
 export interface GitHub {
@@ -111,7 +111,7 @@ export function apply(ctx: Context) {
   ctx.apps.register({
     id: 'github', name: 'GitHub', category: '开发工具', view: 'github', device,
     icon: new URL('./icon.svg', import.meta.url),
-    description: 'OAuth 授权 public_repo，可读写你有权限的公开仓库。用于插件市场投稿及审核跟踪，提交前需确认。',
+    description: 'OAuth 授权 public_repo，可读写你有权限的公开仓库。用于插件市场投稿、审核和合并 PR，提交前需确认。',
   })
   const service: GitHub = {
     async session(signal) {

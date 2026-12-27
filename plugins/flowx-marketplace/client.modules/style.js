@@ -22,6 +22,8 @@ export const styles = `
 .fx-post textarea.fx-plugin-input { height: auto; resize: vertical; }
 .fx-post input[type=file] { display: block; max-width: 100%; margin: 16px 0; }
 .fx-post pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: var(--fx-panel-2); padding: 12px; border-radius: 10px; }
+.fx-review-files { max-height: 38vh; overflow: auto; overflow-anchor: none; padding-inline-start: 12px; }
+.fx-review-files summary { padding-block: 5px; font-size: 13px; }
 .fx-post summary { cursor: pointer; }
 .fx-market [hidden], .fx-post input[hidden] { display: none !important; }
 .fx-market :is(.fx-market-warning, .fx-market-source) { font-size: 12px; color: var(--fx-muted); }

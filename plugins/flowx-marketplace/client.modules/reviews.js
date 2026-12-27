@@ -1,0 +1,118 @@
+import { confirmModal } from '@flowx/client-modules/modal'
+
+const labels = { APPROVED: '已批准', CHANGES_REQUESTED: '要求修改', COMMENTED: '评论', DISMISSED: '已撤销' }
+const files = { added: '新增', removed: '删除', modified: '修改', renamed: '重命名' }
+
+export function reviewPanel({ h, apiRequest, signal, actions, button, link, run, back, scrollContainer }) {
+  const queue = h('div', { class: 'fx-post-list' })
+  const detail = h('div', { class: 'fx-post-form', hidden: true })
+  const refresh = button('刷新 PR', () => run(() => list(page), '正在刷新…'))
+  const node = h('div', { class: 'fx-post-form' },
+    actions(button('返回我的投稿', back), h('strong', { text: '市场审核' }), refresh), queue, detail)
+  let page = 1
+  const post = (action, body) => apiRequest('/marketplace/reviews/' + action, {
+    method: 'POST', body, signal, headers: { 'x-flowx-apps': '1' },
+  })
+  async function list(next = 1) {
+    const { items, more } = await post('list', { page: next })
+    if (signal.aborted) return
+    const top = scrollContainer.scrollTop
+    const same = !queue.hidden && page === next
+    page = next
+    queue.hidden = false
+    detail.hidden = true
+    detail.replaceChildren()
+    const rows = items.map(pr => h('article', {},
+      h('div', {}, h('strong', { text: '#' + pr.number + ' · ' + pr.title }),
+        h('p', { text: '@' + pr.author + ' · ' + pr.head.slice(0, 8) + (pr.draft ? ' · 草稿' : '') })),
+      actions(link('GitHub', pr.url), button('查看变更', () => run(() => read(pr), '正在读取差异与检查结果…'), true))))
+    if (!items.length) rows.push(h('p', { text: page === 1 ? '暂无待审核的 PR' : '已到最后一页' }))
+    if (more || page > 1) rows.push(actions(
+      page > 1 && button('上一页', () => run(() => list(page - 1))),
+      more && button('下一页', () => run(() => list(page + 1)))))
+    queue.replaceChildren(...rows)
+    scrollContainer.scrollTop = same ? top : 0
+  }
+
+  async function read(pr) {
+    const revision = { number: pr.number, head: pr.head, base: pr.base }
+    const data = await post('detail', revision)
+    if (signal.aborted) return
+    const reference = '#' + pr.number + ' · ' + pr.head.slice(0, 8)
+    const result = h('pre', { hidden: true })
+    const body = h('textarea', { rows: 5, class: 'fx-plugin-input', 'aria-label': '审核意见',
+      placeholder: '填写公开意见。要求修改时，请指出位置和修改建议。' })
+    const copy = button('追加到审核意见', () => {
+      body.value += (body.value ? '\n\n' : '') + result.textContent
+    })
+    copy.hidden = true
+    const confirm = (title, message, action) => confirmModal(detail, {
+      title: title + ' · ' + reference, message, action,
+    })
+    const ai = button('AI 辅助审核', () => run(async () => {
+      if (!await confirm('AI 辅助审核', '将 PR 说明和可见差异发送给 Codex 进行只读分析。建议仅供你查看，不会自动评论、批准或合并。', '生成建议')) return
+      const response = await post('ai', { ...revision, confirm: true })
+      if (signal.aborted) return
+      const top = scrollContainer.scrollTop
+      result.textContent = response.suggestion
+      result.hidden = copy.hidden = false
+      scrollContainer.scrollTop = top
+      return '已生成建议，请核实后再决定是否公开。'
+    }, '等待 Codex 分析…'))
+    ai.disabled = !data.ai
+    function decide(label, event, primary = false) {
+      return button(label, () => run(async () => {
+        const text = body.value.trim()
+        if (!text && event !== 'APPROVE') throw new Error('请先填写审核意见')
+        if (!await confirm(label, '将以你的 GitHub 账号公开提交本次审核。' + (text ? '\n\n' + text : '批准后仍需单独确认合并。'), '确认提交')) return
+        await post('submit', { ...revision, event, body: text, confirm: true })
+        if (signal.aborted) return
+        body.value = ''
+        if (event === 'APPROVE') {
+          approve.disabled = true
+          merge.disabled = false
+          status.textContent = '已批准当前版本，可确认合并。'
+        } else if (event === 'REQUEST_CHANGES') {
+          approve.disabled = !!data.block
+          merge.disabled = true
+          status.textContent = '已要求修改，等待投稿人更新。'
+        }
+        return '审核意见已提交到 GitHub'
+      }), primary)
+    }
+    const status = h('p', { text: data.block || (data.approved ? '检查已通过 · 已批准当前版本' : '市场检查已通过') })
+    const approve = decide('批准 PR', 'APPROVE', true)
+    approve.disabled = !!data.block || data.approved
+    const merge = button('合并 PR', () => run(async () => {
+      if (!await confirm('合并到 main', '将此版本合并到 wwog/flowx-marketplace 的 main。GitHub Actions 随后会更新市场索引。', '确认合并')) return
+      await post('merge', { ...revision, confirm: true })
+      if (signal.aborted) return
+      merge.disabled = true
+      await list()
+      return '已合并。GitHub Actions 发布索引后，刷新市场即可查看。'
+    }))
+    merge.disabled = !data.canMerge
+    const changes = data.files.map(f => h('details', {},
+      h('summary', { text: (files[f.status] || f.status) + ' · ' + f.path + '   +' + f.added + ' −' + f.deleted }),
+      f.partial && h('p', { text: '差异不完整或为二进制文件，请在 GitHub 复核。' }),
+      f.patch && h('pre', { text: f.patch })))
+    detail.replaceChildren(
+      actions(button('返回列表', () => run(() => list(page))), link('在 GitHub 打开', pr.url)),
+      h('div', {}, h('strong', { text: '#' + pr.number + ' · ' + data.title }),
+        h('p', { text: '@' + data.author + ' · ' + data.head.slice(0, 8) + ' → main' }), status),
+      ...(data.description ? [h('details', {}, h('summary', { text: 'PR 说明' }), h('pre', { text: data.description }))] : []),
+      h('details', { open: true }, h('summary', { text: '变更文件 · ' + changes.length }),
+        data.incomplete && h('p', { text: '部分文件未完整展示。AI 只能看到下方差异，请在 GitHub 核对完整内容。' }),
+        h('div', { class: 'fx-review-files' }, changes)),
+      ...data.history.map(r => h('details', {},
+        h('summary', { text: (labels[r.state] || r.state) + (r.current ? ' · 当前版本' : ' · 较早版本') }),
+        h('pre', { text: r.body || '未填写意见' }))),
+      actions(ai, copy, !data.ai && h('small', { text: '启用 Codex 助手后可使用 AI 辅助审核' })), result,
+      h('label', {}, '审核意见', body),
+      actions(decide('发表评论', 'COMMENT'), !data.self && decide('要求修改', 'REQUEST_CHANGES'), !data.self && approve, merge))
+    queue.hidden = true
+    detail.hidden = false
+    scrollContainer.scrollTop = 0
+  }
+  return { node, list }
+}

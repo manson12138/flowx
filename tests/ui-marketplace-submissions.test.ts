@@ -104,7 +104,7 @@ test('market submissions retain draft edits, require public confirmation and pre
   await waitFor(() => button('确认并提交 PR'))
   await ready()
   assert.match(find('.fx-post pre').textContent, /新增.*plugin.json/)
-  assert.match(find('.fx-post').textContent, /仅新增本插件目录，并追加一行索引/)
+  assert.match(find('.fx-post').textContent, /仅新增本插件目录和独立条目/)
   assert.equal(button('确认并提交 PR').disabled, true)
   assert.equal(submits, 0)
   find('.fx-post-consent input').click()
@@ -209,4 +209,78 @@ test('only the owner sees the delisting action in My submissions and has to prev
   kernel.emit('invalidate', 'submissions')
   await waitFor(() => find('.fx-post-list').textContent.includes('已下架'))
   assert.ok(!button('修改下架申请'))
+})
+
+test('review is private to the owner, keeps drafts during AI review and confirms each public action', async t => {
+  const start = setupClient(t)
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  let owner = false, merged = false
+  const writes: string[] = []
+  const item = { number: 1, title: '示例插件', author: 'alice', base: 'b'.repeat(40), head: 'a'.repeat(40), url: 'https://github.com/wwog/flowx-marketplace/pull/1' }
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
+    if (url === '/api/marketplace/updates') return Response.json({ catalogs: [], count: 0, repositories: {}, plugins: [] })
+    if (url === '/api/plugins') return Response.json({ plugins: [plugin] })
+    if (url === '/api/nodes') return Response.json({ nodes: [] })
+    if (url === base) return Response.json({ enabled: true, account: owner ? 'wwog' : 'user', canReview: owner,
+      sources: [], drafts: [], records: [] })
+    if (!url.startsWith('/api/marketplace/reviews/')) return Response.json({})
+    assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
+    const input = JSON.parse(String(init.body))
+    if (url.endsWith('/list')) return Response.json({ items: merged ? [] : [item] })
+    assert.equal(input.head, item.head)
+    if (url.endsWith('/detail')) return Response.json({ ...item, files: [{ path: 'demo/index.js', patch: '+<script>test</script>' }],
+      history: [], ai: true, canMerge: false })
+    assert.equal(input.confirm, true)
+    if (url.endsWith('/ai')) return Response.json({ suggestion: '请补充测试' })
+    if (url.endsWith('/submit')) {
+      assert.equal(input.body, '初稿\n\n请补充测试')
+      writes.push(input.event)
+    }
+    if (url.endsWith('/merge')) { merged = true; writes.push('merge') }
+    return Response.json({ ok: true })
+  })
+  const kernel = await start(['flowx-marketplace', 'ui-plugins', 'ui-shell'])
+  find('[data-nav=plugins]').click()
+  await waitFor(() => button('我的投稿'))
+  button('我的投稿').click()
+  await waitFor(() => button('刷新'))
+  await ready()
+  assert.ok(!button('审核 PR'))
+  owner = true
+  kernel.emit('invalidate', 'submissions')
+  await waitFor(() => button('审核 PR'))
+  button('审核 PR').click()
+  await waitFor(() => button('查看变更'))
+  await ready()
+  button('查看变更').click()
+  await waitFor(() => button('AI 辅助审核'))
+  await ready()
+  const draft = find('textarea[aria-label=审核意见]') as HTMLTextAreaElement
+  draft.value = '初稿'
+  const top = find('.fx-settings')
+  top.scrollTop = 120
+  assert.equal(find('.fx-review-files script'), null)
+  const confirm = async (name: string) => {
+    button(name).click()
+    const submit = await waitFor(() => find('dialog[open] footer button:last-child'))
+    submit.click()
+    await ready()
+  }
+  await confirm('AI 辅助审核')
+  assert.equal(top.scrollTop, 120)
+  assert.equal(draft.value, '初稿')
+  button('追加到审核意见').click()
+  assert.equal(draft.value, '初稿\n\n请补充测试')
+  assert.ok(button('合并 PR').disabled)
+  assert.deepEqual(writes, [])
+  await confirm('批准 PR')
+  assert.deepEqual(writes, ['APPROVE'])
+  assert.ok(!button('合并 PR').disabled)
+  await confirm('合并 PR')
+  assert.deepEqual(writes, ['APPROVE', 'merge'])
+  assert.match(find('.fx-post').textContent, /暂无待审核/)
+  owner = false
+  kernel.emit('invalidate', 'submissions')
+  await waitFor(() => button('刷新') && !button('审核 PR'))
 })

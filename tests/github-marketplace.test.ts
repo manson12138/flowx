@@ -8,7 +8,7 @@ import { device, type GitHub } from '../packages/app-github/src/index.ts'
 import { defaultRepository } from '../packages/marketplace/src/catalog.ts'
 import { delisting } from '../packages/marketplace/src/delisting.ts'
 import { HttpError } from '../packages/server/src/index.ts'
-import { indexPath, review, type Submission } from '../packages/marketplace/src/github.ts'
+import { listingPath, review, type Submission } from '../packages/marketplace/src/github.ts'
 import { blobId, inspectFiles, publication } from '../packages/marketplace/src/publication.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 import { makeTempDir, sleep, waitFor } from './helpers.ts'
@@ -16,6 +16,8 @@ import { makeTempDir, sleep, waitFor } from './helpers.ts'
 const github = '/api/apps/github/'
 const base = '/api/marketplace/submissions'
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
+const indexPath = 'index.jsonl'
+const listing = listingPath('demo')
 const manifest = { version: '1.0.0', name: 'demo', entry: './index.mjs' }
 const fields = { title: '测试', description: '简介', types: ['页面'], notes: '首次发布', image: '' }
 const auth = { access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 28800, scope: 'public_repo' }
@@ -104,7 +106,8 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     if (path === repo + '/git/ref/heads/main') return ok({ object: { sha: 'base' } })
     if (path === repo + '/commits/main') return ok({ sha: 'base', commit: { tree: { sha: 'root' } } })
     if (path === repo + '/git/trees/root') return ok({ sha: 'root', tree: [
-      { path: indexPath, mode: '100644', sha: blobId(index), size: index.length },
+      { path: indexPath, mode: '100644', sha: 'aggregate-must-not-be-read', size: 5000 },
+      ...(index.length ? [{ path: listing, mode: '100644', sha: blobId(index), size: index.length }] : []),
       ...published.map(f => ({ ...f, sha: blobId(Buffer.from(f.content)), size: Buffer.byteLength(f.content) })),
     ] })
     if (path === repo + '/git/blobs/' + blobId(index)) return ok({ content: index.toString('base64') })
@@ -119,7 +122,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     if (path === own + '/git/trees') {
       assert.equal(body.base_tree, 'root')
       files = body.tree
-      assert.ok(files.every(f => f.path === indexPath || f.path.startsWith('demo/')))
+      assert.ok(files.every(f => f.path === listing || f.path.startsWith('demo/')))
       return ok({ sha: blobId(Buffer.from(JSON.stringify(files))) })
     }
     if (path === own + '/git/commits/' + head) return ok({ tree: { sha: tree } })
@@ -233,7 +236,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   writeFileSync(join(source, 'more.mjs'), 'export const updated = true')
   assert.equal((await submit()).number, 10)
   assert.notEqual(branch, firstBranch)
-  assert.deepEqual(files.map(f => f.path), [indexPath, ...['more.mjs', 'plugin.json'].map(f => 'demo/' + f)])
+  assert.deepEqual(files.map(f => f.path), [listing, ...['more.mjs', 'plugin.json'].map(f => 'demo/' + f)])
   assert.ok(files.every(f => f.sha !== null))
   assert.deepEqual(JSON.parse(files[0].content).maintainers, [123])
   assert.equal(JSON.parse(files[0].content).owner, 'author')
@@ -350,10 +353,10 @@ test('delisting is a reviewed PR by the original author, independent of local hi
       if (path.startsWith(slug + '/commits/main')) return { sha: revision, commit: { tree: { sha: 'base' } } }
       if (path === slug + '/git/ref/heads/main') return { object: { sha: revision } }
       if (path.startsWith(slug + '/git/trees/base')) return { tree: [
-        blob(indexPath, index), { path: 'demo', mode: '040000', sha: 'a'.repeat(40) },
+        blob(listing, index.split('\n')[0] + '\n'), { path: 'demo', mode: '040000', sha: 'a'.repeat(40) },
         blob('demo/plugin.json', text), blob('demo/lib/file.js', 'x'), blob('other/lib.js', 'y'),
       ] }
-      for (const source of [index, text]) {
+      for (const source of [index.split('\n')[0] + '\n', text]) {
         if (path === slug + '/git/blobs/' + blobId(Buffer.from(source))) return { content: Buffer.from(source).toString('base64') }
       }
       if (path === fork) return { owner: { id }, parent: { full_name: slug.slice(6) } }
@@ -435,8 +438,8 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   assert.notEqual(branch, failedBranch)
   assert.equal((await api()).records.find((r: Submission) => r.branch === failedBranch).status, 'closed')
   await submit(ticket, 409)
-  assert.equal(files[0].content, other)
-  assert.deepEqual(files.map(f => f.path), [indexPath, '.delisted/demo.json', 'demo/plugin.json', 'demo/lib/file.js'])
+  assert.equal(files[0].sha, null)
+  assert.deepEqual(files.map(f => f.path), [listing, '.delisted/demo.json', 'demo/plugin.json', 'demo/lib/file.js'])
   assert.equal(files[2].sha, null)
   assert.equal(files[3].sha, null)
   assert.deepEqual(JSON.parse(files[1].content), { ...input, author: 123, tree: 'a'.repeat(40) })

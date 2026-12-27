@@ -39,7 +39,7 @@
 
 内置 `flowx-app-github` 固定申请 [`public_repo`](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)，允许读写账号有权限的公开仓库，范围涵盖默认市场以外的公开仓库。Flowx 提交前会单独展示公开内容并要求确认。只让可信人员访问工作台。同一主机共用一个连接，令牌由 Apps 加密保存并自动续期。**断开连接** 删除本机凭据，彻底撤销请到 [GitHub 已授权的应用](https://github.com/settings/applications) 操作。
 
-启用插件白名单时，连接需要 `flowx-server`、`flowx-apps`、`flowx-app-github`，投稿还需要 `flowx-marketplace` 和插件管理。内置应用使用 [OAuth Device Flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)，发行包只包含公开 Client ID。GitHub 图标来自 [GitHub 官方品牌资源](https://brand.github.com/foundations/logo)。
+启用插件白名单时，连接需要 `flowx-server`、`flowx-apps`、`flowx-app-github`，投稿还需要 `flowx-marketplace` 和插件管理。内置应用使用 [OAuth Device Flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)，发行包只包含公开 Client ID。应用图标使用随包分发的 [GitHub 官网 SVG](https://github.githubassets.com/favicons/favicon.svg)。
 
 ## Telegram
 

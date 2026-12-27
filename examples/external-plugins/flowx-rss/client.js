@@ -1,3 +1,4 @@
+import { themePalette } from '@flowx/client-modules/ui'
 import { confirmModal } from '@flowx/client-modules/modal'
 
 export const inject = ['slots', 'shell']
@@ -26,6 +27,9 @@ function page({ sidebar, closeSidebar }) {
   sidebar.append(side)
   node.innerHTML = `
     <style>
+      ${themePalette({
+        'rss-highlight': ['#b64a12', '#ffa673'],
+      })}
       .rss-side { padding: 8px 4px; display:flex; flex-direction:column; max-height:100%; font-size:13px }
       .rss-side form { display:grid; gap:9px; margin:0 4px 8px }
       .rss-side form button { justify-content:center }
@@ -46,7 +50,7 @@ function page({ sidebar, closeSidebar }) {
       .rss-page article a { color:inherit; text-decoration:none }
       .rss-page article a:hover { text-decoration:underline }
       .rss-page article button { margin-left:auto; cursor:pointer; background:none; border:0; color:inherit; padding:5px }
-      .rss-page article b { color:light-dark(#b64a12,#ffa673); font-weight:550 }
+      .rss-page article b { color:var(--fx-rss-highlight); font-weight:550 }
       .rss-read h2 { color:var(--fx-muted) }
       .rss-page article p { font-size:13px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden }
       .rss-empty { padding:44px 10px; text-align:center }

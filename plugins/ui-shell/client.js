@@ -1,4 +1,4 @@
-import { el, h } from '@flowx/client-modules/ui'
+import { el, h, themePalette } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
 import { installTabReorder, installNavLayout } from './client.modules/nav.js'
@@ -15,49 +15,67 @@ const MIN_NAV_WIDTH = 2 * NAV_PADDING + 1 + 5 * TAB_SIZE + 4 * TAB_GAP
 const DEFAULT_NAV_WIDTH = MIN_NAV_WIDTH + TAB_GAP + TAB_SIZE / 2
 const TITLE_BAR = '.fx-brand-row, .fx-topbar, .fx-titlebar, .fx-settings-inner > h1, .fx-shell-main header:has(h1)'
 const NAVIGATION = `:is(.fx-shell-nav, .fx-nav-list, ${TITLE_BAR})`
+const scrim = ['#24272b36', '#020307a6']
 
 const CSS = `
+${themePalette({
+  bg: ['#fff', '#0e0f12'],
+  paper: ['#fdfcfb', '#141519'],
+  canvas: ['#f8f8f9', '#101012'],
+  grid: ['#dcdde1', '#323237'],
+  panel: ['#fff', '#15161b'],
+  'panel-2': ['#f6f6f7', '#1d1f26'],
+  card: ['#fff', '#1c1d23'],
+  'card-2': ['#fafafa', '#181a20'],
+  input: ['#fafafa', '#101116'],
+  hover: ['#17181b0b', '#ffffff0e'],
+  tint: ['#efece9', '#292b32'],
+  border: ['#e9e8e7', '#2b2e37'],
+  'border-strong': ['#dcdde0', '#3a3d49'],
+  focus: ['#999ca4', '#656b7c'],
+  ink: ['#191a1d', '#edeff3'],
+  label: ['#525255', '#c2c6d1'],
+  muted: ['#696b72', '#a2a7b5'],
+  faint: ['#707179', '#969baa'],
+  inverse: ['#fff', '#17181d'],
+  'primary-hover': ['#353639', '#d2d5dd'],
+  accent: ['#cb7806', '#f5a623'],
+  amber: ['#90550a', '#f6b951'],
+  'amber-bg': ['#fff5e5', '#302619'],
+  'amber-line': ['#ecd2aa', '#624824'],
+  blue: ['#245da9', '#92b9ff'],
+  purple: ['#6640ae', '#c4a5ff'],
+  'purple-bg': ['#f2edff', '#302a42'],
+  green: ['#16734c', '#75dba2'],
+  lime: ['#41751f', '#a9dc84'],
+  'green-bg': ['#edf8f2', '#14271e'],
+  red: ['#b33434', '#ff9b9b'],
+  'red-bg': ['#fff2f1', '#311e22'],
+  'red-line': ['#efbebe', '#784043'],
+  edge: ['#8667da', '#aa97ff'],
+  'edge-positive': ['#14816c', '#65dfbb'],
+  'edge-alternate': ['#737685', '#9999a5'],
+  shadow: ['#17191c12', '#0004'],
+  'shadow-deep': ['#17191c22', '#0009'],
+  scrim,
+  scroll: ['#0002', '#ffffff26'],
+  'wave-outer': ['#9181e51a', '#a59aff17'],
+  'wave-rim': ['#ffffff9e', '#cce5ff24'],
+  'wave-inner': ['#77b1e91f', '#7ca1ef20'],
+  'wave-glow': ['#ffffffb3', '#ddf3ff4d'],
+  'wave-core': ['#91cff442', '#86dfff30'],
+  'switch-track': ['#b2b3ba', '#535764'],
+  'port-open': ['#d78409', '#ffc451'],
+  'green-line': ['#acd8bf', '#2f5e47'],
+  'edge-active': ['#b76400', '#ffd27a'],
+})}
+${themePalette({
+  'preview-bg': ['#fff', '#18191e'],
+  'preview-border': ['#dddde3', '#42444e'],
+  'preview-panel': ['#f3f3f5', '#272931'],
+}, '.fx-theme-preview')}
 :root {
   color-scheme: light dark;
-  --fx-bg: light-dark(#fff, #0e0f12);
-  --fx-paper: light-dark(#fdfcfb, #141519);
-  --fx-canvas: light-dark(#f8f8f9, #101012);
-  --fx-grid: light-dark(#dcdde1, #323237);
-  --fx-panel: light-dark(#fff, #15161b);
-  --fx-panel-2: light-dark(#f6f6f7, #1d1f26);
-  --fx-card: light-dark(#fff, #1c1d23);
-  --fx-card-2: light-dark(#fafafa, #181a20);
-  --fx-input: light-dark(#fafafa, #101116);
-  --fx-hover: light-dark(#17181b0b, #ffffff0e);
-  --fx-tint: light-dark(#efece9, #292b32);
-  --fx-border: light-dark(#e9e8e7, #2b2e37);
-  --fx-border-strong: light-dark(#dcdde0, #3a3d49);
-  --fx-focus: light-dark(#999ca4, #656b7c);
-  --fx-ink: light-dark(#191a1d, #edeff3);
-  --fx-label: light-dark(#525255, #c2c6d1);
-  --fx-muted: light-dark(#696b72, #a2a7b5);
-  --fx-faint: light-dark(#707179, #969baa);
-  --fx-inverse: light-dark(#fff, #17181d);
-  --fx-primary-hover: light-dark(#353639, #d2d5dd);
-  --fx-accent: light-dark(#cb7806, #f5a623);
-  --fx-amber: light-dark(#90550a, #f6b951);
-  --fx-amber-bg: light-dark(#fff5e5, #302619);
-  --fx-amber-line: light-dark(#ecd2aa, #624824);
-  --fx-blue: light-dark(#245da9, #92b9ff);
-  --fx-purple: light-dark(#6640ae, #c4a5ff);
-  --fx-purple-bg: light-dark(#f2edff, #302a42);
-  --fx-green: light-dark(#16734c, #75dba2);
-  --fx-green-bg: light-dark(#edf8f2, #14271e);
-  --fx-red: light-dark(#b33434, #ff9b9b);
-  --fx-red-bg: light-dark(#fff2f1, #311e22);
-  --fx-red-line: light-dark(#efbebe, #784043);
-  --fx-edge: light-dark(#8667da, #aa97ff);
-  --fx-edge-positive: light-dark(#14816c, #65dfbb);
-  --fx-edge-alternate: light-dark(#737685, #9999a5);
-  --fx-shadow: light-dark(#17191c12, #0004);
-  --fx-shadow-deep: light-dark(#17191c22, #0009);
-  --fx-scrim: light-dark(#24272b36, #020307a6);
-  --fx-scroll: light-dark(#0002, #ffffff26);
   --fx-mono: var(--fx-default-mono);
   --fx-sans: var(--fx-default-sans);
   --fx-default-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -173,12 +191,12 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
     animation: fx-wave var(--fx-wave-timing) both;
     background: radial-gradient(circle at var(--fx-wave-origin),
       transparent calc(var(--fx-wave-radius) - 174px),
-      light-dark(#9181e51a, #a59aff17) calc(var(--fx-wave-radius) - 127px),
-      light-dark(#ffffff9e, #cce5ff24) calc(var(--fx-wave-radius) - 117px),
+      var(--fx-wave-outer) calc(var(--fx-wave-radius) - 127px),
+      var(--fx-wave-rim) calc(var(--fx-wave-radius) - 117px),
       transparent calc(var(--fx-wave-radius) - 102px),
-      light-dark(#77b1e91f, #7ca1ef20) calc(var(--fx-wave-radius) - 62px),
-      light-dark(#ffffffb3, #ddf3ff4d) calc(var(--fx-wave-radius) - 46px),
-      light-dark(#91cff442, #86dfff30) calc(var(--fx-wave-radius) - 37px),
+      var(--fx-wave-inner) calc(var(--fx-wave-radius) - 62px),
+      var(--fx-wave-glow) calc(var(--fx-wave-radius) - 46px),
+      var(--fx-wave-core) calc(var(--fx-wave-radius) - 37px),
       transparent calc(var(--fx-wave-radius) + 14px));
   }
 }
@@ -350,8 +368,8 @@ ${storageStyles}
 .fx-theme-options button:hover { background:var(--fx-hover) }
 .fx-theme-options button[aria-pressed=true] { border-color:var(--fx-ink); box-shadow:0 0 0 1px var(--fx-ink) }
 .fx-theme-options span { display:flex; align-items:center; justify-content:center; gap:6px; margin:8px auto 0 }
-.fx-theme-preview { border-radius:7px; height:90px; border:1px solid #84848c40; display:flex; align-items:center; justify-content:center; background:light-dark(#fff,#18191e) }
-.fx-theme-preview::before { content:''; width:62%; height:52%; border-radius:6px; border-left:18px solid light-dark(#dddde3,#42444e); background:light-dark(#f3f3f5,#272931) }
+.fx-theme-preview { border-radius:7px; height:90px; border:1px solid #84848c40; display:flex; align-items:center; justify-content:center; background:var(--fx-preview-bg) }
+.fx-theme-preview::before { content:''; width:62%; height:52%; border-radius:6px; border-left:18px solid var(--fx-preview-border); background:var(--fx-preview-panel) }
 @container (max-width:460px) {
   .fx-pref-row { flex-wrap:wrap; gap:12px }
   .fx-theme-options { gap:6px }
@@ -392,7 +410,7 @@ ${storageStyles}
 }
 .fx-trigger-switch[aria-disabled="true"] { cursor: default; opacity: .55; }
 .fx-trigger-switch[aria-disabled="false"]:hover { background: var(--fx-hover); }
-.fx-switch-track { width: 30px; height: 17px; padding: 3px; border-radius: 10px; background: light-dark(#b2b3ba, #535764); }
+.fx-switch-track { width: 30px; height: 17px; padding: 3px; border-radius: 10px; background: var(--fx-switch-track); }
 .fx-switch-track::before {
   content: ''; display: block; width: 11px; height: 11px; background: white; border-radius: 50%;
   transition: transform .15s;
@@ -424,6 +442,14 @@ ${storageStyles}
   width: min(440px, 92vw); max-height: 90vh; padding: 22px 24px; overflow: auto;
   color: var(--fx-ink); background: var(--fx-card); border: 1px solid var(--fx-border);
   border-radius: 16px; box-shadow: 0 12px 44px var(--fx-shadow-deep); overflow-wrap: anywhere;
+}
+/* WebKit 17.0 doesn't inherit custom properties on dialog backdrops. */
+@supports not (color: light-dark(black, white)) {
+  dialog::backdrop { --fx-scrim: ${scrim[0]}; }
+  :root[data-fx-theme="dark"] dialog::backdrop { --fx-scrim: ${scrim[1]}; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-fx-theme="light"]) dialog::backdrop { --fx-scrim: ${scrim[1]}; }
+  }
 }
 .fx-modal::backdrop { background: var(--fx-scrim); }
 .fx-modal h2 { margin: 0; font-size: 16px; font-weight: 600; }
@@ -582,7 +608,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
   border-radius: 50%; border: 2px solid currentColor; background: var(--fx-card);
   transition: width .12s, height .12s, box-shadow .12s;
 }
-.fx-port:not(.connected)::before { border-color: light-dark(#d78409, #ffc451); }
+.fx-port:not(.connected)::before { border-color: var(--fx-port-open); }
 .fx-port.connected::before { width: 9px; height: 9px; }
 .fx-port.highlight::before { box-shadow: 0 0 0 4px #b9abff55; }
 .fx-port.in.available::before { border-color: var(--fx-edge-positive); box-shadow: 0 0 0 3px #65dfbb30; }
@@ -719,7 +745,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
   border-color: var(--fx-red-line); background: var(--fx-red-bg); color: var(--fx-red);
   width: max-content; overflow-wrap: anywhere; text-wrap: balance;
 }
-.fx-toast.success { border-color: light-dark(#acd8bf, #2f5e47); background: var(--fx-green-bg); color: var(--fx-green); }
+.fx-toast.success { border-color: var(--fx-green-line); background: var(--fx-green-bg); color: var(--fx-green); }
 @keyframes fx-toast-in { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
 .fx-empty-canvas {
@@ -1012,9 +1038,9 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 .fx-hstate-unmapped { color: var(--fx-amber); }
 .fx-edge-history-active { stroke: var(--fx-accent); stroke-width: 2.4; opacity: .95; }
 .fx-edge-history-dim { opacity: .22; }
-.fx-edge-line.fx-edge-flow-edge { stroke: light-dark(#b76400, #ffd27a); stroke-width: 2.8; opacity: 1; }
+.fx-edge-line.fx-edge-flow-edge { stroke: var(--fx-edge-active); stroke-width: 2.8; opacity: 1; }
 .fx-edge-flow {
-  fill: none; stroke: light-dark(#b76400, #ffd27a); stroke-width: 2.6; stroke-linecap: round;
+  fill: none; stroke: var(--fx-edge-active); stroke-width: 2.6; stroke-linecap: round;
   stroke-dasharray: 8 10; opacity: .95; pointer-events: none;
   animation: fx-flow-dash .65s linear infinite;
   filter: drop-shadow(0 0 3px rgba(245, 166, 35, 0.55));
@@ -1260,6 +1286,11 @@ const themes = {
 const themeOrder = Object.keys(themes)
 const nextTheme = value => themeOrder[(themeOrder.indexOf(value) + 1) % themeOrder.length]
 
+function applyTheme(element, theme) {
+  element.dataset.fxTheme = theme
+  element.style.colorScheme = theme === 'system' ? 'light dark' : theme
+}
+
 function themePicker(ctx, save) {
   const button = el('button', 'fx-theme-picker')
   button.type = 'button'
@@ -1272,8 +1303,8 @@ function themePicker(ctx, save) {
     button.setAttribute('aria-label', button.title)
     button.replaceChildren(navIcon(path))
     // Native color-scheme also follows live OS changes in system mode.
+    applyTheme(root, button.value)
     button.dispatchEvent(new document.defaultView.Event('themechange'))
-    root.style.colorScheme = button.value === 'system' ? 'light dark' : button.value
   }
 
   function clearWave(cancel = true) {
@@ -1677,7 +1708,7 @@ export function apply(ctx) {
       for (const [key, [name, path]] of Object.entries(themes)) {
         const button = el('button')
         const preview = el('div', 'fx-theme-preview')
-        preview.style.colorScheme = key === 'system' ? 'light dark' : key
+        applyTheme(preview, key)
         const label = el('span')
         label.append(navIcon(path), name)
         button.append(preview, label)

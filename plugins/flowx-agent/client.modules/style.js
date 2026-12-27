@@ -1,4 +1,13 @@
+import { themePalette } from '@flowx/client-modules/ui'
+
 export const css = `
+${themePalette({
+  'agent-empty': ['#c5c5c6', '#656872'],
+  'agent-effort': ['#bdbec2', '#848795'],
+  'agent-user': ['#f4f4f4', 'var(--fx-panel-2)'],
+  'agent-step-hover': ['#000', 'var(--fx-ink)'],
+  'agent-panel': ['#f4f4f5', 'var(--fx-panel-2)'],
+})}
 .fx-agent, .ag-side {
   --ag-ink:var(--fx-ink); --ag-label:var(--fx-label); --ag-muted:var(--fx-faint);
   --ag-line:var(--fx-border); --ag-tint:var(--fx-tint); --ag-width:min(768px,calc(100% - 32px));
@@ -55,7 +64,7 @@ export const css = `
 .ag-head > span { max-width:min(20em,75%); font-weight:550 }
 .ag-head small { color:var(--ag-muted); flex:none }
 .ag-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:26px; padding:0 18px 27px }
-.ag-empty > svg { color:light-dark(#c5c5c6, #656872) }
+.ag-empty > svg { color:var(--fx-agent-empty) }
 .ag-empty h1 { margin:0; font-size:28px; font-weight:400; line-height:1.36; text-align:center; text-wrap:balance }
 .ag-empty p { margin:-12px 0 0; color:var(--fx-muted); text-align:center; text-wrap:balance; line-height:1.7 }
 .ag-empty p button { padding:0 2px; color:var(--fx-blue); line-height:inherit; border-radius:4px }
@@ -107,7 +116,7 @@ export const css = `
 }
 .ag-effort:has(input:focus-visible) { outline:2px solid #0785ff; outline-offset:3px }
 .ag-effort > div { display:flex; justify-content:space-between; align-items:center; position:absolute; inset:0 12px }
-.ag-effort i { width:4px; height:4px; border-radius:100%; background:light-dark(#bdbec2, #848795) }
+.ag-effort i { width:4px; height:4px; border-radius:100%; background:var(--fx-agent-effort) }
 .ag-effort i.lit { background:#ffffff50 }
 .ag-effort input[type=range] { position:absolute; inset:-2px 0; width:100%; height:28px; margin:0; padding:0; border:none;
   cursor:pointer; appearance:none; opacity:0; touch-action:none }
@@ -137,7 +146,7 @@ export const css = `
 .ag-messages { height:100%; overflow:auto; overflow-anchor:none }
 .ag-messages > div { width:var(--ag-width); margin:0 auto; padding:22px 0 32px; line-height:1.65; overflow-wrap:anywhere; font-weight:450 }
 .ag-messages article + article { margin-top:36px }
-.ag-user { background:light-dark(#f4f4f4,var(--fx-panel-2)); padding:10px 16px; margin:0 0 46px auto; max-width:70%; width:fit-content; white-space:pre-wrap; border-radius:22px; color:var(--ag-ink) }
+.ag-user { background:var(--fx-agent-user); padding:10px 16px; margin:0 0 46px auto; max-width:70%; width:fit-content; white-space:pre-wrap; border-radius:22px; color:var(--ag-ink) }
 .ag-user img { display:block; max-width:100%; max-height:230px; border-radius:9px }
 .ag-message { margin:14px 0 }
 .ag-message:last-child { margin-bottom:0 }
@@ -203,7 +212,7 @@ export const css = `
 .fx-agent .ag-latest { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); border:1px solid var(--ag-line); border-radius:20px; background:var(--fx-card); color:var(--ag-label); box-shadow:0 2px 5px var(--fx-shadow); min-width:32px; height:32px; padding:0 9px }
 .fx-agent .ag-latest:not(:disabled):hover { background:var(--fx-panel-2) }
 .fx-agent .ag-steps { padding:0; color:var(--fx-muted); font-weight:500; transition:color 150ms ease }
-.fx-agent button.ag-steps:not(:disabled):hover { color:light-dark(#000,var(--ag-ink)); background:none }
+.fx-agent button.ag-steps:not(:disabled):hover { color:var(--fx-agent-step-hover); background:none }
 .ag-process { margin:12px 0 20px; padding-left:16px; border-left:1px solid var(--ag-line) }
 .fx-agent .ag-group-toggle { max-width:100%; gap:8px; padding:0; font:inherit; color:var(--ag-subtle) }
 .fx-agent button.ag-group-toggle:not(:disabled):hover { color:var(--ag-label); background:none }
@@ -233,7 +242,7 @@ export const css = `
 @media(forced-colors:active) {
   .ag-shimmer { animation:none; background:none; -webkit-text-fill-color:currentColor }
 }
-.ag-panel { border:1px solid var(--fx-border-strong); border-radius:10px; color:var(--fx-muted); margin:11px 0 0; background:light-dark(#f4f4f5,var(--fx-panel-2)); overflow:hidden }
+.ag-panel { border:1px solid var(--fx-border-strong); border-radius:10px; color:var(--fx-muted); margin:11px 0 0; background:var(--fx-agent-panel); overflow:hidden }
 .ag-panel header { padding:4px 8px; font-size:13px }
 .ag-panel footer { display:flex; align-items:center; justify-content:flex-end; gap:4px; color:var(--ag-subtle); padding:2px 10px 4px }
 .ag-command,.ag-output { position:relative; font:13px/1.5 var(--fx-mono) }

@@ -1,4 +1,12 @@
+import { themePalette } from '@flowx/client-modules/ui'
+
 export const css = `
+${themePalette({
+  'plugin-updates': ['#c72f43', '#f88891'],
+  'plugin-stopped': ['#bcbcbf', '#727682'],
+  'plugin-running': ['#419a70', '#61d698'],
+  'plugin-pending': ['#ca8421', '#ecb456'],
+})}
 .fx-modal:has(.fx-plugin-review) { width: min(560px, 94vw); }
 .fx-modal:has(.fx-plugin-review) .fx-btn-primary {
   background: var(--fx-ink); color: var(--fx-inverse); border-color: transparent; font-weight: 500;
@@ -7,7 +15,7 @@ export const css = `
 .fx-plugin-update-count {
   display: inline-flex; align-items: center; justify-content: center; flex: none; pointer-events: none;
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; font-variant-numeric: tabular-nums;
-  background: light-dark(#c72f43, #f88891); color: var(--fx-inverse); font-size: 11px; font-weight: 600;
+  background: var(--fx-plugin-updates); color: var(--fx-inverse); font-size: 11px; font-weight: 600;
 }
 .fx-nav-item .fx-plugin-update-count {
   position: absolute; right: 1px; top: 1px; height: 15px; min-width: 15px; padding: 0 4px; font-size: 10px;
@@ -36,9 +44,9 @@ export const css = `
 .fx-plugin-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-plugin-row { gap: 8px; font-size: 13px; }
 .fx-plugin-row svg { color: var(--fx-muted); }
-.fx-plugin-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: light-dark(#bcbcbf, #727682); flex: none; }
-.fx-plugin-dot.running { background: light-dark(#419a70, #61d698); }
-.fx-plugin-dot.pending { background: light-dark(#ca8421, #ecb456); }
+.fx-plugin-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--fx-plugin-stopped); flex: none; }
+.fx-plugin-dot.running { background: var(--fx-plugin-running); }
+.fx-plugin-dot.pending { background: var(--fx-plugin-pending); }
 .fx-plugin-empty { padding: 4px 9px 8px; color: var(--fx-muted); font-size: 12px; }
 .fx-plugins-page { overflow-wrap: anywhere; }
 .fx-plugin-install-card, .fx-plugin-impact {

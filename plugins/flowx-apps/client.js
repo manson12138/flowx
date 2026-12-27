@@ -17,7 +17,7 @@ const CSS = `
 .fx-apps-row { display: flex; align-items: center; gap: 14px; padding: 18px 0; }
 .fx-apps-row + .fx-apps-row { border-top: 1px solid var(--fx-border); }
 .fx-apps-icon { flex: none; width: 42px; height: 42px; object-fit: contain; }
-.fx-apps-icon[src="/api/apps/github/icon"] { background: #fff; border-radius: 50%; }
+.fx-apps-icon[src^="/api/apps/github/icon?"] { background: radial-gradient(circle closest-side, #fff 99%, transparent); }
 .fx-apps-info { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .fx-apps-info strong { font-size: 15px; font-weight: 600; }
 .fx-apps-info p { margin: 2px 0 0; font-size: 13px; }
@@ -70,6 +70,8 @@ function externalLink(href, label, style = '') {
 }
 
 function icon(src) {
+  // The desktop webview can cache the previous branch symbol for an hour.
+  if (src === '/api/apps/github/icon') src += '?v=6a9577cd'
   return h('img', { class: 'fx-apps-icon', src, alt: '' })
 }
 

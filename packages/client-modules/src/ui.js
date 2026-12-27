@@ -4,6 +4,27 @@ const SVG_NS = 'http://www.w3.org/2000/svg'
 // Sidebar rows supply label/value pairs lazily. The shell owns the single tooltip.
 export const titleDetails = new WeakMap()
 
+// Custom properties accept unknown functions, even when substituting them would
+// invalidate the whole declaration. Keep light-dark() behind a color feature test.
+export function themePalette(colors, scope = ':root') {
+  const entries = Object.entries(colors)
+  const declarations = choose => entries.map(([name, pair]) => `--fx-${name}: ${choose(pair)};`).join('\n')
+  const light = declarations(([value]) => value)
+  const dark = declarations(([, value]) => value)
+  const adaptive = declarations(([light, dark]) => `light-dark(${light}, ${dark})`)
+  // :where keeps all rules equally specific, including scoped theme previews.
+  return `
+    ${scope} { ${light} }
+    ${scope}:where([data-fx-theme="dark"]) { ${dark} }
+    @media (prefers-color-scheme: dark) {
+      ${scope}:where(:not([data-fx-theme="light"])) { ${dark} }
+    }
+    @supports (color: light-dark(black, white)) {
+      ${scope} { ${adaptive} }
+    }
+  `
+}
+
 export function groupBy(items, keyOf) {
   const groups = new Map()
   for (const item of items) {

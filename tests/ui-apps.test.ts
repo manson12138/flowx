@@ -1,6 +1,8 @@
 /// <reference lib="dom" />
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { hash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { setupClient, withoutMapGroupBy } from './dom.ts'
 
 function appsClient(t: TestContext) {
@@ -15,6 +17,20 @@ function appsClient(t: TestContext) {
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+
+test('GitHub uses the current official SVG in the Apps list and account sidebar', async t => {
+  const start = appsClient(t)
+  const icon = '/api/apps/github/icon'
+  const svg = readFileSync(new URL('../packages/app-github/src/icon.svg', import.meta.url))
+  const src = icon + '?v=' + hash('sha256', svg).slice(0, 8)
+  t.mock.method(globalThis, 'fetch', async () => Response.json([{
+    id: 'github', name: 'GitHub', category: '开发工具', icon, status: 'connected', view: 'github', label: '@demo',
+  }]))
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await flush()
+  assert.equal(find('.fx-apps-row img').getAttribute('src'), src)
+  assert.equal(find('.fx-apps-account img').getAttribute('src'), src)
+})
 
 test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a dialog without opening popups', async t => {
   withoutMapGroupBy(t)

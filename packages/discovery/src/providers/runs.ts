@@ -55,4 +55,3 @@ export async function run(ctx: Context, action: string, args: Args, approve: App
   } else throw new Error('Unsupported operation')
   return { runId, ok: true }
 }
-

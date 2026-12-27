@@ -43,7 +43,7 @@ const NODE_ICONS = {
     accent: 'M13.3 3h2.1l-4.7 18H8.6Z',
   },
   bash: {
-    color: 'light-dark(#41751f, #a9dc84)',
+    color: 'var(--fx-lime)',
     line: 'M5.5 4h13a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM7 9l3 3-3 3',
     accent: 'M12 14h5v2h-5Z',
   },

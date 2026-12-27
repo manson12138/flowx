@@ -142,4 +142,3 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
   const ok = ['completed', 'running', 'waiting', 'retry_wait'].includes(result.status)
   return { ...saved, saved: true, run: result, ok }
 }
-

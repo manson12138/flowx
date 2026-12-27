@@ -1,3 +1,5 @@
+import { themePalette } from '@flowx/client-modules/ui'
+
 export const inject = []
 
 export function apply(ctx) {
@@ -6,6 +8,9 @@ export function apply(ctx) {
 }
 
 const CSS = `
+${themePalette({
+  'codex-meter': ['#3178df', '#4b94ff'],
+})}
 .fx-codex { font-variant-numeric: tabular-nums; color: var(--fx-ink); }
 .fx-codex-head, .fx-codex-account, .fx-codex-line, .fx-codex-section {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -38,7 +43,7 @@ const CSS = `
 .fx-codex-line strong { color: var(--fx-ink); font-size: 17px; font-weight: 620; }
 .fx-codex-meter { margin: 8px 0; height: 7px; border-radius: 6px; overflow: hidden;
   background: color-mix(in srgb, var(--fx-blue) 15%, var(--fx-card)); }
-.fx-codex-meter > div { height: 100%; border-radius: inherit; background: light-dark(#3178df, #4b94ff); }
+.fx-codex-meter > div { height: 100%; border-radius: inherit; background: var(--fx-codex-meter); }
 .fx-codex-meter[data-low] > div { background: var(--fx-accent); }
 .fx-codex-line.fx-codex-caption { color: var(--fx-muted); font-size: 12px; font-weight: 400; gap: 4px; }
 .fx-codex-stats { border-top: 1px solid var(--fx-border); padding-top: 16px; margin-bottom: 0; gap: 14px; }

@@ -11,7 +11,7 @@ const css = `
   background:var(--fx-faint);
 }
 .fx-fest-switch::after { content:''; width:18px; height:18px; background:white; border-radius:50%; box-shadow:0 1px 3px #0003 }
-.fx-fest-switch[aria-checked=true] { background:light-dark(#207d5d, #218963) }
+.fx-fest-switch[aria-checked=true] { background:var(--fx-fest-switch) }
 .fx-fest-switch[aria-checked=true]::after { transform:translateX(18px) }
 .fx-fest-heading button:disabled, .fx-fest-preview button:disabled, .fx-fest-banner button:disabled { opacity:.55; cursor:default }
 .fx-fest-banner {

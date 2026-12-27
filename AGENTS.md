@@ -25,6 +25,7 @@
 
 ## 开发方式
 
+- 桌面版的[最低系统版本](src-tauri/tauri.conf.json)是 macOS 14.0，浏览器兼容性按 [Tauri 使用的系统 WebKit](https://v2.tauri.app/reference/webview-versions/#macos--ios)（Safari 17.0）检查。使用更新的 Web API 或 CSS 时保留可用的基础行为。[Safari 17.5 才支持 `light-dark()`](https://webkit.org/blog/15383/webkit-features-in-safari-17-5/)，主题色优先复用 `--fx-*` 或用共享的 `themePalette` 生成。改动主题时检查首屏、跟随系统、指定浅色和深色、弹窗与画布连线。
 - Node.js ≥26、pnpm（见 `package.json` 的 `packageManager`）。源码直接由 Node 原生 TS 执行，没有编译步骤。
 - 安装依赖：`pnpm install`（`.npmrc` 把 store/cache 放在 `.cache/`）。
 - 运行：`pnpm flowx`（读取仓库根 `flowx.config.json`），打印可直接访问的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。

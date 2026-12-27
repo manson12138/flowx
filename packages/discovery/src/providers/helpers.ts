@@ -26,4 +26,3 @@ export function preview(value: unknown, max = 1024) {
   const text = serialize(value)
   return text.length <= max ? value : { truncated: true, preview: text.slice(0, max) }
 }
-

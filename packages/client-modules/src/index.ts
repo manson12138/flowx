@@ -179,7 +179,8 @@ const openingStyle = `
 
 function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>, value: unknown): string {
   const theme = preferences.theme
-  const scheme = theme === 'light' || theme === 'dark' ? ` style="color-scheme: ${theme}"` : ''
+  const scheme = theme === 'light' || theme === 'dark' ? ` data-fx-theme="${theme}" style="color-scheme: ${theme}"` : ''
+  const darkColors = 'background: #0e0f12; color: #edeff3'
   const splash = manifest.splash && { ...manifest.splash, value }
   const json = JSON.stringify({ ...manifest, preferences, splash })
     .replaceAll('<', '\\u003c')
@@ -192,7 +193,15 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
   <head>
     <meta charset="utf-8" />
     <meta name="color-scheme" content="${splash ? 'dark' : 'light dark'}" />
-    <style>html { background: light-dark(#fff, #0e0f12) }${splash ? openingStyle : ''}</style>
+    <style>
+      html { background: #fff; color: #191a1d }
+      html:where([data-fx-theme="dark"]) { ${darkColors} }
+      @media (prefers-color-scheme: dark) { html:where(:not([data-fx-theme="light"])) { ${darkColors} } }
+      @supports (color: light-dark(black, white)) {
+        html { background: light-dark(#fff, #0e0f12); color: light-dark(#191a1d, #edeff3) }
+      }
+      ${splash ? openingStyle : ''}
+    </style>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script type="importmap">${importMap()}</script>
     ${splash ? `<link rel="modulepreload" href="${escapeHtml(splash.url)}" />` : ''}

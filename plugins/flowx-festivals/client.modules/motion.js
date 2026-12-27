@@ -1,8 +1,8 @@
 // All sprites share one timeline. Staggering lives inside each round so the
 // firework trails, their bursts and the other paired effects stay in sync.
 const roundMs = 2200
-const gold = 'light-dark(#d58a19, #ffda81)'
-const ice = 'light-dark(#669bc5, #dcf7ff)'
+const gold = 'var(--fx-fest-gold)'
+const ice = 'var(--fx-fest-ice)'
 const repeat = (count, shape) => Array.from({ length: count }, (_, i) =>
   `<g transform="rotate(${360 * i / count} 12 12)">${shape}</g>`).join('')
 const flake = repeat(6, '<path d="M12 12V1M8.8 3.5 12 6.4l3.2-2.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>')
@@ -29,8 +29,8 @@ const gear = repeat(8, '<rect x="10" y="1" width="4" height="4" rx=".7"/>') +
   '<circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="5"/>'
 const wheat = '<path d="M12 24V6" stroke="currentColor"/><ellipse cx="12" cy="4" rx="2" ry="4"/>' +
   [5, 10, 15].map(y => `<path d="M12 ${y + 6}q-7 0-7-7q6 1 7 7q7 0 7-7q-6 1-7 7"/>`).join('')
-const jade = 'light-dark(#36986d, #94dba9)'
-const silver = 'light-dark(#768999, #d5dfe8)'
+const jade = 'var(--fx-fest-jade)'
+const silver = 'var(--fx-fest-silver)'
 const glow = 'filter:drop-shadow(0 1px 4px #ff9d4377)'
 
 const between = (a, b) => a + Math.random() * (b - a)
@@ -98,12 +98,12 @@ function bridge({ draw, index, count, side }) {
   const t = Math.floor(index / 2) * 2 / count
   const x = 50 - side * (47 - t * 46)
   const y = 6 + 18 * (1 - t) ** 2
-  draw({ x, y, shape: glint, color: index % 3 ? 'light-dark(#9564c7, #ebc2ff)' : gold, size: between(6, 12) }, [
+  draw({ x, y, shape: glint, color: index % 3 ? 'var(--fx-fest-glint)' : gold, size: between(6, 12) }, [
     frame(0, 2, 0, 0, .2), frame(0, 0, .85, 28), frame(0, 0, .45, 55), frame(0, -1, 0, 90, .2),
   ])
   if (index < 2) {
     draw({ x, y, shape: `<g transform="translate(12) scale(${side} 1) translate(-12)">${magpie}</g>`,
-      color: 'light-dark(#464671, #c2c8ff)', size: 22 }, [
+      color: 'var(--fx-fest-magpie)', size: 22 }, [
       frame(0, 0, 0), frame(side * 16, -11, .86), frame(side * 32, -16, .86),
       frame(side * 45, -18, .86), frame(side * 45, -19, 0),
     ], .05, .97)
@@ -128,7 +128,7 @@ function scatter(amount, ...effects) {
 
 function fireworks(national, win, emit) {
   const radius = Math.min(130, win.innerWidth * .13, win.innerHeight * .18)
-  const colors = national ? ['#f3493d', gold, '#ff9150'] : [gold, '#f8b551', 'light-dark(#9f834d, #fff5d4)']
+  const colors = national ? ['#f3493d', gold, '#ff9150'] : [gold, '#f8b551', 'var(--fx-fest-spark)']
   for (const [x, y, launch] of [[13, 24, 0], [87, 18, .26]]) {
     emit({ x, y, size: 2, color: gold, css: 'height:32px;background:linear-gradient(currentColor,transparent)' },
       [frame(0, 32, 0), frame(0, 9, .9), frame(0, 0, 0)], launch, launch + .2)
@@ -163,7 +163,7 @@ const paper = breeze(ribbon, '#ef533c', 12)
 const scenes = {
   'new-year': (win, emit) => fireworks(false, win, emit),
   spring: scatter(14, rise(lantern, gold, 24, glow), spark, spark),
-  labour: scatter(14, breeze(gear, 'light-dark(#4f7796, #a1d6fc)', 16), rise(wheat, gold, 18), paper),
+  labour: scatter(14, breeze(gear, 'var(--fx-fest-gear)', 16), rise(wheat, gold, 18), paper),
   national: (win, emit) => fireworks(true, win, emit),
   christmas: scatter(26, breeze(flake, ice, 15), breeze(dot, ice, 5), breeze(dot, ice, 4)),
   eve: scatter(16, rise(redLamp, gold, 22, glow), paper, spark),

@@ -66,16 +66,18 @@ export function bot(token) {
     }
   }
 
-  async function sendText(chat_id, text, signal, reply_markup) {
+  async function sendText(chat_id, text, signal, reply_markup, onSent) {
     const chars = Array.from(text)
     if (!text.trim() || (reply_markup && chars.length > 4096)) throw new Error('请检查消息内容和长度')
     const messages = []
     for (let i = 0; i < chars.length; i += 4096) {
       const part = chars.slice(i, i + 4096).join('')
       if (!part.trim()) continue
-      messages.push(await call('sendMessage', {
+      const message = await call('sendMessage', {
         chat_id, text: part, reply_markup, link_preview_options: { is_disabled: true },
-      }, signal))
+      }, signal)
+      messages.push(message)
+      onSent?.(message, part)
     }
     return messages
   }
@@ -124,5 +126,6 @@ export async function upload(api, blobs, { messageType, text, path, filename }, 
   data.set('chat_id', chatId)
   data.set(photo ? 'photo' : 'document', new Blob([bytes], { type }), basename(name))
   if (text) data.set('caption', text)
-  return api.call(photo ? 'sendPhoto' : 'sendDocument', data, signal)
+  const message = await api.call(photo ? 'sendPhoto' : 'sendDocument', data, signal)
+  return { message, attachment: photo ? { images: [bytes] } : { filename: basename(name) } }
 }

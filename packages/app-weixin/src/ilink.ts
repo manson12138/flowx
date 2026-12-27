@@ -152,11 +152,13 @@ export function client(grant: Grant) {
     updates: (signal: AbortSignal, timeout: number) =>
       post<Updates>('getupdates', { get_updates_buf: fields.cursor || '' }, signal, timeout),
     sendBlocked: () => fields.context ? undefined : '请先在微信里给 ClawBot 发文字或图片，开启消息同步。',
-    async send(text: string, signal: AbortSignal, id: string = randomUUID()) {
+    async send(text: string, signal: AbortSignal, id: string = randomUUID(), onSent?: (id: string, text: string) => void) {
       const chars = Array.from(text)
       for (let i = 0; i < chars.length; i += 2000) {
-        const item = { type: 1, text_item: { text: chars.slice(i, i + 2000).join('') } }
-        await sendItem(item, signal, i ? randomUUID() : id)
+        const part = chars.slice(i, i + 2000).join('')
+        const messageId = i ? randomUUID() : id
+        await sendItem({ type: 1, text_item: { text: part } }, signal, messageId)
+        onSent?.(messageId, part)
       }
     },
     async sendImage(bytes: Buffer, signal: AbortSignal, id: string) {

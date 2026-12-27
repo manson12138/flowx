@@ -9,6 +9,7 @@
   "dependencies": {
     "@flowx/apps": "workspace:*",
     "@flowx/agent": "workspace:*",
+    "@flowx/discovery": "workspace:*",
     "@flowx/kernel": "workspace:*"
   }
 }

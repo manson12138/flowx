@@ -91,6 +91,15 @@ body {
 }
 #flowx-root { height: 100vh; width: 100vw; }
 button, input, textarea, select { font: inherit; color: inherit; }
+/* Dialog autofocus and restored focus can match :focus-visible even on click.
+   Keep focus in place, including for dialogs mounted directly under body. */
+:root:not([data-fx-keyboard]) :focus { outline: none; }
+:root[data-fx-keyboard] :is(input, textarea, select, .fx-dropdown):focus-visible {
+  outline: 2px solid var(--fx-blue); outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  :root:not([data-fx-keyboard]) :focus-visible { outline: 2px solid Highlight; }
+}
 :where(pre, code, kbd, samp) { font-family: var(--fx-mono); }
 button { cursor: pointer; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -396,7 +405,7 @@ ${storageStyles}
 }
 .fx-workflow-title svg { flex: none; }
 .fx-workflow-title:hover { background: var(--fx-panel-2); color: var(--fx-label); }
-.fx-workflow-title:focus-within { background: var(--fx-amber-bg); border-color: var(--fx-amber-line); color: var(--fx-amber); }
+.fx-workflow-title:focus-within { background: var(--fx-amber-bg); color: var(--fx-amber); }
 .fx-workflow-title input.fx-reading-title { max-width: none; }
 .fx-workflow-title:focus-within input { width: 180px; }
 .fx-save-status { flex: 0 0 auto; font-size: 12px; color: var(--fx-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -455,6 +464,19 @@ ${storageStyles}
 .fx-modal h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .fx-modal p { margin: 10px 0 0; color: var(--fx-label); white-space: pre-wrap; line-height: 1.65; }
 .fx-modal footer { display: flex; justify-content: end; gap: 8px; margin-top: 20px; }
+.fx-device { container-type: inline-size; }
+.fx-device p { color: var(--fx-muted); font-size: 14px; }
+.fx-device a { color: var(--fx-blue); }
+.fx-device code {
+  display: block; margin-top: 16px; padding: 24px 0; text-align: center; white-space: nowrap;
+  background: var(--fx-panel-2); border-radius: 12px; font-size: 15cqi; font-weight: 650;
+  line-height: 1.2; letter-spacing: .055em; text-indent: .055em; user-select: all; -webkit-user-select: all;
+}
+.fx-device:has(button:enabled:last-child) code { cursor: copy; }
+.fx-device footer button:last-child {
+  min-width: 7.5em; justify-content: center; background: var(--fx-ink); border-color: transparent; color: var(--fx-inverse);
+}
+.fx-device footer button:last-child:hover { background: var(--fx-primary-hover); }
 .fx-workflow-impact { margin: 16px 0; font-size: 14px; }
 .fx-workflow-impact strong { color: var(--fx-amber); }
 .fx-workflow-impact ul { margin: 8px 0; padding-left: 22px; max-height: min(28vh, 220px); overflow: auto; }
@@ -545,7 +567,8 @@ ${storageStyles}
 }
 .fx-node-heading { min-width: 0; flex: 1; }
 button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: inherit; }
-.fx-node:has(.fx-node-title:focus-visible) { outline: 3px solid var(--fx-purple); outline-offset: 3px; }
+:root[data-fx-keyboard] .fx-node:has(.fx-node-title:focus-visible) { outline: 3px solid var(--fx-purple); outline-offset: 3px; }
+.fx-node-title:focus { outline: none; }
 .fx-move-status, .fx-sr-only { position: absolute; margin: 0; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
 .fx-node-controls { border-block: 1px solid var(--fx-border); }
 .fx-node-controls summary { padding-block: 9px; font-weight: 550; cursor: pointer; }
@@ -727,7 +750,6 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
 .fx-run-wait { padding: 9px 10px; border: 1px solid var(--fx-amber-line); border-radius: 9px; background: var(--fx-amber-bg); display: flex; flex-direction: column; gap: 7px; }
 .fx-run-wait pre { margin: 0; max-height: 100px; overflow: auto; font-size: 10.5px; white-space: pre-wrap; }
 .fx-run-input { width: 100%; min-height: 54px; resize: vertical; background: var(--fx-input); border: 1px solid var(--fx-border); border-radius: 8px; padding: 7px 9px; font-family: var(--fx-mono); font-size: 11px; color: var(--fx-label); outline: none; }
-.fx-run-input:focus { border-color: var(--fx-focus); }
 
 .fx-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; line-height: 18px; background: var(--fx-tint); color: var(--fx-label); white-space: nowrap; }
 .fx-badge.completed { background: rgba(85, 201, 139, .13); color: var(--fx-green); }
@@ -812,7 +834,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
   padding: 0 13px; color: var(--fx-ink); font-size: 12.5px; outline: none;
 }
 .fx-search::placeholder { color: var(--fx-faint); }
-.fx-search:focus { border-color: var(--fx-focus); background: var(--fx-card); }
+.fx-search:focus { background: var(--fx-card); }
 .fx-side-scroll { overflow: auto; padding: 4px 16px 26px; display: flex; flex-direction: column; gap: 9px; min-height: 0; flex: 1; }
 .fx-group-label { margin: 13px 6px 3px; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--fx-faint); }
 .fx-group-label:first-child { margin-top: 4px; }
@@ -884,7 +906,6 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
   width: 100%; background: var(--fx-input); border: 1px solid var(--fx-border); border-radius: 9px; color: var(--fx-ink);
   padding: 8px 10px; font-size: 12px; outline: none;
 }
-.fx-input:focus, .fx-textarea:focus { border-color: var(--fx-focus); }
 button.fx-dropdown:not([hidden]) {
   display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; padding-inline-end: 14px;
 }
@@ -894,7 +915,6 @@ button.fx-dropdown:not([hidden]) {
   border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); color: var(--fx-muted);
 }
 .fx-dropdown[aria-expanded=true]::after { transform: rotate(225deg); margin-block-start: 3px; }
-button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid var(--fx-focus); outline-offset: 1px; }
 .fx-dropdown-list {
   position: fixed; z-index: 1000; padding: 4px; overflow-y: auto; overscroll-behavior: contain;
   border: 1px solid var(--fx-border-strong); border-radius: 11px; background: var(--fx-card);
@@ -1506,6 +1526,27 @@ function windowDrag(desktop, event) {
   action.catch(error => console.error('窗口操作失败', error))
 }
 
+function installFocusIndicators() {
+  const root = document.documentElement
+  const pointer = () => root.removeAttribute('data-fx-keyboard')
+  function keyboard(event) {
+    if (event.isComposing || event.metaKey || event.ctrlKey) return
+    if (event.key !== 'Tab') {
+      // Typing or moving the caret after a click is still text editing.
+      if (event.target.isContentEditable || event.target.matches?.('textarea, input:not([type=range])')) return
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ', 'F10'].includes(event.key)) return
+    }
+    root.toggleAttribute('data-fx-keyboard', true)
+  }
+  document.addEventListener('pointerdown', pointer, true)
+  document.addEventListener('keydown', keyboard, true)
+  return () => {
+    document.removeEventListener('pointerdown', pointer, true)
+    document.removeEventListener('keydown', keyboard, true)
+    pointer()
+  }
+}
+
 export function apply(ctx) {
   const root = document.getElementById('flowx-root')
   if (!root) throw new Error('missing #flowx-root')
@@ -1517,6 +1558,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     root.replaceChildren()
     const shell = el('div', 'fx-shell')
+    const disposeFocus = installFocusIndicators()
     const disposeTitleScroll = installTitleScroll(shell)
     const originalTitle = document.title
     const nav = el('aside', 'fx-shell-nav')
@@ -1963,6 +2005,7 @@ export function apply(ctx) {
       disposeResizer()
       clearTimeout(hidePreview)
       document.removeEventListener('keydown', dismissSidebar)
+      disposeFocus()
       disposeTitleScroll()
       disposeLayout()
       off()

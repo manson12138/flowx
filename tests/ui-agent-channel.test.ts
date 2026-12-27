@@ -1,0 +1,68 @@
+/// <reference lib="dom" />
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { boot, clientPlugin, installDom } from './dom.ts'
+import { sleep, waitFor } from './helpers.ts'
+
+test('workflow receipts merge with a loading channel, preserve approval and draft, and link to each run', async t => {
+  const restore = installDom()
+  let stream!: Stream
+  class Stream extends window.EventTarget {
+    constructor() { super(); stream = this }
+    close() {}
+    receipt(message: object) {
+      this.dispatchEvent(new window.MessageEvent('workflow-message', { data: JSON.stringify(message) }))
+    }
+  }
+  Object.assign(window, { EventSource: Stream })
+  const project = { id: 'p', name: 'flowx', bindings: {} }
+  const chat = { id: 'c', project: 'p', title: '微信', channel: '微信', connected: true, provider: 'fixture', mode: 'ask' }
+  const turn = { id: 't', chat: 'c', input: { text: '继续', images: [] }, items: [], status: 'running' }
+  const snapshot = Promise.withResolvers<Response>()
+  let loading = false
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [], channels: [chat],
+      providers: [{ id: 'fixture', name: 'Agent', modes: [{ id: 'ask', name: '只读' }] }] })
+    if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
+    if (url === '/api/agent/chats/c') { loading = true; return snapshot.promise }
+    throw Error(url)
+  })
+  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
+  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const shell = kernel.get('shell')
+  shell.navigate('agent', { project: 'p', chat: 'c' })
+  await waitFor(() => loading)
+  const source = { definitionId: 'report', workflowTitle: '天气通知', runId: 'first' }
+  const before = { chat: 'c', id: 1, created: Date.now(), direction: 'sent', afterTurn: null,
+    text: '早报', imageCount: 0, runs: [source] }
+  const incoming = { ...before, id: 2, direction: 'received', afterTurn: 't', text: '已收到' }
+  stream.receipt(before)
+  stream.receipt(incoming)
+  snapshot.resolve(Response.json({ turns: [turn], workflowMessages: [before],
+    requests: [{ id: 'r', title: '允许执行？', kind: 'command', detail: 'echo test' }] }))
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const rows = () => [...document.querySelectorAll('.ag-messages article')]
+  const request = await waitFor(() => find('.ag-request'))
+  assert.deepEqual(rows().map(row => row.querySelector('.ag-user,.ag-literal')?.textContent), ['早报', '继续', '已收到'])
+  const thread = find('.ag-messages')
+  thread.scrollTop = 142
+  const input = find('.ag-box textarea') as HTMLTextAreaElement
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '草稿')
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  const another = { definitionId: 'log', workflowTitle: '归档', runId: 'second' }
+  stream.receipt({ ...incoming, runs: [source, another] })
+  stream.receipt({ ...before, id: 3, chat: 'other', text: '跨会话' })
+  stream.receipt({ ...before, id: 4, afterTurn: 't', text: '<script>test</script>' })
+  await waitFor(() => rows().length === 4)
+  assert.equal(thread.scrollTop, 142)
+  assert.equal(find('.ag-request'), request)
+  assert.equal(input.value, '草稿')
+  assert.match(rows()[0].textContent!, /工作流发送 · 天气通知/)
+  assert.match(rows()[2].textContent!, /工作流收到 · 归档/)
+  assert.equal(rows()[3].querySelector('script'), null)
+  assert.match(rows()[3].textContent!, /<script>/)
+  assert.doesNotMatch(thread.textContent!, /跨会话/)
+  const navigate = t.mock.method(shell, 'navigate', () => {})
+  rows()[2].querySelectorAll('button')[1].click()
+  assert.deepEqual(navigate.mock.calls[0].arguments, ['main', { definitionId: 'log', runId: 'second' }])
+})

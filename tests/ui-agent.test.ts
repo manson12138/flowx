@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import assert from 'node:assert/strict'
+import { resolveObjectURL } from 'node:buffer'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
@@ -42,6 +43,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   let sent: any
   const replies: unknown[] = []
   const turn = { id: 'one', chat: 'c', status: 'running', input: { text: '测试', images: [] }, items: [] }
+  const toolRequests: string[] = []
+  const imageRequests: number[] = []
+  const toolResult = Promise.withResolvers<Response>()
+  const computerArgs = JSON.stringify({ code: 'await tab.title()', title: '检查插件市场' })
   const calls: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(url)
@@ -71,6 +76,27 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     }
     if (url === '/api/agent/chats/c/summary') return Response.json({ startedAt: 100000, messageCount: 17, lastMessageAt: 200000 })
     if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    if (url === '/api/agent/chats/c/tool-details') {
+      assert.equal(new Headers(init.headers).get('x-flowx-agent'), '1')
+      const data = JSON.parse(String(init.body))
+      assert.equal(data.turn, turn.id)
+      toolRequests.push(data.item)
+      if (data.item === 'search-tool') {
+        if (toolRequests.length === 1) return Response.json({}, { status: 503 })
+        return Response.json({ arguments: '{"query":"城市天气"}', result: '{"items":[{"id":"plugin:weather"}]}' })
+      }
+      assert.equal(data.item, 'computer')
+      if (toolRequests.length === 3) return Response.json({ arguments: computerArgs })
+      return toolResult.promise.then(response => response.clone())
+    }
+    if (url === '/api/agent/chats/c/tool-image') {
+      assert.equal(new Headers(init.headers).get('x-flowx-agent'), '1')
+      const data = JSON.parse(String(init.body))
+      assert.deepEqual(data, { turn: turn.id, item: 'computer', index: data.index })
+      imageRequests.push(data.index)
+      if (imageRequests.length === 1) return new Response(null, { status: 404 })
+      return new Response('image-' + data.index, { headers: { 'content-type': 'image/png' } })
+    }
     if (url === '/api/agent/chats/c/reply') {
       replies.push(JSON.parse(String(init.body)))
       return Response.json({ ok: true })
@@ -413,9 +439,100 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(unlabelled.querySelectorAll('[data-line]').length, 12)
   assert.equal(find('.ag-latest'), null)
   Reflect.deleteProperty(feed, 'scrollHeight')
+  const searchTool = { id: 'search-tool', type: 'activity', text: '搜索 Flowx 能力', status: 'completed',
+    tool: { name: 'flowx_runtime · flowx_search', input: '城市天气', durationMs: 0, detailsVersion: 1 } }
+  const cua = { id: 'computer', type: 'activity', text: '检查插件市场', status: 'inProgress',
+    tool: { name: 'cua_repl · js', detailsVersion: 1 } }
+  stream.send('turn', { turn: { ...turn, items: [searchTool, cua] }, requests: [] })
+  await click('.ag-group-toggle[aria-label="检查插件市场"]')
+  await wait('.ag-activity-row.active')
+  assert.equal(toolRequests.length, 0)
+  await click('.ag-activity-row[aria-label="搜索 Flowx 能力 · 城市天气"]')
+  assert.match((await wait('.ag-tool-details')).textContent!, /flowx_search.*城市天气/)
+  await click('.ag-tool-payload [aria-label="重试"]')
+  const args = await wait('pre[aria-label="调用参数"]')
+  assert.equal(args.textContent, '{\n  "query": "城市天气"\n}')
+  assert.match(find('pre[aria-label="返回结果"]')!.textContent!, /plugin:weather/)
+  await click('[aria-label="复制调用参数"]')
+  assert.equal((await wait('dialog.fx-modal textarea[readonly]') as HTMLTextAreaElement).value, args.textContent)
+  find('dialog.fx-modal button')!.click()
+  assert.match(find('.ag-panel footer')!.textContent!, /0 ms/)
+  const computerButton = find('.ag-activity-row.active')!
+  computerButton.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+  computerButton.focus()
+  assert.equal(window.getComputedStyle(computerButton).outlineStyle, 'none')
+  feed.scrollTop = 80
+  Object.defineProperty(feed, 'scrollHeight', { configurable: true, get: () =>
+    computerButton.getAttribute('aria-expanded') === 'true' ? 280 : 80 })
+  computerButton.click()
+  assert.match((await wait('.ag-activity:last-child .ag-tool-details')).textContent!, /cua_repl · js.*检查插件市场/)
+  const script = await wait('.ag-activity:last-child pre[aria-label="调用参数"]')
+  script.scrollTop = 35
+  assert.match(script.textContent!, /await tab.title/)
+  assert.equal(find('.ag-activity:last-child pre[aria-label="返回结果"]'), null)
+  const done = { ...cua, status: 'completed', tool: { ...cua.tool, durationMs: 1234, detailsVersion: 2 } }
+  stream.send('turn', { turn: { ...turn, items: [searchTool, done] }, requests: [] })
+  await wait('.ag-group-toggle[aria-label="已调用 2 次工具"]')
+  await wait('.ag-activity:last-child .ag-tool-payload [role=status]')
+  const toolOutput = '插件市场\n<img src="test"> <script>unsafe()</script>'
+  toolResult.resolve(Response.json({ arguments: computerArgs, result: toolOutput, imageCount: 2 }))
+  assert.equal((await wait('.ag-activity:last-child pre[aria-label="返回结果"]')).textContent, toolOutput)
+  assert.equal(find('.ag-tool-block img, .ag-tool-block script'), null)
+  assert.equal(find('.ag-activity:last-child pre[aria-label="调用参数"]'), script)
+  assert.equal(script.scrollTop, 35)
+  assert.deepEqual(toolRequests, ['search-tool', 'search-tool', 'computer', 'computer'])
+  assert.equal(document.activeElement, computerButton)
+  assert.equal(window.getComputedStyle(computerButton).outlineStyle, 'none')
+  assert.equal(feed.scrollTop, 80)
+  assert.match(find('.ag-activity:last-child footer')!.textContent!, /1.23 s.*成功/)
+  await click('.ag-activity:last-child [aria-label="复制返回结果"]')
+  assert.equal((await wait('dialog.fx-modal textarea[readonly]') as HTMLTextAreaElement).value, toolOutput)
+  find('dialog.fx-modal button')!.click()
+  assert.match(find('.ag-tool-images')!.textContent!, /媒体预览/)
+  assert.deepEqual(imageRequests, [])
+  const media = { name: 'flowx-media-preview', url: pathToFileURL('plugins/flowx-media-preview/client.js').href }
+  await kernel.updateModules([...plugins, media])
+  await click('[aria-label="重试加载工具截图 1"]')
+  const thumb = await wait('[aria-label="放大查看工具截图 1"]:enabled')
+  const firstUrl = thumb.querySelector('img')!.src
+  assert.equal(await resolveObjectURL(firstUrl)?.text(), 'image-0')
+  assert.deepEqual(imageRequests, [0, 1, 0])
+  thumb.focus()
+  thumb.click()
+  const viewer = await wait('dialog.fx-media-viewer[open]')
+  assert.equal(viewer.querySelector('img')!.src, firstUrl)
+  await click('[aria-label="原始尺寸"]')
+  await wait('.fx-media-stage.actual')
+  await click('[aria-label="下一张"]')
+  await wait('.fx-media-stage:not(.actual) img[alt="工具截图 2"]')
+  viewer.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+  await wait('.fx-media-stage img[alt="工具截图 1"]')
+  viewer.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await sleep(20)
+  assert.equal(viewer.isConnected, false)
+  assert.equal(document.activeElement, thumb)
+  assert.ok(document.documentElement.hasAttribute('data-fx-keyboard'))
+  thumb.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+  thumb.click()
+  await click('[aria-label="关闭预览"]')
+  await sleep(20)
+  assert.equal(document.activeElement, thumb)
+  assert.equal(window.getComputedStyle(thumb).outlineStyle, 'none')
+  assert.equal(feed.scrollTop, 80)
+  assert.equal(imageRequests.length, 3)
+  Reflect.deleteProperty(feed, 'scrollHeight')
+  computerButton.click()
+  await wait('.ag-activity:last-child [aria-expanded=false]')
+  assert.equal(resolveObjectURL(firstUrl), undefined)
+  assert.equal(document.querySelectorAll('.ag-panel').length, 1)
+  const stopped = { id: 'stopped', type: 'activity', text: 'cua_repl · js', status: 'inProgress' }
+  stream.send('turn', { turn: { ...turn, status: 'interrupted', items: [stopped] }, requests: [] })
+  await click('.ag-group-toggle[aria-label="已调用 1 次工具 · 1 项未成功"]')
+  await click('.ag-activity-row[aria-label="操作电脑 · 已停止"]')
+  assert.match((await wait('.ag-panel')).textContent!, /cua_repl · js.*stopped.*已停止/)
   const lookup = { id: 'lookup', type: 'activity', text: '管理工作流', status: 'failed', detail: '未找到节点' }
   stream.send('turn', { turn: { ...turn, items: [lookup] }, requests: [] })
-  ;(await wait('[aria-label="已调用 1 次工具 · 1 项未成功"]')).click()
+  await click('.ag-group-toggle[aria-expanded=false][aria-label="已调用 1 次工具 · 1 项未成功"]')
   ;(await wait('[aria-label="管理工作流 · 失败"]')).click()
   assert.equal((await wait('.ag-output pre')).textContent, '未找到节点')
   const activity = { id: 'command', type: 'activity', text: '/bin/zsh -lc "pnpm test"', action: { type: 'command' } }
@@ -533,6 +650,16 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   steps.click()
   await wait('.ag-process .ag-activity')
   assert.equal(document.querySelectorAll('.ag-message > button').length, 1)
+  stream.send('turn', { turn: { ...turn, status: 'completed', items: [done, { ...answer, text }] }, requests: [] })
+  await click('.ag-activity-row[aria-label="检查插件市场"]')
+  assert.match((await wait('.ag-tool-details')).textContent!, /cua_repl · js/)
+  assert.equal((await wait('pre[aria-label="返回结果"]')).textContent, toolOutput)
+  await click('[aria-label="放大查看工具截图 2"]:enabled')
+  await wait('dialog.fx-media-viewer[open]')
+  await kernel.updateModules(plugins)
+  await sleep(20)
+  assert.equal(find('.fx-media-viewer'), null)
+  assert.match(find('.ag-tool-images')!.textContent!, /媒体预览/)
   find('[data-nav="plugins"]')!.click()
   assert.equal(find('.ag-side'), null)
   assert.equal(stream.closed, true)

@@ -2,12 +2,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { GitHubSession } from '@flowx/app-github'
 import { HttpError } from '@flowx/server'
 import { defaultRepository } from './catalog.ts'
-import { blobId, digest, invalid, publication, type Metadata, type Snapshot } from './publication.ts'
+import { blobId, digest, invalid, publication, publicationFiles, type Metadata, type Snapshot, type TreeFile } from './publication.ts'
 
 const repo = 'repos/wwog/flowx'
 const root = defaultRepository.dir + '/'
 export const indexPath = root + 'index.jsonl'
-type TreeItem = { path: string; type: string; mode: string; sha: string; size: number }
 export type Submission = {
   id: string; author: number; name: string; version: string; fields: Metadata; source: string
   branch: string; fork?: string; number?: number; head?: string; pendingHead?: string
@@ -24,40 +23,25 @@ function stale(message = '市场、账号或文件已经变化，请重新检查
 }
 
 export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Metadata, active?: Submission) {
-  const { name, version, files, registrations } = snapshot
+  const { name, version, registrations } = snapshot
+  const account = await gh.request('user')
+  if (account.id !== gh.id || account.login !== gh.login || (active && (active.author !== gh.id || active.name !== name))) {
+    stale('GitHub 投稿账号已变化，请重新连接并检查')
+  }
   // The tree endpoint can echo its input commit ID. base_tree needs the actual tree object ID.
   const commit = await gh.request(repo + '/commits/main?per_page=1')
   const base = commit.sha
   const treeId = commit.commit.tree.sha
   const result = await gh.request(repo + '/git/trees/' + treeId + '?recursive=1')
   if (result.truncated) invalid('GitHub 返回的仓库文件列表不完整')
-  const tree: TreeItem[] = result.tree
+  const tree: TreeFile[] = result.tree
   const indexFile = tree.find(f => f.path === indexPath)
   if (!indexFile || indexFile.mode !== '100644' || indexFile.size > 1024 * 1024) invalid('官方市场索引不可用')
-  const blob = await gh.request(repo + '/git/blobs/' + indexFile.sha)
-  const bytes = Buffer.from(blob.content, 'base64')
-  if (blobId(bytes) !== indexFile.sha) invalid('市场索引内容不完整')
+  const read = async (sha: string) => Buffer.from((await gh.request(repo + '/git/blobs/' + sha)).content, 'base64')
+  const bytes = await read(indexFile.sha)
+  if (blobId(bytes) !== indexFile.sha || !Buffer.from(bytes.toString()).equals(bytes)) invalid('市场索引内容不完整')
   const { index, entry, previous } = publication(bytes.toString(), gh.id, snapshot, fields)
-  const prefix = root + name + '/'
-  const old = new Map<string, TreeItem>()
-  for (const f of tree) {
-    if (!f.path.startsWith(root)) continue
-    const dir = f.path.slice(root.length).split('/')[0]
-    if (dir.toLowerCase() !== name.toLowerCase()) continue
-    if (!previous || dir !== name) invalid('该市场目录已存在，不能覆盖')
-    if (f.type === 'tree') continue
-    if (!f.path.startsWith(prefix) || !['100644', '100755'].includes(f.mode)) invalid('市场插件含有特殊文件')
-    old.set(f.path.slice(prefix.length), f)
-  }
-  if (previous && !old.has('plugin.json')) invalid('已上架插件目录不完整')
-  const changes = files.map(({ path, data }) => {
-    const original = old.get(path)
-    old.delete(path)
-    const sha = blobId(data)
-    return { path, sha, previousSha: original?.sha || '', previousSize: original?.size || 0, mode: original?.mode || '100644', size: data.length,
-      action: !original ? '新增' : original.sha === sha ? '保留' : '修改' }
-  })
-  for (const [path, file] of old) changes.push({ path, action: '删除', sha: file.sha, previousSha: file.sha, previousSize: file.size, size: file.size, mode: file.mode })
+  const { prefix, changes } = await publicationFiles(snapshot, previous, tree, read)
   const title = (previous ? '更新' : '新增') + '插件 · ' + entry.title + ' ' + version
   const summary = Object.entries(registrations).filter(([, v]) => v.length).map(([k, v]) => '- ' + k + ' · ' + v.length)
   const body = ['## ' + name + ' · ' + version, entry.description, fields.types.join('、'), '投稿人 @' + gh.login,
@@ -120,13 +104,19 @@ async function fork(gh: GitHubSession, row: Submission, save: () => void, signal
 
 function verifyPull(pr: any, row: Submission) {
   if (pr.user.id !== row.author || pr.head.ref !== row.branch || pr.base.ref !== 'main' ||
-      pr.base.repo.full_name !== 'wwog/flowx' || (pr.head.repo && pr.head.repo.owner.id !== row.author)) {
+      pr.base.repo.full_name !== 'wwog/flowx' || ((pr.state === 'open' || pr.head.repo) && pr.head.repo?.owner.id !== row.author)) {
     stale('PR 的作者、分支或目标已更改，请前往 GitHub 核对')
   }
 }
 
 export async function publish(gh: GitHubSession, row: Submission, proposal: Proposal, snapshot: Snapshot,
   save: () => void, signal: AbortSignal) {
+  if (row.author !== gh.id || proposal.entry.maintainers[0] !== gh.id ||
+      row.name !== snapshot.name || proposal.entry.name !== row.name || proposal.prefix !== root + row.name + '/') stale()
+  const checkBase = async () => {
+    if ((await gh.request(repo + '/git/ref/heads/main')).object.sha !== proposal.base) stale()
+  }
+  await checkBase()
   const mark = (detail: string) => { row.detail = detail; save() }
   const pulls = repo + '/pulls'
   const head = gh.login + ':' + row.branch
@@ -151,8 +141,8 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
     if (change.action === '保留') continue
     const item = { path: proposal.prefix + change.path, type: 'blob', mode: change.mode }
     const data = files.get(change.path)
-    if (!data) tree.push({ ...item, sha: null })
-    else if (Buffer.from(data.toString()).equals(data) && !data.includes(0)) {
+    if (!data || blobId(data) !== change.sha) stale()
+    if (Buffer.from(data.toString()).equals(data) && !data.includes(0)) {
       tree.push({ ...item, content: data.toString() })
     } else {
       const result = await gh.request(git + '/blobs', { content: data.toString('base64'), encoding: 'base64' })
@@ -167,7 +157,7 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
     const commit = await gh.request(git + '/commits', { message: proposal.title, tree: next.sha, parents })
     row.pendingHead = commit.sha
     save()
-    if ((await gh.request(repo + '/git/ref/heads/main')).object.sha !== proposal.base) stale()
+    await checkBase()
     if (current) await gh.request(git + '/refs' + ref, { sha: commit.sha, force: false }, 'PATCH')
     else await gh.request(git + '/refs', { ref: 'refs' + ref, sha: commit.sha })
     row.head = commit.sha
@@ -176,8 +166,9 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
   mark(row.number ? '正在更新原 PR' : '正在创建 PR')
   const description = { title: proposal.title, body: proposal.body }
   const pr = row.number ? await gh.request(pulls + '/' + row.number, description, 'PATCH')
-    : await gh.request(pulls, { ...description, head, base: 'main' })
+    : await gh.request(pulls, { ...description, head, base: 'main', ...(target !== repo && { maintainer_can_modify: false }) })
   verifyPull(pr, row)
+  if (pr.head.sha !== row.head) stale('投稿分支已发生变化，请在 GitHub 核对')
   row.number = pr.number
   row.status = 'checking'
   mark('等待 GitHub 检查')

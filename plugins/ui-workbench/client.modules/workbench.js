@@ -164,6 +164,13 @@ export function createWorkbench(ctx) {
       if (!event.target.closest?.('.fx-workflow-menu')) closeWorkflowMenu(app)
     }
     listen(document, 'focusin', dismissMenu)
+    listen(root, 'mousedown', (_, event) => {
+      // WebKit can focus the enclosing <main> on press, dismissing the menu before click.
+      const button = event.target.closest?.('.fx-node-menu button:enabled, .fx-toolbar-group button:enabled')
+      if (!button || event.button !== 0) return
+      event.preventDefault()
+      button.focus({ preventScroll: true })
+    })
     listen(document, 'pointerdown', (app, event) => {
       if (event.target.closest?.('.fx-modal')) return
       dismissMenu(app, event)

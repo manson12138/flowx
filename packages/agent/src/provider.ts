@@ -1,4 +1,4 @@
-import type { DiscoverySession } from '@flowx/discovery'
+import type { DiscoveryCard, DiscoverySession } from '@flowx/discovery'
 import type { Disposer } from '@flowx/kernel'
 
 export interface Model {
@@ -53,11 +53,30 @@ export interface RuntimeMcp {
   writes: string[]
 }
 
+/** Display-only payload, fetched separately from the streamed transcript. */
+export interface ToolDetails {
+  arguments?: string
+  result?: string
+  /** Inline raster image data URLs in output order. null marks an unsupported source. */
+  images?: (string | null)[]
+}
+
 export interface Item {
   id: string
-  type: 'message' | 'activity' | 'plan'
+  type: 'message' | 'user' | 'activity' | 'plan' | 'card'
+  /** Non-blocking questions on an assistant message. Secret fields must use ask(). */
+  questions?: Question[]
+  card?: DiscoveryCard
   text: string
   detail?: string
+  /** Display-only metadata. Never include raw tool payloads or credentials. */
+  tool?: {
+    name: string
+    input?: string
+    result?: string
+    durationMs?: number
+    detailsVersion?: number
+  }
   status?: string
   phase?: 'commentary' | 'partial_answer' | 'final_answer'
   action?: {
@@ -72,6 +91,7 @@ export interface Question {
   id: string
   text: string
   options?: string[]
+  descriptions?: string[]
   secret?: boolean
 }
 
@@ -97,8 +117,12 @@ export interface Answer {
 
 export interface TurnSink {
   signal: AbortSignal
+  /** Offer text input for this running turn. Resolve only after the provider accepts it. */
+  setSteer?(send?: (text: string) => Promise<void>): void
+  /** Switch the reviewer for subsequent steps of this turn, leaving open requests intact. */
+  setAutoReview?(enable: () => Promise<void>): void
   session(id: string): void
-  item(item: Item): void
+  item(item: Item, details?: ToolDetails): void
   ask(request: Approval, signal: AbortSignal): Promise<Answer>
 }
 
@@ -167,15 +191,34 @@ export interface AgentChannel {
   spaceOwner?: string
   /** A display-safe reason the connected channel cannot send yet. */
   sendBlocked?(): string | undefined
-  send(text: string, signal: AbortSignal): Promise<void>
+  /** Return message IDs if the channel supports quoting a prompt. */
+  send(text: string, signal: AbortSignal): Promise<void | string[]>
 }
 
 export interface ChannelMessage {
   id: string
   text: string
+  /** Earliest known receipt time, before workflow routing or the ordinary message queue. */
+  receivedAt?: number
+  createdAt?: number
+  replyTo?: string
   onAccept?(): void
   /** Fetch attachments only after reserving the turn and recording the message ID. */
   loadImages?(signal: AbortSignal): Promise<string[]>
+}
+
+/** A connector receipt, separate from model input and private replies. */
+export interface ChannelWorkflowMessage {
+  id: string
+  action: 'sent' | 'received' | 'edited' | 'deleted'
+  runId: string
+  definitionId: string
+  workflowTitle?: string
+  text?: string
+  /** Existing local blob IDs or the bytes actually sent. */
+  images?: (string | Uint8Array)[]
+  filename?: string
+  attachmentError?: string
 }
 
 export interface AgentsService {
@@ -188,7 +231,10 @@ export interface AgentsService {
   attachChannel(chat: string, signal: AbortSignal, channel: AgentChannel): {
     received(messageId: string): boolean
     refresh(): void
-    receive(message: ChannelMessage): Promise<void>
+    recordWorkflowMessage(message: ChannelWorkflowMessage): void
+    /** Route a live private reply before queueing ordinary messages. Never replay a queued message as a decision. */
+    respond(message: ChannelMessage): boolean
+    receive(message: ChannelMessage, options?: { queued: boolean }): Promise<void>
   }
   sessions(query: SessionQuery): { chat: string; title: string; running: boolean; updated: number }[]
   call(input: AgentCall, origin: Omit<WorkflowOrigin, 'taskKey'>, signal: AbortSignal): Promise<{

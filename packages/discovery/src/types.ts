@@ -18,11 +18,20 @@ export interface DiscoverySession {
   signal: AbortSignal
 }
 
+/** A host-produced result, independent of provider tool events and assistant text. */
+export interface DiscoveryCard {
+  kind: string
+  id: string
+  title: string
+  data: Args
+}
+
 export interface SessionOptions {
   scope: 'summary' | 'read' | 'manage'
   signal: AbortSignal
   /** A provider has reviewed the exact call. Staged code still needs local approval. */
   reviewed?: boolean
+  present?(card: DiscoveryCard): void
   approve(title: string, detail: string, signal: AbortSignal): Promise<boolean>
 }
 

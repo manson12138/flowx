@@ -16,6 +16,8 @@ const send = (method, params, id) => {
   write({ id, method, params: { ...session, ...params } })
 }
 const complete = status => send('turn/completed', { turn: { status, id: session.turnId } })
+const weatherQuestion = { type: 'agentMessage', id: 'weather-questions', delivery: 'async', phase: 'final_answer',
+  text: '城市？\n渠道？\n- 微信\n- 邮件', questions: [{ title: '城市？', options: null }, { title: '渠道？', options: ['微信', '邮件'] }] }
 let initialized = false
 let threads = 0
 let released = 0
@@ -192,6 +194,29 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (config.model === 'no-history') write({ id, error: { message: 'unsupported' } })
     else reply({})
   }
+  if (method === 'turn/settings/update') {
+    assert.deepEqual(p, { ...session, approvalsReviewer: 'auto_review' })
+    assert.equal(config.sandbox, 'read-only')
+    reply({ status: option('review-failed') ? 'targetUnavailable' : 'applied' })
+  }
+  if (method === 'turn/steer') {
+    assert.equal(p.expectedTurnId, session.turnId)
+    const text = p.input[0].text
+    assert.deepEqual(p.input, [{ type: 'text', text, text_elements: [] }])
+    if (text === 'fail') {
+      write({ id, error: { message: 'invalid steer' } })
+      continue
+    }
+    reply({ turnId: session.turnId })
+    send('item/completed', { item: { type: 'userMessage', id: 'echo', content: p.input } })
+    if (text === '继续') {
+      send('item/completed', { item: { type: 'agentMessage', id: 'answer', phase: 'final_answer', text: '完成' } })
+      complete('completed')
+    } else {
+      send('item/completed', { item: weatherQuestion })
+      send('item/completed', { item: { type: 'agentMessage', id: 'received', text: '收到' } })
+    }
+  }
   if (method === 'turn/start') {
     assert.equal(p.threadId, session.threadId)
     assert.equal(p.effort, 'high')
@@ -202,7 +227,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     send('item/agentMessage/delta', { itemId: 'a', delta: 'hello' })
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
-    if (text === 'process info') {
+    if (text === 'questions' || text === 'finished questions') {
+      send('item/started', { item: weatherQuestion })
+      send('item/completed', { item: weatherQuestion })
+      if (text === 'finished questions') complete('completed')
+    } else if (text === 'reviewer') {
+      assert.equal(config.sandbox, 'read-only')
+      send('item/completed', { item: { type: 'agentMessage', id: 'reviewer', text: config.approvalsReviewer } })
+      complete('completed')
+    } else if (text === 'process info') {
       if (threads === 1) process.once('exit', () => writeFileSync(process.argv[1] + '.closed-' + process.pid, ''))
       const mcp = config.config['mcp_servers.flowx_runtime']
       const { tools } = await runtimeClient(mcp)
@@ -216,6 +249,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (text === 'show-history') {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(history) } })
       complete('completed')
+    } else if (text === 'tool details') {
+      const search = { id: 'search', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_search' }
+      send('item/started', { item: { ...search, arguments: { query: '天气', kind: 'plugin', token: 'private-input' } } })
+      const page = { total: 1, items: [{ id: 'plugin:weather', description: 'private-result', credential: { key: 'private-key' } }] }
+      send('item/completed', { item: { ...search, durationMs: 0, result: { content: [{ type: 'text', text: JSON.stringify(page) }] } } })
+      const computer = { id: 'cua', type: 'mcpToolCall', server: 'cua_repl', tool: 'js' }
+      send('item/started', { item: { ...computer, arguments: { title: '查看插件市场', code: 'private-code', timeout_ms: 5000 } } })
+      send('item/completed', { item: { ...computer, durationMs: 1234, result: { _meta: { key: 'private-meta' }, content: [
+        { type: 'image', mimeType: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' },
+        { type: 'text', text: 'private-page' },
+      ] } } })
+      send('item/completed', { item: { ...computer, id: 'next', status: 'failed',
+        arguments: { title: '检查安装状态', code: 'private-code' }, error: { message: '拒绝访问 Bearer private-token' } } })
+      send('item/completed', { item: { id: 'other', type: 'mcpToolCall', server: 'other', tool: 'flowx_search',
+        arguments: { query: 'private-query' }, appContext: { actionName: '查询目录' },
+        result: { content: [{ type: 'text', text: 'private-output' }], structuredContent: {
+          rows: [{ name: '城市天气', apiKey: 'private-key' }], count: 1,
+        } } } })
+      send('turn/completed', { turn: { status: 'completed', id: session.turnId, items: [computer] } })
     } else if (text === 'query tools') {
       await queryTools(config.config['mcp_servers.flowx_runtime'])
       send('item/completed', { item: { id: 'query', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_read' } })

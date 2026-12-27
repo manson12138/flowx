@@ -1,4 +1,4 @@
-import { h, workflowList } from './ui.js'
+import { apiRequest, h, workflowList } from './ui.js'
 
 let nextId = 0
 
@@ -113,4 +113,83 @@ export function copyModal(owner, text, title = '复制内容') {
   input.readOnly = true
   input.rows = text.includes('\n') ? 8 : 2
   return confirmModal(owner, { title, message: '无法写入剪贴板，请手动复制下方内容。', input })
+}
+
+// Reserve the tab in the click handler, before the device-code request can
+// consume the browser's user activation. Desktop launches via the local host.
+export async function deviceCodeModal({ id, name }, desktop, signal) {
+  signal.throwIfAborted()
+  const tab = desktop ? null : window.open('about:blank', '_blank')
+  if (tab) tab.opener = null
+  const connecting = new AbortController()
+  const post = (action, body, signal) => apiRequest('/apps/' + id + '/' + action, {
+    method: 'POST', headers: { 'x-flowx-apps': '1' }, body, signal,
+  })
+  let ticket, navigated = false, cancelled = false, wake
+  const cancel = () => {
+    cancelled = true
+    connecting.abort()
+    if (!navigated) tab?.close()
+    dialog.close()
+    wake?.()
+  }
+  const title = 'fx-device-' + ++nextId
+  const hint = h('p', { id: title + '-hint', role: 'status', text: '正在获取一次性代码…' })
+  const code = h('code', { text: '····-····' })
+  const copy = h('button', { type: 'button', class: 'fx-btn', disabled: true, text: '复制代码' })
+  const dialog = h('dialog', { class: 'fx-modal fx-device', 'aria-labelledby': title, 'aria-describedby': hint.id,
+    onCancel: event => { event.preventDefault(); cancel() } },
+    h('h2', { id: title, text: '连接 ' + name }), hint, code,
+    h('footer', {}, h('button', { type: 'button', class: 'fx-btn', text: '取消授权', onClick: cancel }), copy))
+  document.body.append(dialog)
+  dialog.showModal()
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const login = await post('connect', desktop ? { openBrowser: true } : {}, connecting.signal)
+    ticket = login.ticket
+    if (!cancelled) {
+      if (tab && !tab.closed) {
+        tab.location.replace(login.url)
+        navigated = true
+      }
+      hint.textContent = '请在 ' + name + ' 输入一次性代码'
+      if (!desktop && !navigated) {
+        hint.replaceChildren('请在 ', h('a', { text: name, href: login.url, target: '_blank', rel: 'noopener noreferrer' }), ' 输入一次性代码')
+      }
+      code.textContent = login.userCode
+      copy.disabled = false
+      copy.setAttribute('aria-live', 'polite')
+      copy.focus({ preventScroll: true })
+      code.onclick = copy.onclick = async () => {
+        try {
+          await window.navigator.clipboard.writeText(login.userCode)
+          copy.textContent = '已复制'
+        } catch {
+          if (!dialog.open) return
+          window.getSelection()?.selectAllChildren(code)
+          copy.textContent = '请手动复制'
+        }
+      }
+    }
+    for (;;) {
+      const result = await post('authorization', { ticket, cancel: cancelled })
+      if (result.status !== 'pending') {
+        ticket = undefined
+        return result
+      }
+      if (!cancelled) await new Promise(resolve => {
+        const timer = setTimeout(resolve, 1000)
+        wake = () => { clearTimeout(timer); resolve() }
+      })
+    }
+  } catch (error) {
+    if (cancelled) return { status: 'cancelled' }
+    throw error
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    if (ticket) post('authorization', { ticket, cancel: true }).catch(() => {})
+    if (!cancelled && !navigated) tab?.close()
+    if (dialog.open) dialog.close()
+    dialog.remove()
+  }
 }

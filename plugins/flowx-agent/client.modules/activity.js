@@ -1,5 +1,5 @@
-import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
-import { button, Copy, icon } from './ui.js'
+import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { api, button, Copy, icon, PreviewContext, previewImages } from './ui.js'
 
 // Only simplify the shell wrapper for display. Approval always shows the original request.
 const shell = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-(?:lc|c)\s+([\s\S]+)$/
@@ -15,6 +15,7 @@ function displayCommand(text) {
 
 // Historical snapshots only have text, status and output.
 function activityType(item) {
+  if (item.tool) return 'tool'
   return item.action?.type ?? (shell.test(item.text) ? 'command' : 'tool')
 }
 
@@ -37,7 +38,14 @@ function summary(item, active, plain) {
     case 'web': return ['web', active ? '正在搜索网页 ' : '已搜索网页 ', text]
     case 'edit': return ['new', active ? '正在编辑 ' : '已编辑 ', text, true]
     case 'image': return ['book', active ? '正在查看图片 ' : '已查看图片 ', text]
-    default: return [text.startsWith('搜索 ') ? 'web' : 'tool', text]
+    default: {
+      const name = item.tool?.name ?? text
+      if (name === 'cua_repl · js' || name === 'cua_repl · js_reset') {
+        const fallback = name.endsWith('js_reset') ? '重置电脑操作环境' : '操作电脑'
+        return ['laptop', text === name ? fallback : text]
+      }
+      return [text.startsWith('搜索 ') ? 'search' : 'tool', text, item.tool?.input && ' · ' + item.tool.input]
+    }
   }
 }
 
@@ -52,26 +60,27 @@ const counts = {
   tool: n => '调用 ' + n + ' 次工具',
 }
 
-function groupSummary(items) {
+function groupSummary(items, running) {
   const total = new Map()
   let failed = 0
   for (const item of items) {
     const type = activityType(item)
     const amount = type === 'read' ? item.action.path?.split('\n').length || 1 : 1
     total.set(type, (total.get(type) || 0) + amount)
-    if (item.exitCode || ['failed', 'declined', 'stopped', 'interrupted'].includes(item.status)) failed++
+    if (item.exitCode || ['failed', 'declined', 'stopped', 'interrupted'].includes(item.status)
+        || (!running && item.status === 'inProgress')) failed++
   }
   const text = Array.from(total, ([type, n]) => counts[type](n)).join('、')
   return '已' + text + (failed ? ' · ' + failed + ' 项未成功' : '')
 }
 
-export function ActivityGroup({ items, current, pending, running }) {
+export function ActivityGroup({ items, current, pending, turn, running }) {
   const [open, toggle] = useState(false)
   const item = current ?? items.at(-1)
   const active = !!current && !pending
   const [glyph, label, target] = summary(item, active, false)
   let text
-  if (!current) text = groupSummary(items)
+  if (!current) text = groupSummary(items, running)
   else if (pending) text = pending.questions ? '等待你的回答' : '等待批准'
   else if (glyph === 'terminal') text = '正在运行命令'
   else text = label + (target || '')
@@ -82,7 +91,7 @@ export function ActivityGroup({ items, current, pending, running }) {
       icon(open ? 'down' : 'right', 13),
     ], { className: 'ag-group-toggle', 'aria-expanded': open }),
     open && h('div', { className: 'ag-process' }, items.map(entry =>
-      h(Activity, { key: entry.id, item: entry, running, waiting: running && pending?.itemId === entry.id }))))
+      h(Activity, { key: entry.id, item: entry, turn, running, waiting: running && pending?.itemId === entry.id }))))
 }
 
 function Output({ text }) {
@@ -99,19 +108,80 @@ function Output({ text }) {
     h(Copy, { text, label: '复制输出' }))
 }
 
-function Panel({ item, command, status }) {
+function pretty(text) {
+  if (text?.startsWith('{') || text?.startsWith('[')) {
+    try { return JSON.stringify(JSON.parse(text), null, 2) } catch { /* Plain text. */ }
+  }
+  return text
+}
+
+function ToolBlock({ label, text, children }) {
+  if (text == null && !children) return null
+  return h('section', { className: 'ag-tool-block' },
+    h('header', null, label, text != null && h(Copy, { text, label: '复制' + label })),
+    children,
+    text != null && h('pre', { tabIndex: 0, 'aria-label': label }, text || '（空字符串）'))
+}
+
+function ToolPayload({ chat, turn, item, version, error }) {
+  const Preview = useContext(PreviewContext)
+  const [loaded, setLoaded] = useState(null)
+  const [failed, fail] = useState(false)
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    let live = true
+    fail(false)
+    api('/chats/' + encodeURIComponent(chat) + '/tool-details', { turn, item }).then(data => {
+      if (live) setLoaded({ version, args: pretty(data.arguments), result: pretty(data.result),
+        images: previewImages(chat, 'tool-image', { turn, item }, '工具截图', data.imageCount), omitted: data.omittedImages })
+    }).catch(() => { if (live) fail(true) })
+    return () => { live = false }
+  }, [chat, turn, item, version, attempt])
+
+  // Keep the argument block (including its scroll position) while the result arrives.
+  return h('div', { className: 'ag-tool-payload' },
+    h(ToolBlock, { label: '调用参数', text: loaded?.args }),
+    h(ToolBlock, { label: '返回结果', text: loaded?.result ?? (failed || loaded?.version === version ? error : undefined) },
+      !!(loaded?.images.length || loaded?.omitted) && h('div', { className: 'ag-tool-images' },
+        !!loaded.images.length && (Preview ? h(Preview, { images: loaded.images }) : '启用「媒体预览」插件可查看图片'),
+        !!loaded.omitted && h('div', null, loaded.omitted + ' 张图片未保存'))),
+    failed ? h('div', { role: 'alert' }, '无法加载工具详情', button('重试', () => retry(attempt + 1)))
+      : loaded?.version !== version && h('div', { role: 'status' }, '正在加载工具详情…'))
+}
+
+function ToolDetails({ item }) {
+  const { tool, text } = item
+  const name = tool?.name ?? text
+  const fields = [
+    ['工具', name],
+    ['操作', text !== name && text],
+    ['目标', tool?.input],
+    ['结果', !tool?.detailsVersion && tool?.result],
+    ['调用 ID', item.id],
+  ]
+  return h('dl', { className: 'ag-tool-details' }, fields.flatMap(([key, value]) =>
+    value ? [h('dt', { key }, key), h('dd', { key: key + '-value' }, value)] : []))
+}
+
+function Panel({ item, turn, command, status }) {
   const [full, expand] = useState(false)
+  const ms = item.tool?.durationMs
   return h('div', { className: 'ag-panel' },
+    activityType(item) === 'tool' && h(ToolDetails, { item }),
+    !command && item.action && !item.detail && h('header', null, item.text),
     command && h('header', null, 'Shell'),
     command && h('div', { className: 'ag-command' },
       button(full ? '收起命令' : '展开命令', () => expand(!full),
         h('span', null, h('span', null, '$ '), command), { 'aria-expanded': full }),
       h(Copy, { text: command, label: '复制命令' })),
-    item.detail && h(Output, { text: item.detail }),
-    h('footer', null, status === '成功' && icon('check', 13), status))
+    item.tool?.detailsVersion
+      ? h(ToolPayload, { chat: turn.chat, turn: turn.id, item: item.id, version: item.tool.detailsVersion, error: item.detail })
+      : item.detail && h(Output, { text: item.detail }),
+    h('footer', null, ms != null && (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s'),
+      status === '成功' && icon('check', 13), status))
 }
 
-export function Activity({ item, running, waiting }) {
+export function Activity({ item, turn, running, waiting }) {
   const [open, toggle] = useState(false)
   const active = running && !waiting && item.status === 'inProgress'
   const status = waiting ? '等待批准' : active ? '正在运行' : item.status === 'declined' ? '已拒绝'
@@ -121,18 +191,17 @@ export function Activity({ item, running, waiting }) {
   const [glyph, label, target, file] = summary(item, active, showStatus)
   const command = ['read', 'list', 'search', 'command'].includes(item.action?.type) || glyph === 'terminal'
     ? displayCommand(item.text) : null
-  const detail = command || item.detail
   const row = [
     icon(glyph, 16),
     h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, label,
       target && h('span', { className: file ? 'ag-file' : undefined }, target)),
     showStatus && h('span', { className: 'ag-result' }, status),
-    detail && h('span', { className: 'ag-chevron' }, icon('down', 14)),
+    h('span', { className: 'ag-chevron' }, icon('down', 14)),
   ]
   const className = 'ag-activity-row' + (active ? ' active' : '')
+  const title = label + (target || '')
   return h('div', { className: 'ag-activity' },
-    detail ? button(label + (target || '') + (showStatus ? ' · ' + status : ''), () => toggle(!open), row,
-      { className, 'aria-expanded': open, title: item.action?.path || command || item.text })
-    : h('div', { className, title: item.text }, ...row),
-    open && h(Panel, { item, command, status }))
+    button(title + (showStatus ? ' · ' + status : ''), () => toggle(!open), row,
+      { className, 'aria-expanded': open, title: item.action?.path || command || title }),
+    open && h(Panel, { item, turn, command, status }))
 }

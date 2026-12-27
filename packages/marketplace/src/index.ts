@@ -8,6 +8,12 @@ import { defaultRepository, repositoryInput, type Repository } from './catalog.t
 import { catalog, snapshotCatalog, withRepository, type Catalog } from './repository.ts'
 import { MarketUpdates } from './updates.ts'
 
+declare module '@flowx/kernel' {
+  interface Context {
+    marketplaceSearch?: (query: string, signal: AbortSignal) => ReturnType<MarketUpdates['search']>
+  }
+}
+
 function body(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'BAD_REQUEST', '请提交 JSON 对象')
   return value as Record<string, unknown>
@@ -38,6 +44,8 @@ export function apply(ctx: Context, config: unknown) {
   const notify = () => ctx.emit('flowx/client-invalidate', 'marketplace')
   const updates = new MarketUpdates(ctx.storage,
     (repo, signal, previous) => catalog(repo, configDir, signal, previous), notify)
+  ctx.provide('marketplaceSearch', (query: string, signal: AbortSignal) =>
+    updates.search(repositories, query, operation(signal)))
   submissions(ctx, installer, dataDir, updates, lifetime.signal)
   ctx.on('flowx/plugins-changed', notify)
   const check = () => updates.check(repositories(), lifetime.signal)

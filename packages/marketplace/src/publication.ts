@@ -5,7 +5,7 @@ import { dirname, extname, join } from 'node:path'
 import { probePlugin, validatePluginDirectory } from '@flowx/host'
 import { isNewer, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, registrations, validVersion } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
-import { parseIndex } from './catalog.ts'
+import { defaultRepository, parseIndex, type Listing } from './catalog.ts'
 import { imageTypes } from './repository.ts'
 
 export type File = { path: string; data: Buffer }
@@ -108,26 +108,73 @@ export type Snapshot = ReturnType<typeof inspectFiles>
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const blobId = (bytes: Buffer) => createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex')
 
+// Only the unique account recorded in the trusted index can issue a new release.
+export function submissionAuthor(entry: Listing) {
+  return entry.maintainers?.length === 1 ? entry.maintainers[0] : undefined
+}
+
 export function publication(before: string, author: number, snapshot: Snapshot, fields: Metadata) {
   const { name, version, icons } = snapshot
+  if (!Number.isSafeInteger(author) || author <= 0) invalid('无法确认 GitHub 投稿账号')
   const list = parseIndex(before)
   const old = list.find(item => item.name === name)
   if (list.some(p => p.name !== name && [p.name, p.dir.split('/')[0]].some(v => v.toLowerCase() === name.toLowerCase()))) {
     invalid('市场已有同名插件或目录')
   }
-  if (old && (!old.maintainers?.includes(author) || old.dir !== name)) invalid('当前 GitHub 账号不是该插件的登记维护者')
+  if (old && submissionAuthor(old) !== author) {
+    throw new HttpError(403, 'PLUGIN_AUTHOR_MISMATCH', '只有首次投稿的 GitHub 账号可以升级此插件，请核对原投稿人')
+  }
+  if (old && (old.dir !== name || !old.version || !validVersion(old.version))) invalid('市场登记的目录或版本无效，无法升级')
   if (old && !isNewer(version, old.version || '')) invalid('更新版本必须高于市场版本 ' + old.version)
   const { title, description, types, image } = metadata(fields)
   if (!title || !description) invalid('请填写展示名称和简介')
   if (image && !icons.includes(image)) invalid('请选择插件目录内不超过 256 KiB 的有效图片')
   const entry = { name, title, version, description, dir: name, ...(image && { image: name + '/' + image }),
-    ...(types.length && { types }), ...(old?.banner && { banner: old.banner }), maintainers: old?.maintainers || [author] }
+    ...(types.length && { types }), ...(old?.banner && { banner: old.banner }), maintainers: [author] }
   const line = JSON.stringify(entry)
   const index = old ? before.split('\n').map(row => row.trim() && JSON.parse(row).name === name ? line : row).join('\n')
     : before + (before && !before.endsWith('\n') ? '\n' : '') + line + '\n'
   if (Buffer.byteLength(index) > 1024 * 1024) invalid('市场索引超过 1 MiB')
   parseIndex(index)
   return { index, entry, previous: old?.version || '' }
+}
+
+export type TreeFile = { path: string; mode: string; sha: string; size: number }
+
+// Compare with main, never with the fork or a previous revision of the PR.
+export async function publicationFiles(snapshot: Snapshot, previous: string, tree: TreeFile[],
+  read: (sha: string) => Buffer | Promise<Buffer>) {
+  const root = defaultRepository.dir + '/'
+  const { name, files } = snapshot
+  const prefix = root + name + '/'
+  const old = new Map<string, TreeFile>()
+  for (const item of tree) {
+    if (!item.path.startsWith(root)) continue
+    const dir = item.path.slice(root.length).split('/')[0]
+    if (dir.toLowerCase() !== name.toLowerCase()) continue
+    if (!previous || dir !== name) invalid('该市场目录已存在，不能覆盖')
+    if (item.mode === '040000') continue
+    if (!item.path.startsWith(prefix) || !['100644', '100755'].includes(item.mode)) invalid('市场插件含有特殊文件')
+    old.set(item.path.slice(prefix.length), item)
+  }
+  if (previous) {
+    const manifest = old.get('plugin.json')
+    if (!manifest || manifest.size > MAX_UPLOAD_BYTES) invalid('已上架插件目录不完整')
+    const bytes = await read(manifest.sha)
+    if (blobId(bytes) !== manifest.sha) invalid('市场原清单内容不完整')
+    let original
+    try { original = JSON.parse(bytes.toString()) } catch { invalid('市场原清单格式无效') }
+    if (original?.name !== name || original.version !== previous) invalid('市场原清单与索引不一致，无法升级')
+  }
+  const changes = files.map(({ path, data }) => {
+    const original = old.get(path)
+    old.delete(path)
+    const sha = blobId(data)
+    return { path, sha, previousSha: original?.sha || '', previousSize: original?.size || 0,
+      mode: original?.mode || '100644', size: data.length, action: !original ? '新增' : original.sha === sha ? '保留' : '修改' }
+  })
+  if (old.size) invalid('升级不能删除或重命名已上架文件，请补齐原文件：' + [...old.keys()].slice(0, 3).join('、'))
+  return { prefix, changes }
 }
 
 export async function syntaxCheck(snapshot: Snapshot) {

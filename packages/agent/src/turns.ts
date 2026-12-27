@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type { eventStream } from '@flowx/server'
+import type { BlobStore } from '@flowx/blobs'
+import { HttpError, type eventStream } from '@flowx/server'
 import type { agentStore, Chat, Turn, TurnInput } from './store.ts'
-import type { AgentChannel, ChannelMessage, Answer, Approval, Item, TurnSink } from './provider.ts'
+import type { ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
+import type { channelDialog, Request } from './channel-dialog.ts'
+import { storeDetails, type StoredDetails } from './tool-images.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
 
-type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: string }
 interface Active {
   entry: Chat
   done: Promise<void>
@@ -12,7 +14,10 @@ interface Active {
   launch(): void
   turn: Turn
   controller: AbortController
+  steer?(text: string): Promise<void>
+  question?: Request & { async: true }
   pending: Map<string, { request: Request; reply(answer: Answer): void }>
+  pendingDetails: Map<string, StoredDetails>
   finish(error?: string): void
 }
 
@@ -21,14 +26,16 @@ export interface TurnOptions {
   origin?: TaskOrigin
   message?: ChannelMessage
   direct?: boolean
-  notify?: AgentChannel['send']
+  dialog?: ReturnType<typeof channelDialog>
 }
 
 export function requests(job?: Active) {
-  return job ? Array.from(job.pending.values(), p => p.request) : []
+  const list = job ? Array.from(job.pending.values(), p => p.request) : []
+  if (job?.question) list.push(job.question)
+  return list
 }
 
-export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType<typeof eventStream>) {
+export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType<typeof eventStream>, blobs: () => BlobStore | undefined) {
   const active = new Map<string, Active>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
   const grants = new Map<string, { provider: string; project: string; keys: Set<string> }>()
@@ -70,6 +77,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const done = Promise.withResolvers<void>()
     // Provider deltas replace an item by id without disturbing transcript order.
     const items = new Map<string, Item>()
+    const pendingDetails = new Map<string, StoredDetails>()
     const turn: Turn = {
       id: randomUUID(), chat: entry.id, status: origin ? 'queued' : 'running',
       get items() { return Array.from(items.values()) },
@@ -79,17 +87,37 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const running = () => turn.status === 'running' && !signal.aborted
     store.start(entry, turn, input, origin, options.message?.id)
     let timer: NodeJS.Timeout | undefined
+    let sending = false
     let messageAt: number | undefined
+    let autoReview: (() => Promise<void>) | undefined
+    function syncDialog() {
+      if (!options.dialog) return
+      const first = job.pending.values().next().value
+      if (first && running()) {
+        options.dialog.update({ turn: turn.id, ...first, autoReview: first.request.questions ? undefined : autoReview })
+        return
+      }
+      const request = job.question
+      if (request && ((job.steer && running()) || turn.status === 'completed')) {
+        const steer = job.steer
+        options.dialog.update({ turn: turn.id, request, reply: steer && (answer =>
+          steer(request.questions!.map(q => q.text + ' ' + answer.answers[q.id]).join('\n'))) })
+      } else options.dialog.update()
+    }
     function flush(refresh = false) {
       clearTimeout(timer)
       timer = undefined
-      store.save(turn, messageAt)
+      store.save(turn, messageAt, pendingDetails)
+      pendingDetails.clear()
       messageAt = undefined
       send('turn', { turn, requests: requests(job) })
-      if (refresh) send('refresh')
+      if (refresh) {
+        syncDialog()
+        send('refresh')
+      }
     }
     const job: Active = {
-      turn, controller, pending: new Map(), entry, origin, done: done.promise,
+      turn, controller, pending: new Map(), pendingDetails, entry, origin, done: done.promise,
       launch() {
         if (turn.status === 'queued') {
           turn.status = 'running'
@@ -102,6 +130,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (turn.status !== 'running' && turn.status !== 'queued') return
         turn.status = signal.aborted ? 'interrupted' : error ? 'failed' : 'completed'
         if (turn.status === 'failed') turn.error = error
+        job.steer = undefined
+        const last = turn.items.findLast(i => i.type === 'user' || i.type === 'message')
+        if (!options.dialog || turn.status !== 'completed' || last?.id !== job.question?.itemId) job.question = undefined
+        turn.steerable = false
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
         active.delete(entry.id)
         flush(true)
@@ -110,26 +142,81 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       },
     }
     signal.addEventListener('abort', () => {
+      options.dialog?.update()
       if (turn.status === 'queued') job.finish()
     }, { once: true })
     const sink: TurnSink = {
       signal,
+      setAutoReview(enable) {
+        if (!options.dialog || !running() || entry.mode === 'auto') return
+        autoReview = async () => {
+          await enable()
+          if (!running()) throw new Error('轮次已结束')
+          store.channelMode(entry.id, 'auto')
+          entry.mode = 'auto'
+          grants.delete(entry.id)
+          autoReview = undefined
+          flush(true)
+        }
+      },
+      setSteer(send) {
+        if (!running() || origin || options.direct) return
+        turn.steerable = !!send
+        job.steer = send && (async text => {
+          if (!running() || sending) throw new HttpError(409, 'BUSY', '请等待当前消息发送完成')
+          const question = job.question
+          const position = items.size
+          sending = true
+          try {
+            await send(text)
+            if (!running()) throw new Error('Turn ended')
+          } catch {
+            throw new HttpError(409, 'STEER_FAILED', '未能确认补充消息已送达，请核对当前对话后重试')
+          } finally { sending = false }
+          if (job.question === question) job.question = undefined
+          // A provider may deliver its answer in the same read as the steer
+          // acknowledgement. Commit the user text at its submission position.
+          const later = items.size === position ? [] : [...items].slice(position)
+          sink.item({ type: 'user', id: randomUUID(), text })
+          for (const [id, item] of later) {
+            items.delete(id)
+            items.set(id, item)
+          }
+          flush(true)
+        })
+        if (send) flush()
+      },
       session(id) {
         if (running()) store.session(entry.id, id)
       },
-      item(item) {
+      item(item, details) {
         if (turn.status !== 'running') return
+        const previous = items.get(item.id)
         // An interrupted provider may still report how an existing tool stopped.
-        if (signal.aborted && (item.type !== 'activity' || items.get(item.id)?.status !== 'inProgress')) return
-        if (item.type === 'message' && item.text && item.text !== items.get(item.id)?.text) messageAt = Date.now()
+        if (signal.aborted && (item.type !== 'activity' || previous?.status !== 'inProgress')) return
+        if ((item.type === 'message' || item.type === 'user') && item.text && item.text !== previous?.text) messageAt = Date.now()
+        if (item.tool) {
+          let detailsVersion = previous?.tool?.detailsVersion
+          if (details) {
+            pendingDetails.set(item.id, { ...pendingDetails.get(item.id), ...storeDetails(details, blobs()) })
+            detailsVersion = (detailsVersion ?? 0) + 1
+          }
+          item = { ...item, tool: { ...item.tool, detailsVersion } }
+        }
         items.set(item.id, item)
+        // A provider may replay the same question at completion, even after a reply.
+        if ((job.steer || options.dialog) && item.type === 'message' && item.questions?.length && !previous?.questions) {
+          job.question = { id: randomUUID(), async: true, itemId: item.id, questions: item.questions,
+            title: '需要你的回答', detail: '' }
+          return flush(true)
+        }
         timer ??= setTimeout(flush, 80)
       },
       ask({ session, ...value }, requestSignal) {
         const cancelled = AbortSignal.any([signal, requestSignal])
         return new Promise(resolve => {
           const id = randomUUID()
-          const grant = !entry.channel && !value.questions && session?.key && session.hint ? session : undefined
+          const grant = !value.questions && session?.key && session.hint ? session : undefined
           const decline = () => reply({ accept: false, answers: {} })
           function reply(answer: Answer) {
             cancelled.removeEventListener('abort', decline)
@@ -149,13 +236,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           }
           cancelled.addEventListener('abort', decline, { once: true })
           job.pending.set(id, { request: { ...value, id, sessionHint: grant?.hint }, reply })
-          if (options.message?.id) void options.notify?.('需要你在 Flowx 的 Agent 会话中确认，请回到电脑处理。', signal).catch(() => {})
           flush(true)
         })
       },
     }
 
     active.set(entry.id, job)
+    options.dialog?.update()
     send('refresh', { started: entry.id })
     if (origin) dispatch(entry.project)
     else job.launch()

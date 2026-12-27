@@ -82,7 +82,7 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
           triggersEnabled: (id: string) => ctx.definitions.triggersEnabled(id),
           get(id: string) {
             const record = ctx.definitions.get(id)
-            if (record) return { id, revision: record.revision }
+            if (record) return { id, revision: record.revision, title: record.title }
           },
           load({ id, revision }: { id: string; revision: string }) {
             const record = ctx.definitions.get(id, revision)

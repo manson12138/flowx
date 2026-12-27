@@ -4,8 +4,8 @@ import { HttpError } from '@flowx/server'
 import type { Listing, Repository } from './catalog.ts'
 import type { Catalog } from './repository.ts'
 
-type Candidate = Pick<Listing, 'name' | 'title' | 'description' | 'types'> & { version: string }
-type Update = Candidate & Pick<Catalog, 'revision' | 'source' | 'repository'> & { updateFrom: string }
+type Candidate = Pick<Listing, 'name' | 'title' | 'description' | 'types' | 'version'>
+type Update = Candidate & Pick<Catalog, 'revision' | 'source' | 'repository'> & { version: string; updateFrom: string }
 type ReadCatalog = (repo: Repository, signal: AbortSignal, previous?: Catalog) => Promise<Catalog>
 
 export class MarketUpdates {
@@ -40,11 +40,11 @@ export class MarketUpdates {
     return result
   }
 
-  // Keep thumbnails in SQLite and only retain the fields needed by the badges.
+  // Search and update badges share a lightweight index, without thumbnails.
   private index({ repository, revision, source, plugins }: Catalog) {
     const entries = new Map<string, Candidate>()
     for (const { name, version, title, description, types } of plugins) {
-      if (version) entries.set(name, { name, version, title, description, types })
+      entries.set(name, { name, version, title, description, types })
     }
     this.indexes.set(repository.id, { revision, source, entries })
   }
@@ -76,6 +76,46 @@ export class MarketUpdates {
     this.indexes.delete(id)
   }
 
+  async search(repositories: () => Repository[], query: string, signal: AbortSignal) {
+    // Join a cold startup read. A search never initiates or cancels a Git fetch.
+    const pending = []
+    for (const { id } of repositories()) {
+      if (!this.indexes.has(id)) this.restore(id)
+      const job = this.pending.get(id)
+      if (job && !this.indexes.has(id)) pending.push(job.done.promise)
+    }
+    if (pending.length) {
+      const cancelled = Promise.withResolvers<void>()
+      const stop = () => cancelled.resolve()
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        signal.throwIfAborted()
+        await Promise.race([Promise.all(pending), cancelled.promise])
+      } finally { signal.removeEventListener('abort', stop) }
+    }
+    signal.throwIfAborted()
+    const repos = repositories()
+    const matches = []
+    let unavailable = 0
+    let stale = 0
+    const normalized = query.trim().toLowerCase()
+    const terms = normalized.split(/\s+/)
+    for (const { id } of repos) {
+      const index = this.indexes.get(id)
+      if (!index) { unavailable++; continue }
+      if (this.failed.has(id)) stale++
+      for (const item of index.entries.values()) {
+        const { name, title, description, types } = item
+        const text = [name, title, description, ...(types ?? [])].join(' ').toLowerCase()
+        if (terms.every(term => text.includes(term))) matches.push({ repositoryId: id, ...item })
+      }
+    }
+    // Prioritize exact names across all markets before paging by configured order.
+    const exact = (item: Candidate) => item.name.toLowerCase() === normalized || item.title?.toLowerCase() === normalized
+    if (normalized) matches.sort((a, b) => Number(exact(b)) - Number(exact(a)))
+    return { markets: repos.length, unavailable, stale, matches }
+  }
+
   summary(installed: Map<string, string>, repos: Repository[]) {
     const newest = new Map<string, Update>()
     const repositories: Record<string, number> = {}
@@ -90,19 +130,20 @@ export class MarketUpdates {
       let count = 0
       for (const [name, current] of installed) {
         const item = index.entries.get(name)
-        if (!item || !isNewer(item.version, current)) continue
+        if (!item?.version || !isNewer(item.version, current)) continue
         updateFrom[name] = current
         count++
         const best = newest.get(name)
         if (!best || isNewer(item.version, best.version)) {
-          newest.set(name, { ...item, updateFrom: current, repository, revision: index.revision, source: index.source })
+          newest.set(name, { ...item, version: item.version, updateFrom: current, repository, revision: index.revision, source: index.source })
         }
       }
       if (count) repositories[repository.id] = count
       return state
     })
     const plugins = [...newest.values()].sort((a, b) => a.name.localeCompare(b.name))
-    return { count: plugins.length, repositories, plugins, catalogs, checking: this.pending.size > 0, failed: [...this.failed] }
+    return { count: plugins.length, repositories, plugins, catalogs, installed: Object.fromEntries(installed),
+      checking: this.pending.size > 0, failed: [...this.failed] }
   }
 
   check(repos: Repository[], signal: AbortSignal) {

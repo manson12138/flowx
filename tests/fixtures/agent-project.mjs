@@ -46,6 +46,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id: waiting, result: { account: { type: 'chatgpt' } } })
     continue
   }
+  if (id === 'phone-request') {
+    const active = state.threads.find(t => loaded.has(t.id))
+    const turn = active.turns.at(-1)
+    turn.decision = result.decision
+    save()
+    const params = { threadId: active.id, turnId: turn.id }
+    send({ method: 'item/completed', params: { ...params, item: { type: 'agentMessage', id: 'a', text: 'done' } } })
+    send({ method: 'turn/completed', params: { ...params, turn } })
+    continue
+  }
   switch (method) {
     case 'initialize': reply({ codexHome: flags.wrongHome ? '/other' : home }); break
     case 'initialized': break
@@ -171,6 +181,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       save()
       reply({ turn: { id: turnId } })
       const params = { threadId: thread.id, turnId }
+      if (text === 'approve-on-phone') {
+        send({ id: 'phone-request', method: 'item/commandExecution/requestApproval', params: { ...params,
+          command: 'echo live', cwd: thread.cwd, availableDecisions: ['accept', 'acceptForSession', 'decline'] } })
+        break
+      }
       send({ method: 'item/completed', params: { ...params, item: {
         type: 'agentMessage', id: 'a', text: 'answer ' + text,
       } } })

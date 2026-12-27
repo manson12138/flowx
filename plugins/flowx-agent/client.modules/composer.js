@@ -1,5 +1,7 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
-import { button, icon, Menu } from './ui.js'
+import { createElement as h, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { confirmModal } from '@flowx/client-modules/modal'
+import { button, icon, Menu, PreviewContext } from './ui.js'
 import { ModelPicker, ModePicker } from './pickers.js'
 
 const read = file => new Promise((resolve, reject) => {
@@ -10,8 +12,61 @@ const read = file => new Promise((resolve, reject) => {
   else reader.readAsText(file)
 })
 
+function Attachments({ images, remove }) {
+  const Preview = useContext(PreviewContext)
+  const sources = useMemo(() => images.map((src, i) => ({ src, alt: '附件 ' + (i + 1) })), [images])
+  const renderThumbnail = (thumb, i) => h('div', { className: 'ag-attachment', key: i }, thumb,
+    button('移除图片 ' + (i + 1), () => remove(i), icon('close', 16), { className: 'ag-remove' }))
+  return h('div', { className: 'ag-images fx-scroll' },
+    Preview ? h(Preview, { images: sources, renderThumbnail }) : sources.map(({ src, alt }, i) =>
+      renderThumbnail(button('放大查看' + alt, e => {
+        const content = new window.Image()
+        Object.assign(content, { src, alt, className: 'ag-fallback-image' })
+        void confirmModal(e.currentTarget, { title: '图片预览', message: alt, content })
+      }, h('img', { src, alt, draggable: false }), { className: 'fx-media-thumb' }), i)))
+}
+
+function useFileDrop(main, attach) {
+  const [dragging, show] = useState(false)
+  const add = useEffectEvent(attach)
+  useEffect(() => {
+    const area = main.current
+    let depth = 0
+    const clear = () => { depth = 0; show(false) }
+    const over = event => {
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'copy'
+      if (event.type === 'dragenter') depth++
+      show(true)
+    }
+    const leave = () => { if (--depth <= 0) clear() }
+    const drop = event => {
+      clear()
+      if (!event.dataTransfer?.files.length) return
+      event.preventDefault()
+      add([...event.dataTransfer.files])
+    }
+    area.addEventListener('dragenter', over)
+    area.addEventListener('dragover', over)
+    area.addEventListener('dragleave', leave)
+    area.addEventListener('drop', drop)
+    window.addEventListener('dragend', clear)
+    window.addEventListener('blur', clear)
+    return () => {
+      area.removeEventListener('dragenter', over)
+      area.removeEventListener('dragover', over)
+      area.removeEventListener('dragleave', leave)
+      area.removeEventListener('drop', drop)
+      window.removeEventListener('dragend', clear)
+      window.removeEventListener('blur', clear)
+    }
+  }, [main])
+  return dragging && createPortal(h('div', { className: 'ag-drop' }, h('span', null, '松开即可添加')), main.current)
+}
+
 export function Composer({ project, projects, select, settings, open, draft, change, models, provider, providers,
-  chooseProvider, busy, running, submit, stop, fail, chat, input, FilePicker, greeting }) {
+  chooseProvider, busy, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
   const files = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
@@ -23,12 +78,17 @@ export function Composer({ project, projects, select, settings, open, draft, cha
   }
   const model = models.find(m => m.id === draft.model) || models.find(m => m.default) || models[0]
   const effort = model?.efforts.includes(draft.effort) ? draft.effort : model?.defaultEffort
-  const mode = provider?.modes.find(m => m.id === (draft.mode ?? provider.defaultChatMode)) || provider?.modes[0]
+  const mode = provider?.modes.find(m => m.id === (chat?.channel ? chat.mode : draft.mode ?? provider.defaultChatMode)) || provider?.modes[0]
   const images = draft.images || []
   const bound = Object.keys(project.bindings).length > 0
-  const disabled = !draft.text?.trim() || busy || !provider || !model
+  const disabled = !draft.text?.trim() || busy || (!steerable && (!provider || !model))
   const send = () => {
-    if (running || disabled) return
+    if (disabled) return
+    if (steerable) {
+      if (images.length) return fail('运行中只能补充文字，请移除图片或等本轮结束后再发送')
+      return submit({ text: text.trim() })
+    }
+    if (running) return
     if (images.length && !model.images) return fail('此模型不支持图片，请移除附件或切换模型')
     // Leave automatic channel choices unset so future messages follow the live catalog.
     submit({ text: draft.text.trim(), images, mode: mode.id,
@@ -56,7 +116,7 @@ export function Composer({ project, projects, select, settings, open, draft, cha
   async function attach(list) {
     const target = input.current
     try {
-      const next = [...images]
+      const added = []
       let text = ''
       for (const file of list) {
         const image = /^image\/(png|gif|webp|jpeg)$/.test(file.type)
@@ -65,16 +125,21 @@ export function Composer({ project, projects, select, settings, open, draft, cha
         }
         if (file.size > (image ? 8 * 1024 * 1024 : 180000)) throw new Error('单张图片最大 8 MB，文本文件最大 180 KB')
         const content = await read(file)
-        if (image) next.push(content)
+        if (image) added.push(content)
         else text += '\n' + file.name + '\n\n' + content + '\n'
       }
-      if (next.length > 6 || next.reduce((n, v) => n + v.length, 0) > 22000000) throw new Error('最多 6 张图片，总大小不超过 16 MB')
       if (target !== input.current) return
-      change({ images: next, text: target.value + text })
-      target.focus()
-    } catch (e) { fail(e.message) }
+      change(current => {
+        const next = [...(current.images || []), ...added]
+        if (next.length > 6 || next.reduce((n, v) => n + v.length, 0) > 22000000) throw new Error('最多 6 张图片，总大小不超过 16 MB')
+        return { images: next, text: (current.text || '') + text }
+      })
+      target.focus({ preventScroll: true })
+    } catch (e) { if (target === input.current) fail(e.message) }
   }
+  const dropOverlay = useFileDrop(main, attach)
   return h('div', { className: 'ag-compose' },
+    dropOverlay,
     browsing && h(FilePicker, { mode: 'file', initial: project.cwd, onClose: path => {
       browse(false)
       if (path) change({ text: (text ? text + '\n' : '') + '文件路径 ' + JSON.stringify(path) + '\n' })
@@ -94,16 +159,14 @@ export function Composer({ project, projects, select, settings, open, draft, cha
         button('添加项目', () => open({ type: 'add' }))),
       settings && button('项目设置与绑定', settings, icon('more')),
       bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · '))),
-    h('div', { className: 'ag-box', onDragOver: e => e.preventDefault(), onDrop: e => {
-      e.preventDefault()
-      if (e.dataTransfer.files.length) attach([...e.dataTransfer.files])
-    } },
-      images.length > 0 && h('div', { className: 'ag-images' },
-        images.map((src, i) => button('移除图片 ' + (i + 1), () => change({ images: images.filter((_, n) => i !== n) }),
-          [h('img', { src, alt: '附件' }), icon('close', 14)], { key: i }))),
+    h('div', { className: 'ag-box' },
+      images.length > 0 && h(Attachments, { images, remove: i => {
+        change({ images: images.filter((_, n) => i !== n) })
+        input.current.focus({ preventScroll: true })
+      } }),
       h('textarea', { ref: input, rows: 2, value: text, 'aria-label': '发送消息', autoFocus: true,
-        placeholder: (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问',
-        title: '向 Agent 提问',
+        placeholder: steerable ? '补充信息或调整当前任务' : (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问',
+        title: steerable ? '补充信息或调整当前任务' : '向 Agent 提问',
         onChange: e => change({ text: e.target.value }),
         onPaste: e => {
           if (e.clipboardData.files.length) { e.preventDefault(); attach([...e.clipboardData.files]) }
@@ -123,6 +186,7 @@ export function Composer({ project, projects, select, settings, open, draft, cha
         provider && !model && h('small', null, provider.name),
         model && h(ModelPicker, { model, models, effort, change, automatic: !!chat?.channel }),
         button(recording ? '停止听写' : '语音输入', dictate, icon('mic', 17), { className: recording ? 'ag-danger' : 'ag-mic' }),
-        button(running ? '停止' : '发送', running ? stop : send, icon(running ? 'stop' : 'send', 17),
-          { className: 'ag-send', disabled: !running && disabled }))))
+        running && button('停止', stop, icon('stop', 17), { className: steerable ? 'ag-stop' : 'ag-send' }),
+        (!running || steerable) && button(steerable ? '发送补充消息' : '发送', send, icon('send', 17),
+          { className: 'ag-send', disabled }))))
 }

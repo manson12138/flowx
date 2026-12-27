@@ -1,5 +1,7 @@
 import type { Approval, RuntimeMcp, Item, Question, TurnSink } from '@flowx/agent'
+import { safeText } from '@flowx/discovery/privacy'
 import type { Event, Payload } from './rpc.ts'
+import { toolDetails } from './tool-details.ts'
 
 function tail(text?: string) {
   if (!text || text.length <= 32000) return text
@@ -19,7 +21,59 @@ function commandAction(actions: Payload[]): Item['action'] {
   return { type: 'command' }
 }
 
-export function activity(item: Payload, mcp?: RuntimeMcp): Item | undefined {
+function label(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return
+  const text = safeText(value).replace(/\s+/g, ' ').trim()
+  return text.length > 256 ? text.slice(0, 255) + '…' : text
+}
+
+// Only put catalog identifiers and search filters in the streamed summary.
+function runtimeInput(tool: string, args: Payload) {
+  if (tool === 'flowx_read' || tool === 'flowx_call') return label(args.id)
+  if (tool === 'flowx_search') {
+    const kind = label(args.kind)
+    return [label(args.query) || '全部', kind && '类型 ' + kind,
+      Number.isSafeInteger(args.offset) && '偏移量 ' + args.offset].filter(Boolean).join(' · ')
+  }
+}
+
+function catalogResult(tool: string, text: unknown) {
+  if (!['flowx_search', 'flowx_read'].includes(tool) || typeof text !== 'string' || text.length > 128 * 1024) return
+  try {
+    const page = JSON.parse(text)
+    if (tool === 'flowx_read') return label(page?.description)
+    if (!Number.isSafeInteger(page?.total) || !Array.isArray(page.items)) return
+    const ids = page.items.slice(0, 5).map((row: Payload) => label(row?.id ?? row?.name)).filter(Boolean)
+    return ['共 ' + page.total + ' 项', ...ids, page.items.length > 5 && '…'].filter(Boolean).join('\n')
+  } catch { return }
+}
+
+function toolCall(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item {
+  const { id, status, durationMs, tool, arguments: args } = item
+  const server = item.server ?? item.namespace
+  const name = server ? server + ' · ' + tool : tool
+  const runtime = item.type === 'mcpToolCall' && mcp && server === mcp.name && Object.hasOwn(mcp.labels, tool)
+  const title = server === 'cua_repl' ? label(args?.title) : label(item.appContext?.actionName)
+  const content = item.result?.content ?? item.contentItems
+  const prior = previous?.tool?.name === name ? previous : undefined
+  // Codex can resend the same item at turn completion without its original
+  // arguments or result.
+  const input = runtime && args ? runtimeInput(tool, args) : undefined
+  let result = runtime && status !== 'failed' ? catalogResult(tool, content?.[0]?.text) : undefined
+  if (!result && Array.isArray(content) && content.length && status !== 'failed') {
+    const images = content.filter(part => part?.type === 'image' || part?.type === 'inputImage').length
+    result = '返回 ' + content.length + ' 项内容' + (images ? '，含 ' + images + ' 张图片' : '')
+  }
+  const failure = status === 'failed' && (item.error?.message ?? (runtime && content?.[0]?.text))
+  return {
+    id, type: 'activity', status, text: (runtime && mcp.labels[tool]) || title || prior?.text || name,
+    detail: typeof failure === 'string' ? safeText(failure).slice(0, 2048) : prior?.detail,
+    tool: { name, input: input ?? prior?.tool?.input, result: result ?? prior?.tool?.result,
+      durationMs: Number.isSafeInteger(durationMs) && durationMs >= 0 ? durationMs : prior?.tool?.durationMs },
+  }
+}
+
+export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item | undefined {
   const { id, status } = item
   const tool = (text: string, detail?: string, action?: Item['action']): Item =>
     ({ id, type: 'activity', status, text, detail: tail(detail), action })
@@ -38,37 +92,38 @@ export function activity(item: Payload, mcp?: RuntimeMcp): Item | undefined {
       const target = a?.queries?.join('、') || a?.query || item.query || a?.url || ''
       return tool(target, a?.url && a.url !== target ? a.url : undefined, { type: 'web' })
     }
-    case 'mcpToolCall': {
-      if (!mcp || item.server !== mcp.name || !Object.hasOwn(mcp.labels, item.tool)) {
-        return tool(item.server + ' · ' + item.tool)
-      }
-      // Codex reports transport errors separately from tools/call isError results.
-      // Keep successful workflow data and raw arguments out of the transcript.
-      const failure = status === 'failed' && (item.error?.message ?? item.result?.content?.[0]?.text)
-      return tool(mcp.labels[item.tool], typeof failure === 'string' ? failure.slice(0, 2048) : undefined)
-    }
+    case 'mcpToolCall':
     case 'dynamicToolCall':
-    case 'collabAgentToolCall': return tool(item.tool)
+    case 'collabAgentToolCall': return toolCall(item, mcp, previous)
     case 'imageView': return tool(item.path, undefined, { type: 'image' })
     case 'contextCompaction': return tool('压缩上下文')
-    case 'agentMessage': case 'plan':
-      return { id, type: item.type === 'plan' ? 'plan' : 'message', text: item.text, phase: item.phase ?? undefined }
+    case 'agentMessage': case 'plan': {
+      const message: Item = { id, type: item.type === 'plan' ? 'plan' : 'message', text: item.text, phase: item.phase ?? undefined }
+      if (item.type === 'agentMessage' && Array.isArray(item.questions) && item.questions.length) {
+        const questions: Question[] = item.questions.map((q: Payload, i: number) => ({
+          id: String(i), text: q.title, options: q.options ?? undefined,
+        }))
+        message.questions = questions
+        message.text ||= questions.map(q => q.text).join('\n')
+      }
+      return message
+    }
   }
 }
 
 export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
   const items = new Map<string, Item>()
-  function put(item: Item) {
+  function put(item: Item, source?: Payload) {
     items.set(item.id, item)
-    sink.item(item)
+    sink.item(item, item.tool && source ? toolDetails(source) : undefined)
   }
   function record({ method, params: p }: Event) {
     if (method === 'item/started' || method === 'item/completed' || method === 'item/fileChange/patchUpdated') {
       const source = method === 'item/fileChange/patchUpdated'
         ? { type: 'fileChange', id: p.itemId, changes: p.changes } : p.item
-      const item = activity(source, mcp)
+      const previous = items.get(source.id)
+      const item = activity(source, mcp, previous)
       if (!item) return
-      const previous = items.get(item.id)
       if (item.type === 'activity') {
         item.status ??= method === 'item/completed' ? 'completed' : 'inProgress'
         if (source.type === 'commandExecution') {
@@ -77,14 +132,16 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
         }
       } else {
         item.phase ??= previous?.phase
+        item.questions ??= previous?.questions
         if (!item.text) item.text = previous?.text ?? ''
       }
-      if (item.text || item.type === 'activity') put(item)
+      if (item.text || item.type === 'activity') put(item, source)
       else items.set(item.id, item)
     } else if (method === 'item/agentMessage/delta' || method === 'item/plan/delta') {
       const previous = items.get(p.itemId)
       const text = (previous?.text ?? '') + p.delta
-      put({ id: p.itemId, type: method === 'item/plan/delta' ? 'plan' : 'message', text, phase: previous?.phase })
+      put({ id: p.itemId, type: method === 'item/plan/delta' ? 'plan' : 'message', text, phase: previous?.phase,
+        questions: previous?.questions })
     } else if (method === 'item/commandExecution/outputDelta') {
       const item = items.get(p.itemId)
       if (item) put({ ...item, detail: tail((item.detail || '') + p.delta) })
@@ -174,6 +231,7 @@ export async function reverse(event: Event, sink: TurnSink, signal: AbortSignal,
   if (method === 'item/tool/requestUserInput') {
     const questions: Question[] = p.questions.map((q: Payload) => ({
       id: q.id, text: q.question, secret: q.isSecret, options: q.options?.map((o: Payload) => o.label),
+      descriptions: q.options?.map((o: Payload) => o.description),
     }))
     const result = await sink.ask({ title: '需要你的输入', detail: '', questions }, signal)
     return { answers: result.accept

@@ -38,7 +38,6 @@ export const styles = `
 .fx-market-controls { flex: 1 1 210px; justify-content: end; }
 .fx-market-controls .fx-btn { flex: none; }
 .fx-market-repo { gap: 0; background: var(--fx-input); border-radius: 10px; border: 1px solid var(--fx-border); }
-.fx-market-repo:focus-within { border-color: var(--fx-focus); }
 .fx-market .fx-market-repo select {
   max-width: 260px; height: 33px; flex: auto; text-overflow: ellipsis; padding: 0 7px; background: transparent; border: 0;
 }

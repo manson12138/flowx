@@ -105,6 +105,7 @@ fn open(
         .replace("__FLOWX_LABEL__", label)
         .replace("__FLOWX_PLUGINS__", &update::plugins());
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        .disable_drag_drop_handler()
         .title("Flowx")
         .visible(false)
         .background_color(tauri::window::Color(4, 6, 13, 255))

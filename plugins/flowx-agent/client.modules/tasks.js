@@ -33,13 +33,13 @@ const css = `
 const labels = { running: '处理中', queued: '排队中', completed: '已完成', failed: '失败', interrupted: '已中断' }
 const workflow = task => task.workflowTitle || task.definitionId || task.runId
 const issueName = issue => issue.app.toUpperCase() + ' · ' + issue.id
-const history = (shell, task) => shell.navigate('main', { definitionId: task.definitionId, runId: task.runId })
+export const openRun = (shell, task) => shell.navigate('main', { definitionId: task.definitionId, runId: task.runId })
 const showIssue = (shell, issue) => shell.navigate('apps', { issue })
 
 export function Origin({ shell, task }) {
   const { issue, workspace } = task
   return h('div', { className: 'ag-origin' },
-    button('查看执行历史', () => history(shell, task),
+    button('查看执行历史', () => openRun(shell, task),
       (task.undoOf ? '撤回' : task.followup ? '续聊' : '工作流') + ' · ' + workflow(task), { title: task.runId }),
     issue && shell.pages().includes('apps') && button('查看事项', () => showIssue(shell, issue), issueName(issue), { title: issue.title }),
     task.taskKey && !issue && h('span', null, task.taskKey),
@@ -92,7 +92,7 @@ function TaskRow({ task, shell, open, projectName }) {
         .map(([name, value]) => value && h('div', { key: name }, name + '  ' + value))),
     h('div', { className: 'ag-task-actions' },
       button('Agent 会话', () => act('open'), undefined, { disabled: busy, title: task.archived ? '恢复并打开原会话' : '打开会话' }),
-      button('执行历史', () => history(shell, task), undefined, { title: task.runId }),
+      button('执行历史', () => openRun(shell, task), undefined, { title: task.runId }),
       open && issue && shell.pages().includes('apps') && button(issueName(issue), () => showIssue(shell, issue)),
       open && ['queued', 'running'].includes(task.status) && button(status === 'queued' ? '取消排队' : '停止', () => act('stop'), undefined, { disabled: busy }),
       canUndo && button('Agent 撤回', event => act('undo', event.currentTarget), undefined, { disabled: busy, className: 'ag-undo' })),

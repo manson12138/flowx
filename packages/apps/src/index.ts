@@ -784,14 +784,23 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   post('connect', async (app, req) => {
     if (app.connector.local) return verifyLocal(app, true)
+    const external = (req.body as { openBrowser?: boolean })?.openBrowser === true
+    if (external) checkBrowserLaunch(req)
     const device = app.connector.device
     if (device) {
       const pending = begin<DeviceAttempt>(app, { method: 'device', ticket: random(), controller: new AbortController() })
       app.receipt = undefined
+      req.signal.addEventListener('abort', () => {
+        if (!req.response.writableFinished && app.pending === pending) finish(app, 'cancelled')
+      }, { once: true })
       try {
         const login = await device.start(pending.controller.signal)
         pending.controller.signal.throwIfAborted()
         if (login.url.protocol !== 'https:') throw new Error()
+        if (external) {
+          await openBrowser(login.url)
+          pending.controller.signal.throwIfAborted()
+        }
         pending.timer = setTimeout(() => {
           if (app.pending === pending) finish(app)
         }, login.expires * 1000).unref()
@@ -801,17 +810,16 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
           finish(app, grant ? 'connected' : 'cancelled')
         }).catch(() => { if (app.pending === pending) finish(app, 'failed') })
         req.response.setHeader('cache-control', 'no-store')
-        return { ticket: pending.ticket, url: login.url.href, userCode: login.userCode }
-      } catch {
+        return { ticket: pending.ticket, url: external ? undefined : login.url.href, userCode: login.userCode }
+      } catch (error) {
         if (app.pending === pending) finish(app, 'failed')
+        if (error instanceof HttpError && error.code === 'BROWSER_FAILED') throw error
         throw new HttpError(502, 'DEVICE_FAILED', '无法获取设备授权码，请检查网络并重新连接')
       }
     }
     const { id, oauth } = app.connector
     if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
     const uri = callbackUri(app)
-    const external = (req.body as { openBrowser?: boolean })?.openBrowser === true
-    if (external) checkBrowserLaunch(req)
     const pending = begin<OAuthAttempt>(app, {
       method: 'oauth', ticket: random(), state: random(), nonce: random(),
       until: Date.now() + ttl * 1000, redirectUri: '',

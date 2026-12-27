@@ -9,7 +9,7 @@ import { HttpError } from '@flowx/server'
 import { defaultRepository } from './catalog.ts'
 import { imageTypes } from './repository.ts'
 import { filePreview, prepare, publish, review, terminal, type Submission } from './github.ts'
-import { inspectFiles, invalid, metadata, readSource, syntaxCheck, type Metadata } from './publication.ts'
+import { inspectFiles, invalid, metadata, readSource, submissionAuthor, syntaxCheck, type Metadata } from './publication.ts'
 import type { MarketUpdates } from './updates.ts'
 
 type Draft = { name: string; version: string; fields: Metadata; source: string; updated: number }
@@ -94,7 +94,10 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         if (row.status === 'merged') {
           const catalog = await updates.getCatalog(defaultRepository.id).catch(() => undefined)
           const listed = catalog?.source === 'git' && catalog.plugins.find(p => p.name === row.name)
-          if (listed && (listed.version === row.version || isNewer(listed.version, row.version))) {
+          if (listed && submissionAuthor(listed) !== row.author) {
+            row.detail = '市场登记的原投稿人不匹配，请在 GitHub 核对'
+            sync = true
+          } else if (listed && (listed.version === row.version || isNewer(listed.version, row.version))) {
             row.status = 'published'
             row.detail = '默认市场已收录'
           } else sync = true

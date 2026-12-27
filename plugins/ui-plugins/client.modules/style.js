@@ -39,7 +39,6 @@ ${themePalette({
   border-radius: 9px; background: var(--fx-hover); color: var(--fx-muted);
 }
 .fx-plugin-search input { flex: 1; min-width: 0; background: transparent; border: none; outline: none; height: 32px; color: var(--fx-ink); }
-.fx-plugin-search:focus-within { box-shadow: inset 0 0 0 1px var(--fx-focus); }
 .fx-plugin-list { overflow-y: auto; min-height: 0; padding-bottom: 10px; }
 .fx-plugin-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-plugin-row { gap: 8px; font-size: 13px; }
@@ -67,7 +66,7 @@ ${themePalette({
   flex: 1 1 140px; min-width: 0; height: 36px; padding: 0 11px; font-size: 13px; outline: none;
   border-radius: 9px; background: var(--fx-input); border: 1px solid var(--fx-border);
 }
-.fx-plugin-input:focus { border-color: var(--fx-focus); background: var(--fx-card); }
+.fx-plugin-input:focus { background: var(--fx-card); }
 .fx-plugin-hint, .fx-plugin-installed-dir { color: var(--fx-muted); font-size: 12px; }
 .fx-plugin-installed-dir { margin: 22px 2px; }
 .fx-plugin-installed-dir code { display: block; margin-top: 4px; color: var(--fx-label); }

@@ -3,8 +3,15 @@ import { confirmModal } from '@flowx/client-modules/modal'
 import { recommendations } from './client.modules/banner.js'
 import { marketGrid, typesOf } from './client.modules/grid.js'
 import { styles } from './client.modules/style.js'
+import { registerCards } from './client.modules/card.js'
 
 const base = '/marketplace/repositories'
+
+function marketRequest(apiRequest, signal, market, action, data) {
+  return apiRequest(base + '/' + market.repository.id + '/' + action, {
+    method: 'POST', signal, body: { revision: market.revision, ...data },
+  })
+}
 
 function origin({ repository, source, revision }) {
   if (source === 'local') return 'Flowx 本地示例'
@@ -25,7 +32,11 @@ export function apply(ctx) {
   const catalogs = new Map()
   const summary = { count: 0, repositories: {}, plugins: [], failed: [], catalogs: [] }
   ctx.provide('marketplaceUpdates', summary)
+  const syncCards = registerCards(ctx, {
+    summary, catalogs, cachedCatalog, lifetime: lifetime.signal, refresh: refreshUpdates, post: marketRequest, origin,
+  })
   function syncViews() {
+    syncCards()
     for (const sync of listeners) sync()
   }
 
@@ -40,7 +51,9 @@ export function apply(ctx) {
     apiRequest(base + '/' + id + '/plugins', { signal: lifetime.signal })
       .then(result => { entry.result = result }, error => { entry.error = error.message })
       .finally(() => {
-        if (!lifetime.signal.aborted && (showingUpdates || selected === id) && catalogs.get(id) === entry) syncViews()
+        if (lifetime.signal.aborted || catalogs.get(id) !== entry) return
+        if (showingUpdates || selected === id) syncViews()
+        else syncCards()
       })
     return entry
   }
@@ -73,6 +86,7 @@ export function apply(ctx) {
     void refreshUpdates()
     return () => {
       lifetime.abort()
+      syncCards()
       readingUpdates?.abort()
       ctx.emit('marketplace/updates', { count: 0, repositories: {} })
     }
@@ -178,7 +192,7 @@ export function apply(ctx) {
       return items.filter(item => !pending.has(item.name))
     }
 
-    const posting = submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64,
+    const posting = submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, desktop: ctx.get('desktop'),
       showMarket(name) {
         selected = 'flowx'
         switchList(false)
@@ -421,9 +435,7 @@ export function apply(ctx) {
       }
       const first = groups.values().next().value
       const failures = []
-      const post = (market, action, data) => apiRequest(base + '/' + market.repository.id + '/' + action, {
-        method: 'POST', signal, body: { revision: market.revision, ...data },
-      })
+      const post = (market, action, data) => marketRequest(apiRequest, signal, market, action, data)
       function failed(group, choices, error) {
         failures.push(choices.map(item => item.name).join('、') + '：' + error.message)
         for (const { name } of choices) {

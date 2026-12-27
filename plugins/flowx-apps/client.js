@@ -1,5 +1,5 @@
 import { apiRequest, el, groupBy, h, workflowImpact } from '@flowx/client-modules/ui'
-import { remindToEnableWorkflows } from '@flowx/client-modules/modal'
+import { deviceCodeModal, remindToEnableWorkflows } from '@flowx/client-modules/modal'
 export const inject = ['slots', 'shell']
 
 const CSS = `
@@ -8,7 +8,7 @@ const CSS = `
   display: flex; align-items: center; gap: 10px; padding: 0 13px; margin-top: 24px;
   background: var(--fx-input); border: 1px solid var(--fx-border); border-radius: 12px; color: var(--fx-muted);
 }
-.fx-apps-search:focus-within { border-color: var(--fx-focus); background: var(--fx-card); }
+.fx-apps-search:focus-within { background: var(--fx-card); }
 .fx-apps-search input {
   min-width: 0; flex: 1; height: 41px; background: none; border: 0; outline: none; color: var(--fx-ink);
 }
@@ -42,7 +42,6 @@ const CSS = `
   display: block; width: 100%; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--fx-border-strong);
   border-radius: 9px; color: var(--fx-ink); background: var(--fx-input); outline: none;
 }
-.fx-apps dialog input:focus { border-color: var(--fx-focus); }
 .fx-apps dialog a { display: inline-block; margin-top: 10px; color: var(--fx-blue); text-underline-offset: 3px; }
 .fx-apps dialog a.fx-btn { display: inline-flex; margin: 0; color: var(--fx-inverse); text-decoration: none; }
 .fx-apps dialog p { overflow-wrap: anywhere; }
@@ -320,6 +319,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     else form.querySelector('input:not([hidden]), button')?.focus()
   }
 
+  const lifetime = new AbortController()
   let cancelAuthorization
   dialog.oncancel = event => {
     if (busy) event.preventDefault()
@@ -561,7 +561,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     return { ok: response.ok, result, headers: response.headers }
   }
 
-  async function waitForAuthorization(app, { ticket, url, userCode }) {
+  async function waitForAuthorization(app, { ticket, url }) {
     const title = h('h2', { id: 'fx-apps-dialog-title', text: '连接 ' + app.name })
     const hint = el('p', '', (url ? '请登录 ' : '请在系统默认浏览器中登录 ') + app.name
       + ' 并确认授权。完成后，连接状态会自动更新。')
@@ -574,10 +574,6 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       actions.replaceChildren()
       hint.textContent = '正在取消授权…'
       wake?.()
-    }
-    if (userCode) {
-      hint.textContent = '请在 GitHub 输入以下一次性代码，确认应用为 Flowx Marketplace。只在本人发起连接时使用。'
-      hint.append(el('h2', '', userCode), el('span', '', app.description))
     }
     actions.append(button('取消授权', '', cancelAuthorization))
     if (url) actions.append(externalLink(url, '前往授权', 'fx-btn fx-btn-primary'))
@@ -615,11 +611,21 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     list.querySelectorAll('.fx-apps-row button').forEach(control => { control.disabled = true })
     const controls = dialog.querySelectorAll('input, button')
     controls.forEach(control => { control.disabled = true })
-    feedback.textContent = {
-      connect: app.method === 'local' ? '正在检测本机应用…' : '正在打开授权页面…', bind: '正在验证…', probe: '正在检测…', disconnect: '正在断开…',
-    }[action]
     const oauth = action === 'connect' && app.method !== 'local'
     try {
+      if (oauth && app.device) {
+        if (dialog.open) dialog.close()
+        const result = await deviceCodeModal(app, ctx.get('desktop'), lifetime.signal)
+        if (disposed || result.status === 'cancelled') return
+        if (result.status !== 'connected') return notice(results.get(result.status) || results.get('invalid'), true)
+        notice(results.get('connected'))
+        await load({ connected: app.id })
+        remindAfterConnect(app, result)
+        return
+      }
+      feedback.textContent = {
+        connect: app.method === 'local' ? '正在检测本机应用…' : '正在打开授权页面…', bind: '正在验证…', probe: '正在检测…', disconnect: '正在断开…',
+      }[action]
       const { ok, result } = await post(app, action, oauth && ctx.get('desktop') ? { openBrowser: true } : data)
       if (disposed) {
         if (oauth && result.ticket) post(app, 'authorization', { ticket: result.ticket, cancel: true }).catch(() => {})
@@ -649,7 +655,9 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       const connected = action === 'connect' || action === 'bind'
       if (connected) remindAfterConnect(app, result)
       await load({ connected: connected ? app.id : undefined })
-    } catch {
+    } catch (error) {
+      if (disposed) return
+      if (oauth && app.device) return notice(error.message, true)
       if (feedback === message) message.classList.add('error')
       feedback.textContent = '操作失败，请检查网络后重试。'
     } finally {
@@ -672,6 +680,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
   load({ opening: true })
   return { node: root, dispose() {
     disposed = true
+    lifetime.abort()
     cache.refresh = undefined
     loading?.abort()
     cancelAuthorization?.()

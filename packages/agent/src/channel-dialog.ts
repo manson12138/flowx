@@ -1,0 +1,151 @@
+import { safeText } from '@flowx/discovery/privacy'
+import type { AgentChannel, Answer, Approval, ChannelMessage } from './provider.ts'
+
+export type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: string; async?: boolean }
+
+interface Prompt {
+  turn: string
+  request: Request
+  reply?(answer: Answer): void | Promise<void>
+  autoReview?(): Promise<void>
+}
+
+const once = '允许此次'
+const session = '允许此次对话'
+const auto = '帮我审批'
+
+function describe({ request, autoReview }: Prompt, index: number) {
+  const { questions, title, reason, summary, detail, sessionHint } = request
+  if (questions?.length) {
+    if (questions.some(q => q.secret)) return '此提问含私密输入，请在 Flowx 中回答。请勿在聊天中发送凭据。'
+    const q = questions[index]
+    const options = q.options?.map((option, i) => (i + 1) + '. ' + option +
+      (q.descriptions?.[i] ? ' — ' + q.descriptions[i] : '')) ?? []
+    return [questions.length > 1 && '问题 ' + (index + 1) + '/' + questions.length, q.text, ...options,
+      options.length ? '回复选项编号、选项文字，或直接输入答案。' : '请直接回复你的答案。'].filter(Boolean).join('\n')
+  }
+  const actions = [
+    request.once !== false && '「' + once + '」',
+    sessionHint && '「' + session + '」' + sessionHint,
+    autoReview && '「' + auto + '」切换后续审核，当前请求仍需单独允许',
+  ].filter(Boolean)
+  // Unstructured tool payloads stay local. Prefer the provider's readable permission summary.
+  const info = safeText(summary || (request.kind ? detail : ''))
+  return ['需要确认 · ' + title, reason, info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
+    actions.length ? '请单独回复\n' + actions.join('\n') : '请在 Flowx 中处理。'].filter(Boolean).join('\n')
+}
+
+// A private chat has no request IDs in plain-text replies. Expose only the
+// front request and bind each answer to the prompt actually sent to this peer.
+export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
+  record: (message: string, turn?: string, request?: string) => void, followup: (message: ChannelMessage) => void) {
+  let current: Prompt | undefined
+  let answers: string[] = []
+  let shownAt = 0
+  let messageIds: string[] = []
+  let delivery: AbortController | undefined
+  let switching = false
+
+  function hint(text: string) {
+    void send(text, signal).catch(() => {})
+  }
+  function show(prompt: Prompt) {
+    const controller = delivery = new AbortController()
+    shownAt = 0
+    messageIds = []
+    void send(safeText(describe(prompt, answers.length)), AbortSignal.any([signal, controller.signal])).then(ids => {
+      if (controller.signal.aborted) return
+      messageIds = ids || []
+      shownAt = performance.timeOrigin + performance.now()
+    }).catch(() => {}) // The same request remains available on the local page.
+  }
+  function update(prompt?: Prompt) {
+    const same = current?.turn === prompt?.turn && current?.request.id === prompt?.request.id
+    current = prompt
+    if (same) return
+    delivery?.abort()
+    answers = []
+    shownAt = 0
+    messageIds = []
+    switching = false
+    if (prompt) show(prompt)
+  }
+
+  function respond(message: ChannelMessage, queued = false) {
+    const prompt = queued || message.loadImages ? undefined : current
+    const text = message.text.trim()
+    if (!text || signal.aborted) return false
+    const command = text === once || text === session || text === auto
+    if (!command && !prompt?.request.questions?.length) return false
+    // Telegram timestamps have one-second precision. Also compare the local
+    // batch time so messages already in flight cannot approve the next prompt.
+    const wrongQuote = message.replyTo !== undefined && !messageIds.includes(message.replyTo)
+    if (!prompt || !shownAt || wrongQuote || (message.receivedAt !== undefined && message.receivedAt < shownAt) ||
+        (message.createdAt && message.createdAt < Math.floor(shownAt / 1000) * 1000)) {
+      if (!command && !wrongQuote && !prompt?.request.questions?.some(q => q.secret)) return false
+      message.onAccept?.()
+      record(message.id)
+      hint('没有可匹配的请求，请核对最新提示。')
+      return true
+    }
+    const { request, turn, reply, autoReview } = prompt
+    const { questions } = request
+    message.onAccept?.()
+    const save = () => record(message.id, turn, request.id)
+    if (questions?.length) {
+      if (command) {
+        save()
+        hint('当前正在提问，请回复选项或答案。')
+        return true
+      }
+      if (questions.some(q => q.secret)) {
+        save()
+        hint('请在 Flowx 中回答私密问题。')
+        return true
+      }
+      const q = questions[answers.length]
+      const answer = /^[1-9]\d*$/.test(text) ? q.options?.[Number(text) - 1] ?? text : text
+      if (answer.length > 8192) {
+        save()
+        hint('回答过长，请缩短到 8192 个字符以内。')
+        return true
+      }
+      if (!reply && answers.length + 1 === questions.length) {
+        const all = [...answers, answer]
+        followup({ id: message.id, text: questions.map((q, i) => q.text + ' ' + all[i]).join('\n') })
+        return true
+      }
+      save()
+      answers.push(answer)
+      if (answers.length < questions.length) show(prompt)
+      else {
+        const values = Object.fromEntries(questions.map((q, i) => [q.id, answers[i]]))
+        shownAt = 0
+        void Promise.resolve(reply!({ accept: true, answers: values })).catch(() => {
+          hint('未能确认回答已送达，请核对对话后重试。')
+          if (current?.request.id === request.id) {
+            answers = []
+            show(current)
+          }
+        })
+      }
+      return true
+    }
+    save()
+    if (text === auto && autoReview) {
+      if (switching) return true
+      switching = true
+      void autoReview().then(() => {
+        hint('已切换到「帮我审批」。' + (current?.request.id === request.id ? '当前请求仍需单独允许。' : ''))
+      }, () => hint('未能确认切换，当前请求仍需单独处理。')).finally(() => {
+        if (current?.request.id === request.id) switching = false
+      })
+    } else if (text === once && request.once !== false || text === session && request.sessionHint) {
+      reply!({ accept: true, scope: text === once ? 'once' : 'session', answers: {} })
+    } else {
+      hint('当前请求不支持此操作，请按提示回复。')
+    }
+    return true
+  }
+  return { update, respond }
+}

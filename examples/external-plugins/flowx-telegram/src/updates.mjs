@@ -46,6 +46,8 @@ async function callback(ctx, live, key, query) {
       live.target(chatId)
       const approved = match[1] === 'yes'
       await ctx.workflows.resume(wait.waitId, { approved, chatId, messageId, userId }, key)
+      live.record(chatId, { runId: wait.runId, workflow: wait.payload.workflow },
+        { action: 'received', id: 'confirm:' + messageId, text: approved ? '确认' : '拒绝' })
       text = approved ? '已确认' : '已拒绝'
     }
   }
@@ -81,7 +83,7 @@ async function select(ctx, live, nodes, msg, date) {
   }
 }
 
-export async function dispatch(ctx, live, nodes, update) {
+export async function dispatch(ctx, live, nodes, update, receivedAt) {
   if (update.callback_query) return callback(ctx, live, nodes.resumeKey, update.callback_query)
   const raw = update.message
   if (!raw || !live.authorize(raw)) return
@@ -95,31 +97,47 @@ export async function dispatch(ctx, live, nodes, update) {
   if (!route) return
   ctx.storage.set('delivery', { id: update.update_id, route })
   if (route.chat) {
-    if (route.chat === live.saved.chat) live.agent(msg)
+    if (route.chat === live.saved.chat) live.agent(msg, receivedAt, raw)
     return
   }
   const input = await materialize(ctx, live, msg)
+  function received(runId, workflow) {
+    live.record(msg.chatId, { runId, workflow }, {
+      action: 'received', id: msg.chatId + ':' + msg.messageId, text: msg.text,
+      images: input.messageType === 'image' && input.attachmentId ? [input.attachmentId] : [],
+      filename: input.messageType === 'file' ? input.filename || '文件' : undefined,
+      attachmentError: input.attachmentError || undefined,
+    })
+  }
   if (route.waitId) {
     const wait = await ctx.workflows.getWait(route.waitId)
     if (wait?.status !== 'open') return
     live.target(msg.chatId)
     await ctx.workflows.resume(wait.waitId, input, nodes.resumeKey)
+    received(wait.runId, wait.payload.workflow)
     return
   }
   let issue = ''
   for (const { id, revision, triggerId } of route.starts) {
     live.target(msg.chatId)
-    if (!ctx.definitions.triggersEnabled(id) || ctx.definitions.get(id)?.revision !== revision) continue
+    const current = ctx.definitions.get(id)
+    if (!ctx.definitions.triggersEnabled(id) || current?.revision !== revision) continue
+    const workflow = { definitionId: id, workflowTitle: current.title || id }
     const runId = 'telegram-' + createHash('sha256').update(JSON.stringify([live.binding, msg.chatId, msg.messageId, id])).digest('hex')
     try {
       await ctx.workflows.start(id, input, { runId, trigger: { type: 'telegram', definitionId: id, triggerId } })
     } catch (error) {
-      if (error.code === 'RUN_ALREADY_EXISTS') continue
+      if (error.code === 'RUN_ALREADY_EXISTS') {
+        received(runId, workflow)
+        continue
+      }
       // A rejected canvas cannot consume this event. For a storage failure
       // keep the cursor and replay the pinned route with the same run IDs.
       if (!['INVALID_GRAPH', 'NODE_NOT_FOUND', 'SCHEMA_VALIDATION'].includes(error.code)) throw error
       issue = '未能启动工作流，请检查画布及自动触发开关。'
+      continue
     }
+    received(runId, workflow)
   }
   return issue
 }

@@ -1,6 +1,6 @@
-import { createElement as h } from 'react'
+import { createElement as h, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api } from './client.modules/ui.js'
+import { api, PreviewContext } from './client.modules/ui.js'
 import { AgentSettings } from './client.modules/settings.js'
 import { mountIssueTasks } from './client.modules/tasks.js'
 import { Agent } from './client.modules/agent.js'
@@ -10,6 +10,11 @@ export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const state = { drafts: new Map() }
+  const subscribe = listener => ctx.on('modules-changed', listener)
+  function MediaProvider({ children }) {
+    const preview = useSyncExternalStore(subscribe, () => ctx.get('mediaPreview'))
+    return h(PreviewContext.Provider, { value: preview }, children)
+  }
   const festivals = {
     subscribe: listener => ctx.on('festivals/change', listener),
     snapshot: () => ctx.get('festivals')?.current(),
@@ -33,7 +38,8 @@ export function apply(ctx) {
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
-    root.render(h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, FilePicker: ctx.get('filePicker') }))
+    root.render(h(MediaProvider, null, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals,
+      FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
     return { node, dispose: () => root.unmount() }
   })
 }

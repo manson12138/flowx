@@ -234,6 +234,9 @@ importers:
 
   packages/agent:
     dependencies:
+      '@flowx/blobs':
+        specifier: workspace:*
+        version: link:../blobs
       '@flowx/discovery':
         specifier: workspace:*
         version: link:../discovery
@@ -258,6 +261,9 @@ importers:
       '@flowx/apps':
         specifier: workspace:*
         version: link:../apps
+      '@flowx/discovery':
+        specifier: workspace:*
+        version: link:../discovery
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel

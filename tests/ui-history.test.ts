@@ -2156,6 +2156,54 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
   assert.deepEqual(saved().edges, [])
 })
 
+test('WebKit menu clicks delete disconnected nodes without disturbing the scheduled path', async t => {
+  const workflowDir = makeTempDir('ui-delete-disconnected-')
+  const nodes = [
+    { id: 'timer', type: 'trigger.schedule', config: { cron: '0 8 * * *' }, position: { x: 60, y: 260 } },
+    { id: 'first', type: 'delay', config: { durationMs: 1 }, position: { x: 450, y: 80 } },
+    { id: 'last', type: 'delay', config: { durationMs: 2 }, position: { x: 830, y: 80 } },
+  ]
+  const edges = [{ id: 'entry', from: 'timer', to: 'first' }, { id: 'next', from: 'first', to: 'last' }]
+  writeGraph(workflowDir, { id: 'scheduled', graph: { edges, nodes: [
+    ...nodes,
+    { id: 'manual', type: 'trigger.manual', position: { x: 100, y: 80 } },
+    { id: 'check', type: 'flow.if', config: { left: true }, position: { x: 410, y: 340 } },
+  ] } })
+  const host = await hostFor(t, { workflowDir })
+  const { definitions } = host.host.ctx
+  const saved = () => definitions.load(definitions.get('scheduled')!).graph
+  const { root, domWindow } = mountWorkbench(t, host)
+  const main = document.createElement('main')
+  main.tabIndex = -1
+  document.body.append(main)
+  main.append(root)
+  const card = (id: string) => root.querySelector<HTMLElement>(`[data-node-id="${id}"]`)
+  const clickDelete = (menu: string, id: string) => {
+    const button = root.querySelector<HTMLButtonElement>(`${menu} [data-action="delete-node"]`)!
+    const target = button.querySelector('svg')!
+    const mouse = (type: string) => target.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true, cancelable: true }))
+    mouse('pointerdown')
+    // WebKit focuses the nearest focusable ancestor on button mousedown.
+    if (mouse('mousedown')) main.focus()
+    assert.ok(button.isConnected && !button.closest('[hidden]'), 'menu stays open until click')
+    assert.ok(card(id), 'press alone does not delete')
+    mouse('pointerup')
+    mouse('mouseup')
+    mouse('click')
+    assert.equal(card(id), null)
+  }
+  const check = await waitFor(() => card('check'), 'disconnected condition')
+  assert.ok(check.classList.contains('invalid'))
+  card('manual')!.dispatchEvent(new domWindow.MouseEvent('contextmenu', { bubbles: true, button: 2 }))
+  clickDelete('.fx-node-menu', 'manual')
+  await waitFor(() => saved().nodes.length === 4, 'manual trigger deletion saved')
+  card('check')!.querySelector<HTMLButtonElement>('.fx-node-title')!.click()
+  root.querySelector<HTMLButtonElement>('[data-action="more-menu"]')!.click()
+  clickDelete('.fx-more-menu', 'check')
+  await waitFor(() => saved().nodes.length === 3, 'condition deletion saved')
+  assert.deepEqual(saved(), { nodes, edges })
+})
+
 test('toast announcements survive rerenders and do not repeat on unrelated updates', t => {
   t.after(installDom(undefined, true))
   const rootEl = document.createElement('main')

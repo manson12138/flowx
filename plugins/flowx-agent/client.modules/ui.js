@@ -1,7 +1,9 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+
+export const PreviewContext = createContext(null)
 
 export function Dropdown({ label, options, value, onChange }) {
   const host = useRef(null)
@@ -22,6 +24,20 @@ export function api(path = '', data) {
   return apiRequest('/agent' + path, data === undefined ? { cache: 'no-store' } : {
     method: 'POST', headers: { 'x-flowx-agent': '1' }, body: data,
   })
+}
+
+export function previewImages(chat, resource, fields, label, count) {
+  return Array.from({ length: count }, (_, index) => ({
+    alt: label + ' ' + (index + 1),
+    async load(signal) {
+      const response = await fetch('/api/agent/chats/' + encodeURIComponent(chat) + '/' + resource, {
+        method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-flowx-agent': '1' },
+        body: JSON.stringify({ ...fields, index }),
+      })
+      if (!response.ok) throw Error('图片读取失败')
+      return response.blob()
+    },
+  }))
 }
 
 const paths = {

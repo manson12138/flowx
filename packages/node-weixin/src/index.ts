@@ -12,6 +12,7 @@ const messageType = z.enum(['text', 'image'])
 const labels = { text: '文字', image: '图片' }
 const waiting = z.object({
   chatId: z.string(), since: z.number(), order: z.number(), filter: z.string(), messageType: z.enum(['any', 'text', 'image']),
+  definitionId: z.string(), workflowTitle: z.string().optional(),
 })
 
 async function image(ctx: Context, path: string) {
@@ -66,12 +67,13 @@ export function apply(ctx: Context) {
       if (!live) throw new Error(unavailable()?.message)
       const { lifetime, session } = live
       const signal = AbortSignal.any([lifetime.signal, exec.signal])
+      const source = exec.workflow && { ...exec.workflow, runId: exec.runId }
       if (messageType === 'image') {
         if (!path) throw new Error('请填写图片路径')
-        return session.send(await image(ctx, path), signal)
+        return session.send(await image(ctx, path), signal, source)
       }
       if (!text?.trim()) throw new Error('请填写消息内容')
-      return session.send(text, signal)
+      return session.send(text, signal, source)
     },
   }))
   ctx.nodes.register(defineNode({
@@ -95,7 +97,7 @@ export function apply(ctx: Context) {
       const { lifetime, restored, session, nextOrder } = live
       await restored
       lifetime.signal.throwIfAborted()
-      return exec.suspend({ chatId: session.chatId, since: Date.now(), order: nextOrder(), filter, messageType })
+      return exec.suspend({ ...exec.workflow, chatId: session.chatId, since: Date.now(), order: nextOrder(), filter, messageType })
     },
   }))
 }
@@ -133,7 +135,7 @@ function bind(ctx: Context, key: symbol) {
     await restored
     const type = message.hasImages ? 'image' : 'text'
     // Two runs can start waiting within the same millisecond, even across restart.
-    for (const [id, { wait, controller }] of [...pending].sort((a, b) => a[1].wait.order - b[1].wait.order)) {
+    for (const [id, { wait, runId, controller }] of [...pending].sort((a, b) => a[1].wait.order - b[1].wait.order)) {
       if (message.waitId && id !== message.waitId) continue
       if (message.createdAt < wait.since || !message.text.includes(wait.filter) ||
           (wait.messageType !== 'any' && wait.messageType !== type)) continue
@@ -159,6 +161,9 @@ function bind(ctx: Context, key: symbol) {
       await ctx.workflows.resume(id, {
         chatId: session.chatId, messageId: message.messageId, text: message.text, messageType: type, images, imageError,
       }, key)
+      session.recordWorkflowMessage({ action: 'received', id: message.messageId, text: message.text,
+        runId, definitionId: wait.definitionId, workflowTitle: wait.workflowTitle,
+        images: images.map(image => image.id), attachmentError: imageError || undefined })
       return true
     }
     return false

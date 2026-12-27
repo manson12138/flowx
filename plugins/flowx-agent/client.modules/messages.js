@@ -1,11 +1,12 @@
-import { createElement as h, memo, useLayoutEffect, useRef, useState } from 'react'
-import { button, Copy, icon } from './ui.js'
-import { Origin } from './tasks.js'
+import { createElement as h, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { button, Copy, icon, PreviewContext, previewImages } from './ui.js'
+import { openRun, Origin } from './tasks.js'
 import { Activity, ActivityGroup } from './activity.js'
 import { RichText } from './markdown.js'
 
 // Keep each run of tools anchored to its first item as the stream grows.
-function groupActivities(items, current, pending, running, render) {
+function groupActivities(turn, current, pending, running, render) {
+  const { items } = turn
   const rows = []
   for (let i = 0; i < items.length;) {
     const item = items[i++]
@@ -15,13 +16,13 @@ function groupActivities(items, current, pending, running, render) {
     }
     const group = [item]
     while (items[i]?.type === 'activity') group.push(items[i++])
-    rows.push(h(ActivityGroup, { key: item.id, items: group, running, pending,
+    rows.push(h(ActivityGroup, { key: item.id, items: group, turn, running, pending,
       current: group.includes(current) ? current : null }))
   }
   return rows
 }
 
-function Message({ turn, pending, task, shell, connected, restoreText }) {
+function Message({ turn, pending, task, shell, connected, restoreText, cardView }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const last = turn.items.at(-1)
@@ -33,7 +34,13 @@ function Message({ turn, pending, task, shell, connected, restoreText }) {
   const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
     : last?.phase === 'final_answer' ? '正在回复' : '正在思考'
   function render(item) {
-    if (item.type === 'activity') return h(Activity, { key: item.id, item, running, waiting: running && pending?.itemId === item.id })
+    if (item.type === 'user') return h('div', { key: item.id, className: 'ag-user ag-followup' }, item.text)
+    if (pending?.async && pending.itemId === item.id) return null
+    if (item.type === 'card') {
+      const View = cardView(item.card.kind)
+      return View ? h(View, { key: item.id, card: item.card }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
+    }
+    if (item.type === 'activity') return h(Activity, { key: item.id, item, turn, running, waiting: running && pending?.itemId === item.id })
     if (!item.text) return null
     if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
     return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text }),
@@ -48,9 +55,10 @@ function Message({ turn, pending, task, shell, connected, restoreText }) {
     h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
     grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon(expanded ? 'down' : 'right', 13)],
       { className: 'ag-steps', 'aria-expanded': expanded }),
-    grouped && expanded && h('div', { className: 'ag-process' }, turn.items.slice(0, -1).map(render)),
+    grouped && expanded && h('div', { className: 'ag-process' }, turn.items.slice(0, -1).filter(i => i.type !== 'card' && i.type !== 'user').map(render)),
     // Keep the reply in the same keyed list when tools collapse so wide tables retain scrollLeft.
-    grouped ? [render(last)] : groupActivities(turn.items, current, pending, running, render),
+    grouped ? turn.items.filter(i => i.type === 'card' || i.type === 'user' || i === last).map(render)
+      : groupActivities(turn, current, pending, running, render),
     running && !current && h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && h('small', null, '已停止'),
@@ -60,7 +68,31 @@ function Message({ turn, pending, task, shell, connected, restoreText }) {
       })))
 }
 
-export const Messages = memo(function Messages({ turns, pending, shell, tasks, target, connected, restoreText }) {
+const timestamp = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
+  const { id, chat, created, runs, text, filename, imageCount, status, attachmentError } = message
+  const received = message.direction === 'received'
+  const Preview = useContext(PreviewContext)
+  const images = useMemo(() => previewImages(chat, 'workflow-image', { message: id }, '工作流图片', imageCount),
+    [chat, id, imageCount])
+  return h('article', { className: 'ag-workflow-message' + (received ? ' received' : '') },
+    h('div', { className: 'ag-origin' },
+      runs.map(run => {
+        const name = run.workflowTitle || run.definitionId
+        return button('查看「' + name + '」的运行记录', () => openRun(shell, run), [
+          icon('workflow', 14), h('span', null, (received ? '工作流收到 · ' : '工作流发送 · ') + name), icon('right', 12),
+        ], { key: run.runId })
+      }),
+      h('time', { dateTime: new Date(created).toISOString() }, timestamp.format(created))),
+    h('div', { className: received ? 'ag-user' : 'ag-literal' },
+      images.length > 0 && (Preview ? h(Preview, { images }) : h('small', null, '[图片]')),
+      filename && h('div', { className: 'ag-workflow-file' }, icon('clip', 15), filename),
+      text, status && h('small', null, status === 'deleted' ? '消息已删除' : '已编辑'),
+      attachmentError && h('small', null, attachmentError)))
+})
+
+export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, hasAttachments }) {
   const list = useRef(null)
   const initial = useRef(target)
   const [following, follow] = useState(true)
@@ -71,7 +103,7 @@ export const Messages = memo(function Messages({ turns, pending, shell, tasks, t
       initial.current = null
       if (index >= 0 && index < turns.length - 1) {
         follow(false)
-        list.current.querySelectorAll('article')[index]?.scrollIntoView?.({ block: 'start' })
+        list.current.querySelectorAll(':scope > div > article:not(.ag-workflow-message)')[index]?.scrollIntoView?.({ block: 'start' })
         return
       }
     }
@@ -82,14 +114,27 @@ export const Messages = memo(function Messages({ turns, pending, shell, tasks, t
     // expanded block out from under the reader, even if they were at the end.
     if (following === null) follow(gap <= 1)
     else if (gap > 1) el.scrollTop = el.scrollHeight
-  }, [turns, following, pending])
+  }, [turns, workflowMessages, following, pending, hasAttachments])
+  const rows = []
+  let next = 0
+  function appendMessages(afterTurn) {
+    while (workflowMessages?.[next]?.afterTurn === afterTurn) {
+      const message = workflowMessages[next++]
+      rows.push(h(WorkflowMessage, { key: 'workflow-' + message.id, message, shell }))
+    }
+  }
+  appendMessages(null)
+  for (const turn of turns) {
+    rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView,
+      task: tasks?.find(task => task.turn === turn.id) || turn.task }))
+    appendMessages(turn.id)
+  }
   return h('div', { className: 'ag-thread' },
     h('div', { className: 'ag-messages fx-scroll', ref: list, onClick: e => {
-      if (e.target.closest('.ag-code-toggle')) follow(null)
+      if (e.target.closest('.ag-code-toggle,.ag-steps,.ag-group-toggle,.ag-activity-row,.ag-command [aria-expanded]')) follow(null)
     }, onScroll: e => {
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
-    } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t, pending, shell, connected, restoreText,
-      task: tasks?.find(task => task.turn === t.id) || t.task })))),
+    } }, h('div', null, rows)),
     following === false && button('回到最新消息', () => follow(true), icon(running ? 'more' : 'bottom', 19), { className: 'ag-latest' }))
 })

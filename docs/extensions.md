@@ -115,7 +115,21 @@ export function apply(ctx) {
 
 页面配色可复用 `var(--fx-bg)`、`var(--fx-ink)`、`var(--fx-border)` 等主题变量。需要专用颜色时，从 `@flowx/client-modules/ui` 导入 `themePalette`，将 `themePalette({ 'rss-highlight': ['#b64a12', '#ffa673'] })` 返回的 CSS 放入样式表，使用 `var(--fx-rss-highlight)`。键名加插件前缀以避免重名，颜色依次为浅色和深色。此写法支持 macOS 14.0 的 WebKit，参见 [RSS 示例](../examples/external-plugins/flowx-rss/client.js)。
 
+焦点提示复用工作台样式。点击、触摸和弹窗自动聚焦时不要用 `:focus` 或 `:focus-within` 添加描边、高亮边框或阴影。复合控件需要自定义键盘提示时，结合 `:root[data-fx-keyboard]` 和 `:focus-visible`，保留键盘访问和原有焦点。
+
 单文件与多文件入口均使用已经发布的模块快照。磁盘改动经刷新发布后才对客户端可见。多文件入口 `client.js` 可以相对导入 `./client.modules/` 下的普通 `.js` 文件。宿主将文件路径和内容一起计算版本，忽略隐藏项、符号链接和 `node_modules`。其他依赖应打包进插件。客户端清单通过 `/flowx/client-events` 推送，刷新和回退规则见[浏览器内核](kernel.md#浏览器内核与热更新)。
+
+## 媒体预览
+
+[flowx-media-preview](../plugins/flowx-media-preview/client.js) 是独立页面插件。通过 `ctx.get('mediaPreview')` 获取共享 React 组件。传入稳定的 `images` 数组，每项有图片说明 `alt`，以及已获准展示的 `src` 或异步 `load(signal)`。后者返回图片 Blob，由调用方控制来源和读取权限。
+
+```js
+const Preview = ctx.get('mediaPreview')
+const images = [{ src: imageUrl, alt: '操作截图' }]
+return Preview ? createElement(Preview, { images }) : '请启用媒体预览插件'
+```
+
+可传入 `renderThumbnail(button, index)`，用容器包住原缩略图按钮，添加并列的移除按钮等控件。组件挂载时加载图片，缩略图和预览窗口共用原图。替换数组或卸载组件时中止读取并释放组件创建的临时地址。调用方传入的 `src` 由调用方管理。可选依赖可监听 `modules-changed` 重新获取组件，参见 [Agent 页面](../plugins/flowx-agent/client.js)。
 
 ## 主机文件选择器
 
@@ -182,7 +196,7 @@ async function openSettings(ctx) {
 | `dir` | 必填。相对市场根目录的插件文件夹，须直接包含 `plugin.json`。目录和插件文件不能使用符号链接 |
 | `title`、`description` | 可选。显示名称和简介，省略标题时显示插件名 |
 | `types` | 可选。字符串数组，类型名称由仓库定义。去掉首尾空白，忽略空项和重复项 |
-| `maintainers` | 默认市场投稿必填。维护者的 GitHub 数字账号 ID 数组，元素不可重复 |
+| `maintainers` | 默认市场投稿必填，数组只含首次投稿人的 GitHub 数字 ID。由投稿服务填写 |
 | `banner` | 可选。非空的纯文本推荐语。横幅使用插件标题和图标，建议用一句话介绍用途。超过三条时只展示前三条 |
 | `version` | 可选。填写时必须与 `plugin.json` 一致 |
 | `image` | 可选。HTTPS 图片地址或相对市场根目录的 PNG、JPEG、WebP、GIF、SVG 文件。本地缩略图每张上限 256 KiB，每次合计上限 4 MiB |
@@ -198,9 +212,11 @@ async function openSettings(ctx) {
 3. [连接 GitHub](apps.md#github)，点击 **检查并预览**。主机静态检查清单、入口、文件名和常见密钥，不会执行插件。请人工复核文件变化、注册内容、索引和 PR 说明。单个插件最多 4000 个文件、16 MiB。排除隐藏文件、依赖、缓存、日志和本地数据，拒绝凭据文件和链接。插件需要自带运行所需依赖或使用平台接口。
 4. 勾选公开发布确认后，Flowx 在你的公开 Fork 上推送独立分支并向 `wwog/flowx:main` 提交 PR。仓库所有者使用同仓分支。**推送就会公开源码**，关闭 PR 不会撤回已公开的代码。推送后网络中断时，可在 **我的投稿** 重新检查并继续。
 5. 打开 **我的投稿** 查看审核状态及 PR。按意见修改源文件，点 **更新投稿**，重新核对并提交到原 PR。若主分支变动引起索引冲突，重新预览会从最新主分支生成索引。分支被外部修改时需在 GitHub 处理。合并后，刷新默认市场取得对应版本即显示 **已上架**。被关闭的投稿可重新发起。
-6. 发布新版本前先提高 `plugin.json` 的版本号。新投稿默认登记作者的 GitHub 数字 ID，更新时须匹配已有维护者列表。推荐横幅与维护者变更由仓库管理者另行审核。投稿只修改一个插件目录与对应索引行。
+6. 升级时请用首次投稿的账号，保留原文件并提高 `plugin.json` 的版本号。更换 GitHub 用户名后可重新连接同一账号。仅修改构建标记或缩写版本号不算升级。
 
-维护者请在 GitHub 核对 PR 作者、代码行为、依赖与授权来源，结合 [市场检查](../.github/workflows/marketplace.yml) 的结果决定要求修改、关闭或合并。CI 使用基准分支的检查器读取提交对象，不执行插件。静态检查无法证明代码安全。
+**每个 PR 只能投稿一个插件。** 首次投稿只能在 `examples/external-plugins/<插件名>/` 新增文件，并向 `index.jsonl` 末尾追加一行。目录已占用时无法覆盖。升级只能在原插件目录内新增或修改文件，更新本插件的索引行。禁止删除、改名、改变已有文件权限、改动其他插件、推荐横幅、投稿人和仓库其他文件。原投稿人登记缺失或包含多个账号时，升级会停止。
+
+手工 PR 遵守相同规则。PR 作者、来源仓库所有者和推送人须为同一 GitHub 账号。维护者请在 GitHub 核对代码行为、依赖与授权来源，结合[市场检查](../.github/workflows/marketplace.yml)的结果决定要求修改、关闭或合并。CI 使用基准分支的检查器读取提交对象，不执行插件。静态检查无法证明代码安全。仓库管理员可为 `main` 配置[必需的状态检查](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)，要求市场检查通过且分支与主分支同步后才能合并。
 
 ## 画布插件触发器
 
@@ -219,6 +235,12 @@ async function openSettings(ctx) {
 **RSS 订阅器**支持添加最多 30 个公开来源，每个来源保留最多 100 篇文章。打开页面时及此后每 15 分钟检查一次，若有来源至少 15 分钟未更新则自动刷新。可搜索文章、筛选未读和批量标记。两个节点都支持 `keyword` 搜索标题和摘要、`hours` 限定最近几小时，查询不会标记已读。例如定时运行 `rss.latest`，输入 `{"hours":24,"unreadOnly":true}` 即可汇总一天内未读的文章。
 
 **城市天气**把所选城市保存在运行时，打开其他窗口也会同步。按城市名查询常用城市或搜索首项。当前气温见 `current.temperature`（°C），风速见 `current.windSpeed`（km/h），`daily` 按当地日期排列。页面和节点对同一坐标的并发查询共用一次预报请求。从成功获取起缓存 60 分钟，刷新、切换城市和重启主机均保留有效结果。满 60 分钟后，打开的天气页自动更新。失败后可立即重试。
+
+### 软件包管理
+
+[软件包管理](../examples/external-plugins/flowx-package-viewer)支持热加载。安装后打开「软件包」，按管理器查看本机的 Homebrew Formula 和 Cask、Cargo 二进制工具、npm 和 pnpm 全局包、uv 工具。点击刷新图标重新读取清单。点击「检查更新」并确认后查询各软件源，查询可能发送包名和版本。
+
+点选一行可以查看版本、更新或卸载。「一键更新」仅处理当前筛选和搜索结果中的可更新软件包，确认框列出目标和版本。分组中「N 个包可更新」只统计软件包。确认管理器自身有新版后，分组右侧显示更新对象和「当前版本 → 新版本」，在「可用更新」中也能找到没有安装包的管理器更新。管理器更新单独确认，请核对命令。通过 rustup 更新 Cargo 会同时更新当前 Rust 工具链。
 
 ### 开屏动画
 
@@ -274,7 +296,9 @@ export function apply(ctx) {
 
 `plugin.json` 的可选布尔字段 `hotReload` 仅对 `external`、`installed` 的主机入口生效。系统插件不允许通过管理器替换。热加载插件的[生命周期接口](../packages/host/src/hot-contract.ts)开放 `config`、同步 `effect`、`provide` 和 `storage`。声明注入 `nodes` 后可用 `ctx.nodes.z` 定义 Zod schema 并用 `ctx.nodes.register` 注册节点。声明注入 `server` 后可用 `ctx.server.route` 注册接口、用 `new ctx.server.HttpError(status, code, message)` 返回错误。资源归当前 Fiber。节点不能声明内置标记，服务不能覆盖核心服务，不能通过热切换触发其他插件的依赖装配。普通插件仍沿用完整 Context。
 
-热加载连接器声明注入 `apps` 后，可同步注册自己的应用，检查本地请求和当前授权。可用时还提供 `agents` 的通讯项目、创建和挂接会话方法及 `blobs` 的读写方法。声明 `nodes` 后可查询自己的节点并登记触发器说明。注入 `definitions` 可枚举工作流 ID、版本、触发器开关、本插件触发器及连线起点。注入 `workflows` 可查询和恢复本插件等待、启动本插件触发器。参见 [Telegram](../examples/external-plugins/flowx-telegram/index.mjs)。
+热加载连接器声明注入 `apps` 后，可同步注册自己的应用，检查本地请求和当前授权。可用时还提供 `agents` 的通讯项目、创建和挂接会话方法及 `blobs` 的读写方法。声明 `nodes` 后可查询自己的节点并登记触发器说明。注入 `definitions` 可枚举工作流 ID、版本、触发器开关、本插件触发器及连线起点。`definitions.get(id)` 还提供当前显示名称 `title`。注入 `workflows` 可查询和恢复本插件等待、启动本插件触发器。参见 [Telegram](../examples/external-plugins/flowx-telegram/index.mjs)。
+
+通讯连接器可在本人私聊收发工作流消息后，调用 `agents.attachChannel` 返回的 `recordWorkflowMessage`。传入消息 ID、方向、运行 ID 和工作流信息，具体字段见 [ChannelWorkflowMessage](../packages/agent/src/provider.ts)。入站 ID 与 `receive` 使用同一格式，重投时可去重。只传展示内容和本机图片，避免传递令牌、下载地址或本机路径。此方法只记录已发生的收发，不调用模型或审批回调。
 
 监听 `flowx/host-ready` 后再启动轮询，预检不发送此事件。另可监听 `flowx/bindings-changed` 与 `flowx/nodes-changed`，节点可用性变化时发出后者。用同步 `ctx.effect` 清理函数中止请求并释放会话。
 

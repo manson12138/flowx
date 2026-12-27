@@ -118,7 +118,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/marketplace/updates` | 返回 `{ count, repositories, plugins, catalogs, checking, failed }`。`count` 是去重后的更新数量，`repositories` 以仓库 ID 为键返回各仓库非零数量，`checking` 表示检测中，`failed` 列出刷新失败的仓库 ID。仅读取已取得的索引和本地版本 |
+| GET | `/api/marketplace/updates` | 返回 `{ count, repositories, plugins, catalogs, installed, checking, failed }`。`count` 是去重后的更新数量，`repositories` 以仓库 ID 为键返回各仓库非零数量，`installed` 以插件名为键返回本机安装副本的版本，`checking` 表示检测中，`failed` 列出刷新失败的仓库 ID。仅读取已取得的索引和本地版本 |
 | POST | `/api/marketplace/updates/refresh` | 异步重新检测全部市场，返回 `{ ok: true }`。检测中重复请求会复用当前检测 |
 | GET | `/api/marketplace/repositories` | 返回 `{ repositories }`，只读取仓库配置 |
 | POST | `/api/marketplace/repositories` | 提交 `{ url, ref?, dir? }`，验证[市场索引](extensions.md#插件市场与仓库格式)后保存并返回该仓库的插件列表 |
@@ -145,10 +145,12 @@
 | --- | --- |
 | `/inspect` | 传入 `source`，选择列表中的 `dev:名称`、`external:名称`、`installed:名称`，或 `folder` 和 `files: [{path, contentBase64}]`，静态读取名称、版本、可用图片及注册项 |
 | `/draft`、`/discard` | 保存来源与文案 `{title, description, types, image, notes}`，或用 `{name}` 删除草稿 |
-| `/preview` | 提交来源和文案，返回文件差异、索引项、PR 标题及正文、账号和一次性 `ticket` |
+| `/preview` | 提交来源和文案，返回文件差异、索引项、PR 标题及正文、账号和一次性 `ticket`。`previous` 为空表示首次投稿，升级时为原版本 |
 | `/file` | 带上原输入、`ticket` 和列表中的 `path`，核对后可查看不超过 512 KiB 的文本文件，修改项同时展示原版 |
 | `/submit` | 重新提交原输入，增加 `ticket` 和 `confirm: true`。只有取得用户明确授权后才可调用。重复、过期或内容变化须重新确认 |
 | `/refresh` | 同步当前账号的 PR、检查、审核意见及合并状态，按需触发默认市场刷新 |
+
+预览和提交均以 GitHub 当前账号及官方 `main` 为准。首次投稿只能新增目录并追加一行索引。升级仅限原投稿人，须提高版本并保留已有文件。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
 
 ## 市场插件的接口
 
@@ -173,8 +175,12 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。`chats` 和 `channels` 的 `pinned` 表示是否置顶。`chats` 中的 `workflowRun` 提供创建会话的首轮 `definitionId` 和 `runId`，手动会话为 `null`。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
-| GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
+| GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新。通讯会话额外返回 `workflowMessages`。SSE 的 `workflow-message` 按 `chat`、`id` 新增或替换同一条记录，`direction` 为 `sent` 或 `received`，`afterTurn` 为上一轮次 ID 或 `null`，`runs` 列出关联运行及工作流信息。`turn.steerable` 为真时可补充文字。`requests` 中异步提问带 `async: true`、`itemId` 和 `questions`，其他请求使用 `reply` |
+| POST | `/api/agent/chats/:id/steer` | 提交 `{ turn, text, request? }`，`request` 指定异步提问 ID。提供者确认收到后写入本轮 `user` 消息。请求失效、发送冲突或无法确认送达时返回 409，不会自动重发或另开轮次。若提问已成为上一轮的最终消息，可用 `/api/agent/turns` 发送答案并传 `after` 指定上一轮 ID，期间若已有新轮次则返回 409 |
 | GET | `/api/agent/chats/:id/summary` | 会话开始时间 `startedAt`、消息条数 `messageCount` 和最后消息时间 `lastMessageAt`。时间为 Unix 毫秒，未记录时为 `null`。不返回消息正文 |
+| POST | `/api/agent/chats/:id/tool-details` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和调用 ID `item`，返回该调用已有的 `arguments` 和 `result` 文本。有图片时附上已存张数 `imageCount`，有未保存的图片时附上 `omittedImages`。会话、轮次、调用不匹配或未记录详情时返回 404。展开的操作收到新的 `tool.detailsVersion` 后重新读取 |
+| POST | `/api/agent/chats/:id/workflow-image` | 需 `X-Flowx-Agent: 1`。传入工作流消息的数字 ID `message` 和从零开始的图片序号 `index`。只返回当前会话中该条消息的本机图片，找不到返回 404 |
+| POST | `/api/agent/chats/:id/tool-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和已保存图片的从零开始的序号 `index`，按原图格式返回二进制，带 `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。序号格式无效返回 400，图片不存在或不属于该会话及调用时返回 404 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
 | GET | `/api/agent/archive` | 已归档项目对话，含与 `chats` 相同的首轮运行信息 `workflowRun`。通讯会话不参与普通改名、归档和恢复 |
@@ -202,7 +208,7 @@
 | POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/quotas` | 需 `X-Flowx-Apps: 1`。按需返回支持订阅查询的已连接应用数组。每项含 `id`、`name` 及 `quota`，其中 `plan`、`balance` 可选，`windows` 含周期分钟数、已用百分比和重置时间戳（毫秒）。登录方式不支持时 `quota` 为 null，提供方失败时返回 `unavailable: true` |
 | POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。GitHub 设备 OAuth 返回 `url`、`userCode` 和 `ticket`。回调式 OAuth 返回 `url` 和查询用的 `ticket`。回调式 OAuth 在本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，只返回 `ticket`。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。GitHub 设备 OAuth 返回 `url`、`userCode` 和 `ticket`。回调式 OAuth 返回 `url` 和查询用的 `ticket`。本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，GitHub 返回 `userCode` 和 `ticket`，回调式 OAuth 只返回 `ticket`。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
 | GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |

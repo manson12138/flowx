@@ -32,6 +32,97 @@ test('GitHub uses the current official SVG in the Apps list and account sidebar'
   assert.equal(find('.fx-apps-account img').getAttribute('src'), src)
 })
 
+test('GitHub opens a tab on click and displays only the copyable device code and short hint', async t => {
+  const start = appsClient(t)
+  const url = 'https://github.com/login/device'
+  const login = Promise.withResolvers<Response>()
+  const tab = { opener: window as Window | null, location: { replace: t.mock.fn() }, close: t.mock.fn() }
+  const open = t.mock.method(window, 'open', () => tab)
+  const writeText = t.mock.fn(async (_text: string) => {})
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText } })
+  let cancelled = false
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/api/apps/github/connect') return login.promise
+    if (path === '/api/apps/github/authorization') {
+      const body = JSON.parse(String(init.body))
+      assert.equal(body.ticket, 'secret')
+      cancelled = body.cancel
+      return Response.json({ status: cancelled ? 'cancelled' : 'pending' })
+    }
+    return Response.json([{ id: 'github', name: 'GitHub', category: '开发工具', icon: '/api/apps/github/icon',
+      description: 'public_repo 权限说明', status: 'disconnected', oauth: true, device: true, view: 'github' }])
+  })
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await flush()
+  const root = find('.fx-apps')
+  const connect = find('.fx-apps-connect')
+  root.scrollTop = 128
+  connect.click()
+  assert.equal(open.mock.callCount(), 1)
+  assert.equal(tab.opener, null)
+  const dialog = find('dialog[open]')
+  const code = find('dialog[open] code')
+  login.resolve(Response.json({ url, ticket: 'secret', userCode: 'ABCD-1234' }))
+  await flush()
+  assert.deepEqual(tab.location.replace.mock.calls[0].arguments, [url])
+  assert.equal(dialog.querySelector('code'), code)
+  assert.equal(code.textContent, 'ABCD-1234')
+  assert.ok(dialog.querySelector('p')!.textContent!.length <= 20)
+  assert.doesNotMatch(dialog.textContent, /前往授权|public_repo|secret/)
+  assert.equal(dialog.querySelector('a'), null)
+  const copy = find('dialog[open] button:last-child')
+  copy.click()
+  await flush()
+  assert.equal(copy.textContent, '已复制')
+  assert.deepEqual(writeText.mock.calls[0].arguments, ['ABCD-1234'])
+  writeText.mock.mockImplementation(async () => { throw Error('denied') })
+  code.click()
+  await flush()
+  assert.equal(window.getSelection()?.toString(), 'ABCD-1234')
+  assert.equal(copy.textContent, '请手动复制')
+  find('dialog[open] button').click()
+  await flush()
+  assert.ok(cancelled)
+  assert.equal(document.querySelector('dialog[open]'), null)
+  assert.equal(tab.close.mock.callCount(), 0)
+  assert.equal(find('.fx-apps-connect'), connect)
+  assert.equal(root.scrollTop, 128)
+})
+
+test('desktop GitHub cancels a pending device request and completes a fresh login without a popup', async t => {
+  const start = appsClient(t)
+  Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: { page: 'apps' } })
+  const open = t.mock.method(window, 'open', () => null)
+  let signal: AbortSignal | undefined, connected = false
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/api/apps/github/connect') {
+      assert.deepEqual(JSON.parse(String(init.body)), { openBrowser: true })
+      if (signal) return Response.json({ ticket: 'second', userCode: 'ABCD-1234' })
+      signal = init.signal!
+      return new Promise<Response>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)))
+    }
+    if (path === '/api/apps/github/authorization') {
+      assert.deepEqual(JSON.parse(String(init.body)), { ticket: 'second', cancel: false })
+      connected = true
+      return Response.json({ status: 'connected' })
+    }
+    return Response.json([{ id: 'github', name: 'GitHub', category: '开发工具', icon: '/api/apps/github/icon',
+      status: connected ? 'connected' : 'disconnected', label: '@demo', oauth: true, device: true, view: 'github' }])
+  })
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'])
+  await flush()
+  find('.fx-apps-connect').click()
+  find('dialog[open]').dispatchEvent(new window.Event('cancel', { cancelable: true }))
+  await flush()
+  assert.ok(signal?.aborted)
+  assert.equal(find('.fx-apps-message').textContent, '')
+  find('.fx-apps-connect').click()
+  await flush()
+  assert.equal(open.mock.callCount(), 0)
+  assert.equal(document.querySelector('dialog[open]'), null)
+  assert.match(find('.fx-apps-account').textContent, /@demo/)
+})
+
 test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a dialog without opening popups', async t => {
   withoutMapGroupBy(t)
   const start = appsClient(t)

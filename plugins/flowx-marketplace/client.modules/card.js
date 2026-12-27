@@ -1,0 +1,149 @@
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { apiRequest } from '@flowx/client-modules/ui'
+
+const css = `
+.fx-market-card {
+  display:grid; grid-template-columns:40px minmax(0,1fr) auto; align-items:center; gap:12px;
+  margin:12px 0; border:1px solid var(--fx-border); border-radius:14px; padding:14px;
+  background:var(--fx-bg); overflow-anchor:none; line-height:1.5;
+}
+.fx-market-card > :is(img,svg) { width:100%; height:auto; aspect-ratio:1; object-fit:cover; border-radius:25%; box-sizing:border-box }
+.fx-market-card > svg { color:var(--fx-blue); background:var(--fx-tint); padding:8px }
+.fx-market-card strong { font-size:15px; font-weight:600 }
+.fx-market-card span { margin-left:8px; color:var(--fx-muted); font-size:12px }
+.fx-market-card p { font-size:13px; color:var(--fx-label); margin:3px 0; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.fx-market-card .fx-market-meta { display:block; font-size:12px; line-height:19px; height:19px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--fx-muted) }
+.fx-market-card .fx-market-meta[role=alert] { color:var(--fx-red) }
+.fx-agent .fx-market-card button { width:80px; height:32px; border-radius:16px; font-size:13px; font-weight:550; background:var(--fx-tint); color:var(--fx-blue) }
+.fx-agent .fx-market-card button[aria-disabled=true] { color:var(--fx-muted); background:var(--fx-panel-2); cursor:default }
+.fx-agent .fx-market-card button[data-installed=true] { color:var(--fx-green) }
+.fx-agent .fx-market-card button:not(:disabled):hover { background:var(--fx-tint) }
+.fx-agent .fx-market-card button[aria-disabled=false]:hover { text-decoration:underline }
+@media (max-width:520px) {
+  .fx-market-card { grid-template-columns:32px minmax(0,1fr) auto; gap:8px; padding:12px }
+  .fx-agent .fx-market-card button { width:64px }
+}
+`
+
+function sourceLabel(market) {
+  if (!market) return '市场不可用'
+  if (market.revision?.startsWith('local-')) return 'Flowx 本地示例'
+  const { id, url, ref, dir } = market.repository
+  if (id === 'flowx') return 'Flowx 默认市场'
+  const name = url.startsWith('file:')
+    ? '本机市场 · ' + url.split('/').at(-1)
+    : url.replace(/^https:\/\//, '').replace(/\.git$/, '')
+  return [name, ref, dir].filter(Boolean).join(' · ')
+}
+
+function CardIcon({ image }) {
+  const [failed, setFailed] = useState(false)
+  if (image && !failed) return h('img', {
+    src: image, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onError: () => setFailed(true),
+  })
+  return h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65,
+    strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+  h('path', { d: 'M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5' }))
+}
+
+export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime, refresh, post, origin }) {
+  const pending = new Set()
+  const subscribers = new Set()
+  let revision = 0
+  const changed = () => {
+    revision++
+    for (const notify of subscribers) notify()
+  }
+  const subscribe = notify => {
+    subscribers.add(notify)
+    return () => subscribers.delete(notify)
+  }
+  const snapshot = () => revision
+  ctx.effect(() => {
+    const style = document.createElement('style')
+    style.textContent = css
+    document.head.append(style)
+    return () => style.remove()
+  })
+  ctx.provide('agent.card.marketplace', function MarketplaceCard({ card }) {
+    useSyncExternalStore(subscribe, snapshot)
+    const owner = useRef(null)
+    const request = useRef(null)
+    const [phase, setPhase] = useState('')
+    const [error, setError] = useState('')
+    const [done, setDone] = useState(null)
+    useLayoutEffect(() => () => request.current?.abort(), [])
+    const { name, version, description, repositoryId, canInstall, protectedSource } = card.data
+    const market = summary.catalogs.find(c => c.repository.id === repositoryId)
+    const repo = market?.repository
+    // Share the marketplace view's revision cache. Chat history contains no image URLs.
+    useEffect(() => {
+      if (market?.revision && !lifetime.aborted) cachedCatalog(market, apiRequest)
+    }, [market])
+    const catalog = catalogs.get(repositoryId)?.result
+    const image = catalog && catalog.revision === market?.revision
+      ? catalog.plugins.find(item => item.name === name)?.image : undefined
+    const approve = ctx.get('plugins.approveInstall')
+    const updateFrom = Object.hasOwn(market?.updateFrom ?? {}, name) ? market.updateFrom[name] : undefined
+    const installed = Object.hasOwn(summary.installed ?? {}, name) || !!protectedSource
+    const unavailable = lifetime.aborted || !approve || summary.unavailable || !market?.revision
+    const blocked = !canInstall || unavailable || pending.has(name) || (installed && !updateFrom)
+    const action = updateFrom ? '更新' : '安装'
+    const label = phase || (pending.has(name) ? '处理中' : installed && !updateFrom ? '已安装'
+      : !canInstall ? '只读' : unavailable ? '不可用' : action)
+    const source = sourceLabel(market)
+    const info = source + ' · ' + name
+    const status = error || (done && installed && !updateFrom ? done : '') ||
+      (summary.unavailable ? '无法读取市场状态' : !approve ? '安装服务不可用' : info)
+
+    async function install() {
+      if (blocked || pending.has(name)) return
+      const controller = new AbortController()
+      request.current = controller
+      const { signal } = controller
+      const abort = () => controller.abort()
+      lifetime.addEventListener('abort', abort, { once: true })
+      pending.add(name)
+      setError('')
+      setPhase('预览中')
+      changed()
+      try {
+        const preview = await post(apiRequest, signal, market, 'preview', { name, updateFrom })
+        if (signal.aborted) return
+        const reviewed = { repository: repo, revision: preview.revision, source: preview.source }
+        if (preview.plugin.name !== name || !preview.revision || preview.currentVersion !== updateFrom) {
+          throw new Error('插件信息已变化，请重新搜索')
+        }
+        setPhase('待批准')
+        if (!await approve(owner.current, origin(reviewed), [preview]) || signal.aborted) return
+        setPhase(action + '中')
+        const result = await post(apiRequest, signal, reviewed, updateFrom ? 'update' : 'install',
+          { name, updateFrom, fingerprint: preview.fingerprint })
+        if (signal.aborted) return
+        setDone(!result.plugin.enabled ? '已安装，插件未启用' : result.restartRequired ? '重启 Flowx 后生效' : '')
+        ctx.emit('plugins/installed')
+        await refresh()
+      } catch (cause) {
+        if (!signal.aborted) {
+          setError(cause.message)
+          void refresh()
+        }
+      } finally {
+        lifetime.removeEventListener('abort', abort)
+        pending.delete(name)
+        if (!signal.aborted) setPhase('')
+        changed()
+      }
+    }
+
+    return h('section', { className: 'fx-market-card', ref: owner, 'aria-label': card.title + ' · ' + source },
+      h(CardIcon, { key: market?.revision, image }),
+      h('div', null, h('strong', null, card.title), version && h('span', null, version.startsWith('v') ? version : 'v' + version),
+        description && h('p', { title: description }, description),
+        h('small', { className: 'fx-market-meta', title: status === info ? [repo?.url, repo?.ref, repo?.dir].filter(Boolean).join(' · ') : status,
+          role: error ? 'alert' : 'status' }, status)),
+      h('button', { type: 'button', 'aria-label': label + ' ' + card.title + ' · ' + source, 'aria-disabled': !!blocked,
+        'data-installed': label === '已安装', onClick: install }, label))
+  })
+  return changed
+}

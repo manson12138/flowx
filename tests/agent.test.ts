@@ -4,10 +4,14 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { agentStore } from '../packages/agent/src/store.ts'
+import { storeDetails } from '../packages/agent/src/tool-images.ts'
+import { LocalBlobStore } from '../packages/blobs/src/index.ts'
+import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import type { Prompt } from '../packages/agent/src/provider.ts'
 import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
+import { toolDetails } from '../packages/agent-codex/src/tool-details.ts'
 import { channelHome } from '../packages/agent-codex/src/channel.ts'
-import { makeTempDir, writeSteps } from './helpers.ts'
+import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
 import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 function options(fixture = 'agent-server') {
@@ -48,6 +52,50 @@ async function waitForExit(binary: string, pid: number) {
 }
 
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
+
+test('Codex async questions accept text in the same turn and preserve user roles without echoing or replaying requests', async t => {
+  const host = await hostFor(t, options())
+  const project = (await json(host)).projects[0].id
+  const { chat, turn } = await json(host, '/turns', { ...prompt, text: 'questions', project })
+  const path = '/chats/' + chat
+  const ready = await until(host, chat, s => s.requests.length)
+  assert.equal(ready.turns[0].steerable, true)
+  assert.equal(ready.requests.length, 1)
+  const request = ready.requests[0].id
+  assert.ok(ready.requests[0].async)
+  assert.deepEqual(ready.requests[0].questions, [
+    { id: '0', text: '城市？' }, { id: '1', text: '渠道？', options: ['微信', '邮件'] },
+  ])
+  assert.equal((await json(host)).chats[0].waiting, true)
+  const response = { turn, request, text: '杭州，微信' }
+  const send = (extra: object) => api(host, path + '/steer', { ...response, ...extra })
+  assert.equal((await api(host, path + '/reply', { request, accept: true })).status, 409)
+  assert.equal((await send({ turn: 'old' })).status, 409)
+  assert.equal((await send({ request: 'unknown' })).status, 409)
+  assert.equal((await send({ text: ' ' })).status, 400)
+  assert.equal((await send({ images: ['a'] })).status, 400)
+  assert.equal((await send({ text: 'fail' })).status, 409)
+  assert.equal((await json(host, path)).requests[0].id, request)
+  assert.equal((await send({})).status, 200)
+  const mid = await until(host, chat, s => s.turns[0].items.at(-1)?.text === '收到')
+  assert.equal(mid.requests.length, 0)
+  assert.equal(mid.turns[0].status, 'running')
+  assert.equal((await send({})).status, 409)
+  assert.equal((await json(host)).chats[0].waiting, false)
+  await json(host, path + '/steer', { turn, text: '继续' })
+  const end = await until(host, chat, s => s.turns[0].status === 'completed')
+  assert.equal(end.turns.length, 1)
+  assert.deepEqual(end.turns[0].items.filter((i: any) => i.type === 'user').map((i: any) => i.text), ['杭州，微信', '继续'])
+  assert.equal((await json(host, path + '/summary')).messageCount, 7)
+  assert.equal((await send({})).status, 409)
+  await json(host, '/turns', { ...prompt, project, chat, after: turn, text: 'show-history' })
+  const resumed = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.deepEqual(JSON.parse(resumed.turns[1].items.at(-1).text), [
+    ['user', 'questions'], ['assistant', 'hello world\n城市？\n渠道？\n- 微信\n- 邮件'],
+    ['user', '杭州，微信'], ['assistant', '收到'], ['user', '继续'], ['assistant', '完成'],
+  ])
+  assert.equal((await api(host, '/turns', { ...prompt, project, chat, after: turn })).status, 409)
+})
 
 async function processInfo(host: TestHost, project: string, chat?: string) {
   const result = await json(host, '/turns', { ...prompt, project, chat, text: 'process info', channel: { name: 'forged' } })
@@ -450,6 +498,104 @@ test('ordinary Codex counts 15 idle minutes from the last concurrent turn and re
   assert.deepEqual(resumed.previous, ['process info'])
 })
 
+test('private replies switch the live Codex reviewer only on acknowledgement and never grant a pending command', async t => {
+  for (const failed of [true, false]) {
+    const config = options()
+    if (failed) writeFileSync(config.plugins['flowx-agent-codex'].binary + '.review-failed', '')
+    const host = await hostFor(t, config)
+    const project = (await json(host)).projects[0].id
+    const { agents } = host.host.ctx
+    const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex', mode: 'read-only' })()
+    const sent: string[] = []
+    const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+    const turn = await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
+    const [request] = (await until(host, chat, s => s.requests.length)).requests
+    assert.match(sent[0], /curl.*允许此次.*帮我审批/s)
+    assert.equal(channel.respond({ id: 'old', text: '允许此次', createdAt: 1000 }), true)
+    assert.match(sent.pop()!, /没有可匹配/)
+    assert.equal(channel.respond({ id: 'other', text: '不要允许此次' }), false)
+    await channel.receive({ id: 'mode', text: '帮我审批' })
+    await waitFor(() => sent[1])
+    assert.match(sent[1], failed ? /未能确认/ : /已切换/)
+    assert.equal((await json(host)).channels[0].mode, failed ? 'read-only' : 'auto')
+    assert.equal((await json(host, '/chats/' + chat)).requests[0].id, request.id)
+    await channel.receive({ id: 'once', text: '允许此次' })
+    await until(host, chat, s => s.turns[0].status === 'completed')
+    assert.equal((await api(host, '/chats/' + chat + '/reply', { request: request.id, accept: true })).status, 409)
+    await channel.receive({ id: 'once', text: '允许此次' })
+    await channel.receive({ id: 'next', text: 'reviewer' })
+    assert.equal(sent.at(-1), failed ? 'user' : 'auto_review')
+    const { turns } = await json(host, '/chats/' + chat)
+    assert.equal(turns[0].id, turn.turn)
+    assert.equal(turns.length, 2)
+  }
+})
+
+test('private questions collect numbered and free-form answers during a turn and after completion', async t => {
+  const host = await hostFor(t, options())
+  const project = (await json(host)).projects[0].id
+  const { agents } = host.host.ctx
+  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex', mode: 'read-only' })()
+  const sent: string[] = []
+  const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const start = (text: string) => json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text })
+  const { turn } = await start('questions')
+  await waitFor(() => sent[0])
+  assert.match(sent[0], /城市/)
+  await channel.receive({ id: '1', text: '成都' })
+  assert.match(sent[1], /1\. 微信/)
+  await channel.receive({ id: '2', text: '2' })
+  const updated = await until(host, chat, s => s.turns[0].items.some((i: any) => i.type === 'user'))
+  assert.equal(updated.turns[0].items.find((i: any) => i.type === 'user').text, '城市？ 成都\n渠道？ 邮件')
+  assert.deepEqual(updated.requests, [])
+  await json(host, '/chats/' + chat + '/steer', { turn, text: '继续' })
+  await until(host, chat, s => s.turns[0].status === 'completed')
+  await start('finished questions')
+  await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.equal(sent.filter(text => text.includes('城市')).length, 2)
+  await channel.receive({ id: 'reserved', text: '允许此次' })
+  assert.match(sent.at(-1)!, /当前正在提问/)
+  assert.equal((await json(host, '/chats/' + chat)).turns.length, 2)
+  await channel.receive({ id: '3', text: '广州' })
+  await channel.receive({ id: '4', text: '1' })
+  const done = await until(host, chat, s => s.turns[2]?.status === 'completed')
+  assert.equal(done.turns[2].input.text, '城市？ 广州\n渠道？ 微信')
+  assert.equal(done.turns[2].input.source, '手机')
+})
+
+test('a workflow receipt does not answer a private question or reorder a synchronous provider reply', async t => {
+  const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const project = (await json(host)).projects[0].id
+  const done = Promise.withResolvers<void>()
+  host.host.ctx.plugin({ name: 'instant', inject: ['agents'], apply(ctx) {
+    ctx.agents.register({ id: 'instant', name: 'Test', modes: [{ id: 'ask', name: 'Ask' }],
+      async models() { return [] },
+      async run(_input, sink) {
+        sink.setSteer!(async () => {
+          sink.item({ id: 'answer', type: 'message', text: '收到' })
+        })
+        sink.item({ id: 'q', type: 'message', text: '城市？', questions: [{ id: 'city', text: '城市？' }] })
+        await done.promise
+      },
+    })
+  } })
+  t.after(() => done.resolve())
+  const { agents } = host.host.ctx
+  const chat = agents.prepareChannel({ name: '私聊', title: '私聊', project, provider: 'instant', mode: 'ask' })()
+  const sent: string[] = []
+  const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const turn = channel.receive({ id: '1', text: '天气' })
+  await waitFor(() => sent[0])
+  channel.recordWorkflowMessage({ id: '2', action: 'received', text: '广州', definitionId: 'task', runId: 'a' })
+  assert.equal((await json(host, '/chats/' + chat)).requests.length, 1)
+  await channel.receive({ id: '3', text: '成都' })
+  const mid = await until(host, chat, s => !s.requests.length)
+  assert.deepEqual(mid.turns[0].items.map((i: any) => i.text), ['城市？', '城市？ 成都', '收到'])
+  assert.equal(mid.workflowMessages[0].text, '广州')
+  done.resolve()
+  await turn
+})
+
 test('channels use independent Codex servers and interrupts while project turns share one server', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),
@@ -543,15 +689,19 @@ async function clawProject(t: test.TestContext, turns = 2) {
   const create = () => host.host.ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',
     project, provider: 'codex', mode: 'read-only' })()
   let controller: AbortController
+  const sent: string[] = []
   function attach(chat: string) {
     controller = new AbortController()
-    return host.host.ctx.agents.attachChannel(chat, controller.signal, { space: 'wechat_claw', spaceOwner: 'owner', async send() {} })
+    return host.host.ctx.agents.attachChannel(chat, controller.signal, {
+      space: 'wechat_claw', spaceOwner: 'owner', async send(text) { sent.push(text) },
+    })
   }
   let chat = create()
   let channel = attach(chat)
   t.after(() => { controller.abort(); return host.host.stop() })
   return {
     state, states, update, project, binary: plugin.binary, get host() { return host }, get chat() { return chat },
+    sent, get channel() { return channel },
     async receive(text: string, expected = 'completed') {
       await channel.receive({ id: text, text })
       const last = (await json(host, '/chats/' + chat)).turns.at(-1)
@@ -567,6 +717,68 @@ async function clawProject(t: test.TestContext, turns = 2) {
     rebind() { controller.abort(); chat = create(); channel = attach(chat) },
   }
 }
+
+test('private approvals resolve only the original turn across identical message and RPC IDs without starting threads', async t => {
+  // A single ordinary reply accidentally sent to turn/start would rotate the native thread.
+  const f = await clawProject(t, 1)
+  const { agents } = f.host.host.ctx
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
+    provider: 'codex', mode: 'read-only' })()
+  const sent: string[] = []
+  const telegram = agents.attachChannel(chat, controller.signal, {
+    space: 'telegram', spaceOwner: 'bot:person', async send(text) { sent.push(text); return ['prompt'] },
+  })
+  const start = { id: 'start', text: 'approve-on-phone' }
+  const wxRun = f.channel.receive(start)
+  const tgRun = telegram.receive(start)
+  await waitFor(() => f.sent[0] && sent[0])
+  const snapshot = (id: string) => json(f.host, '/chats/' + id)
+  const wx = await snapshot(f.chat)
+  const tg = await snapshot(chat)
+  assert.match(f.sent[0], /echo live/)
+  assert.match(sent[0], /允许此次对话/)
+  for (const endpoint of [f.channel, telegram]) {
+    const origin = { runId: 'report-1', definitionId: 'report', workflowTitle: '天气预报' }
+    endpoint.recordWorkflowMessage({ ...origin, id: 'decision', action: 'sent', text: '帮我审批' })
+    endpoint.recordWorkflowMessage({ ...origin, id: 'receipt', action: 'received', text: '允许此次' })
+    await endpoint.receive({ id: 'receipt', text: '允许此次' })
+  }
+  for (const [id, original] of [[f.chat, wx], [chat, tg]]) {
+    const current = await snapshot(id)
+    assert.deepEqual(current.requests, original.requests)
+    assert.equal(current.workflowMessages.length, 2)
+  }
+  const once = { id: 'decision', text: '允许此次' }
+  await f.channel.receive(once)
+  await wxRun
+  await f.channel.receive(once)
+  await f.channel.receive({ id: 'late', text: '帮我审批' })
+  await telegram.receive({ id: 'wrong', text: '允许此次', replyTo: 'previous' })
+  await telegram.receive({ id: 'queued', text: '允许此次' }, { queued: true })
+  assert.equal((await snapshot(chat)).requests[0].id, tg.requests[0].id)
+  await telegram.receive({ id: 'decision', text: '允许此次对话', replyTo: 'prompt' })
+  await tgRun
+  const record = openFlowxDatabase(f.host.dataDir).prepare(
+    'SELECT turn,request FROM agent_channel_replies WHERE chat=? AND message=?')
+  for (const [id, original] of [[f.chat, wx], [chat, tg]]) {
+    assert.deepEqual({ ...record.get(id, 'decision') }, { turn: original.turns[0].id, request: original.requests[0].id })
+    assert.equal((await snapshot(id)).turns.length, 1)
+  }
+  for (const id of ['wrong', 'queued']) assert.deepEqual({ ...record.get(chat, id) }, { turn: null, request: null })
+  controller.abort()
+  await f.restart()
+  await f.channel.receive(once)
+  await f.channel.receive({ id: 'late-again', text: '允许此次对话' })
+  assert.equal((await snapshot(f.chat)).turns.length, 1)
+  for (const [state, decision] of [[f.state(), 'accept'], [f.states('telegram')[0], 'acceptForSession']]) {
+    assert.equal(state.threads.length, 1)
+    assert.equal(state.threads[0].turns.length, 1)
+    assert.equal(state.threads[0].turns[0].text, start.text)
+    assert.equal(state.threads[0].turns[0].decision, decision)
+  }
+})
 
 test('Weixin and Telegram keep separate Codex processes, native memories and threads in the same working directory', async t => {
   const f = await clawProject(t)
@@ -819,6 +1031,117 @@ test('Codex discovers and calls read-only runtime MCP tools on new and resumed t
   }
 })
 
+test('Codex tool details stay out of chat snapshots and can be read by chat, turn and call after restart', async t => {
+  const config = options()
+  config.enabledPlugins.push('flowx-discovery', 'flowx-blobs')
+  let host = await startExampleHost(config)
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const { chat } = await json(host, '/turns', { ...prompt, project, text: 'tool details' })
+  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  const turn = turns[0].id
+  const path = '/chats/' + chat + '/tool-details'
+  const details = (item: string) => json(host, path, { turn, item })
+  const [, search, computer, next, other] = turns[0].items
+  assert.deepEqual(search.tool, { name: 'flowx_runtime · flowx_search', input: '天气 · 类型 plugin',
+    result: '共 1 项\nplugin:weather', durationMs: 0, detailsVersion: 2 })
+  assert.equal(computer.text, '查看插件市场')
+  assert.deepEqual(computer.tool, { name: 'cua_repl · js', result: '返回 2 项内容，含 1 张图片', durationMs: 1234, detailsVersion: 2 })
+  assert.equal(computer.status, 'completed')
+  assert.equal(next.text, '检查安装状态')
+  assert.match(next.detail, /拒绝访问/)
+  assert.equal(other.text, '查询目录')
+  assert.equal(other.tool.input, undefined)
+  assert.doesNotMatch(JSON.stringify(turns), /private-|Bearer |iVBORw0|image\/png/)
+  assert.equal((await host.url('/api/agent' + path, { method: 'POST', body: { turn, item: 'cua' } })).status, 403)
+  assert.equal((await api(host, path, { turn, item: 'absent' })).status, 404)
+  const lookup = await details('search')
+  assert.equal(JSON.parse(lookup.arguments).kind, 'plugin')
+  assert.equal(JSON.parse(lookup.result).items[0].description, 'private-result')
+  assert.doesNotMatch(JSON.stringify(lookup), /private-input|private-key/)
+  const external = await details('other')
+  assert.equal(JSON.parse(external.arguments).query, 'private-query')
+  assert.equal(JSON.parse(external.result).content[0].text, 'private-output')
+  assert.equal(JSON.parse(external.result).structuredContent.rows[0].name, '城市天气')
+  assert.doesNotMatch(external.result, /private-key/)
+  const failure = await details('next')
+  assert.match(failure.result, /拒绝访问/)
+  assert.doesNotMatch(failure.result, /Bearer|private-token/)
+  const different = await json(host, '/turns', { ...prompt, project, text: 'show-history' })
+  assert.equal((await api(host, '/chats/' + different.chat + '/tool-details', { turn, item: 'cua' })).status, 404)
+  const imagePath = '/chats/' + chat + '/tool-image'
+  const imageQuery = { turn, item: 'cua', index: 0 }
+  assert.equal((await host.url('/api/agent' + imagePath, { method: 'POST', body: imageQuery })).status, 403)
+  assert.equal((await api(host, '/chats/' + different.chat + '/tool-image', imageQuery)).status, 404)
+  assert.equal((await api(host, imagePath, { ...imageQuery, item: 'search' })).status, 404)
+  assert.equal((await api(host, imagePath, { ...imageQuery, index: 1 })).status, 404)
+  assert.equal((await api(host, imagePath, { ...imageQuery, index: -1 })).status, 400)
+  await host.host.stop()
+  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  const cua = await details('cua')
+  assert.deepEqual(JSON.parse(cua.arguments), { title: '查看插件市场', code: 'private-code', timeout_ms: 5000 })
+  assert.equal(cua.result, 'private-page')
+  assert.equal(cua.imageCount, 1)
+  assert.doesNotMatch(JSON.stringify(cua), /private-image|private-meta|iVBORw0|[a-f0-9]{64}/)
+  const screenshot = await api(host, imagePath, imageQuery)
+  assert.equal(screenshot.status, 200)
+  assert.equal(screenshot.headers.get('content-type'), 'image/png')
+  assert.equal(screenshot.headers.get('cache-control'), 'no-store')
+  assert.equal(screenshot.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(Buffer.from(await screenshot.arrayBuffer()).toString('base64'), png)
+  await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
+  const resumed = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.doesNotMatch(JSON.stringify(resumed.turns[1]), /private-|iVBORw0/)
+})
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test('tool images use local blobs, reject remote or mismatched sources and bound the number of previews', () => {
+  const blobs = new LocalBlobStore(makeTempDir('tool-images-'))
+  const details = toolDetails({ type: 'dynamicToolCall', contentItems: [
+    { type: 'inputImage', imageUrl: 'data:image/png;base64,' + png },
+    { type: 'inputImage', imageUrl: 'https://example.com/tracker' },
+    { type: 'inputImage', imageUrl: 'data:image/jpeg;base64,' + png },
+    { type: 'inputImage', imageUrl: 'data:image/svg+xml;base64,' + png },
+    { type: 'inputImage', imageUrl: 'data:image/png;base64,' + png },
+  ] })!
+  assert.equal(details.result, undefined)
+  assert.deepEqual(storeDetails(details).images, { files: [], omitted: 5 })
+  const saved = storeDetails(details, blobs)
+  assert.equal(saved.images?.files.length, 2)
+  assert.equal(saved.images?.omitted, 3)
+  assert.deepEqual(saved.images?.files[0], saved.images?.files[1])
+  assert.doesNotMatch(JSON.stringify(saved), /data:|tracker|iVBORw0/)
+  const many = storeDetails({ images: Array(10).fill('data:image/png;base64,' + png) }, blobs)
+  assert.equal(many.images?.files.length, 6)
+  assert.equal(many.images?.omitted, 4)
+  const huge = 'data:image/png;base64,' + 'a'.repeat(12 * 1024 * 1024)
+  assert.equal(storeDetails({ images: [huge] }, blobs).images?.omitted, 1)
+})
+
+test('Codex preserves empty, structured and long results and excludes media data and credentials', () => {
+  const dynamic = toolDetails({ type: 'dynamicToolCall', arguments: { empty: false, password: 'private-pass',
+    headers: [{ name: 'Authorization', value: 'private-key' }], code: 'const apiKey = "private-code"',
+    screenshot: 'data:image/png;base64,private-data' },
+    contentItems: [{ type: 'inputText', text: 'visible' }, { type: 'inputImage', imageUrl: 'private-image' },
+      { type: 'inputAudio', audioUrl: 'private-audio' }] })!
+  assert.equal(JSON.parse(dynamic.arguments!).empty, false)
+  assert.match(dynamic.result!, /visible/)
+  assert.doesNotMatch(JSON.stringify(dynamic), /private-/)
+  assert.deepEqual(toolDetails({ arguments: {}, result: { content: [] } }), { arguments: '{}', result: '[]' })
+  assert.equal(toolDetails({ result: { content: [{ type: 'text', text: '' }] } })?.result, '')
+  assert.equal(toolDetails({ result: { structuredContent: false } })?.result, 'false')
+  assert.equal(toolDetails({ result: null }), undefined)
+  const collab = toolDetails({ type: 'collabAgentToolCall', prompt: '查看目录', receiverThreadIds: ['helper'],
+    agentsStates: { helper: { status: 'completed', message: '找到两个文件' } } })!
+  assert.equal(JSON.parse(collab.arguments!).prompt, '查看目录')
+  assert.equal(JSON.parse(collab.result!).helper.message, '找到两个文件')
+  const long = toolDetails({ result: { content: [{ type: 'text', text: 'password=private-pass ' + 'a'.repeat(300000) }] } })!
+  assert.equal(long.result!.length, 256 * 1024)
+  assert.match(long.result!, /仅保留开头部分/)
+  assert.doesNotMatch(long.result!, /private-pass/)
+})
+
 test('new Codex chats use automatic review and save a new workflow without a separate prompt', async t => {
   const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
@@ -871,14 +1194,28 @@ test('Codex reads node parameters and waits for a single Flowx approval before s
     assert.equal(request.sessionHint, undefined)
     const lookup = pending.turns.at(-1).items.find((i: { id: string }) => i.id === 'lookup')
     assert.equal(lookup.status, 'completed')
+    assert.equal(lookup.tool.input, 'node:agent.call')
+    assert.match(lookup.tool.result, /Agent/)
     assert.equal(lookup.detail, undefined)
+    const path = '/chats/' + chat + '/tool-details'
+    const turnId = pending.turns.at(-1).id
+    const lookupData = await json(host, path, { turn: turnId, item: 'lookup' })
+    assert.ok(JSON.parse(lookupData.result).inputSchema.properties.effort)
+    const before = await json(host, path, { turn: turnId, item: 'save' })
+    assert.equal(JSON.parse(before.arguments).args.graph.nodes[0].config.question, 'proceed?')
+    assert.equal(before.result, undefined)
     assert.equal(definitions.get('approval-demo'), undefined)
     await json(host, '/chats/' + chat + '/reply', { request: request.id, accept })
     const finished = await until(host, chat, s => s.turns.at(-1).status !== 'running')
     const turn = finished.turns.at(-1)
     assert.equal(turn.status, 'completed')
     assert.equal(turn.items.at(-1).status, accept ? 'completed' : 'failed')
+    assert.equal(turn.items.at(-1).tool.input, 'action:workflow.create')
     assert.equal(turn.items.at(-1).detail, accept ? undefined : 'User declined the action')
+    const after = await json(host, path, { turn: turnId, item: 'save' })
+    assert.equal(after.arguments, before.arguments)
+    if (accept) assert.equal(JSON.parse(after.result).id, 'approval-demo')
+    else assert.equal(after.result, 'User declined the action')
     assert.equal(!!definitions.get('approval-demo'), accept)
     assert.doesNotMatch(JSON.stringify(finished), /Bearer |inputSchema|proceed\?/)
   }

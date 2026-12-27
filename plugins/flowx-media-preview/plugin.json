@@ -1,0 +1,6 @@
+{
+  "name": "flowx-media-preview",
+  "version": "0.1.0",
+  "description": "媒体预览，提供图片缩略图、放大查看和多图切换",
+  "client": "./client.js"
+}

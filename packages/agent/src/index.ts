@@ -3,10 +3,12 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
-import { HttpError, eventStream, type FlowxRequest } from '@flowx/server'
+import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, inputTitle, type Chat, type Turn } from './store.ts'
 import { withRuntimeMcp } from './mcp.ts'
-import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
+import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
+import { channelDialog } from './channel-dialog.ts'
+import { rasterType } from './tool-images.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
 import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
@@ -39,8 +41,8 @@ export function apply(ctx: Context, raw: unknown) {
   const store = agentStore(dataDir, defaultProjectDir)
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
-  const { active, enqueue, dispatchQueued, stopTurns, grants } = turnQueue(store, send)
-  const channels = new Map<string, AgentChannel & { binding: ChannelBinding }>()
+  const { active, enqueue, dispatchQueued, stopTurns, grants } = turnQueue(store, send, () => ctx.blobs)
+  const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
   const verifying = new Map<string, symbol>()
   function source(id: string) {
     const service = ctx.get<ProjectService>('projects:' + id)
@@ -156,7 +158,20 @@ export function apply(ctx: Context, raw: unknown) {
         channel.spaceOwner ? ['account', channel.spaceOwner] : ['chat', id],
       ])).digest('hex')
       if (!store.bindChannelScope(id, memoryScope)) invalid('通讯会话与当前账号不匹配')
+      function launch(message: ChannelMessage) {
+        const { project, provider, model, effort, mode } = chat(id)
+        const text = !message.text && message.loadImages ? '[图片]' : message.text
+        return start({ chat: id, project, provider, mode, model, effort, text }, { message })
+      }
+      const dialog = channelDialog((text, signal) => channel.send(text, signal), signal,
+        (message, turn, request) => store.recordReply(id, message, turn, request), launch)
+      function respond(message: ChannelMessage, queued = false) {
+        signal.throwIfAborted()
+        if (!message.id || store.received(id, message.id)) return true
+        return dialog.respond(message, queued)
+      }
       channels.set(id, {
+        dialog,
         binding: { name: entry.channel, chat: id, project: entry.project, space: channel.space,
           spaceOwner: channel.spaceOwner, memoryScope, signal },
         sendBlocked: () => channel.sendBlocked?.(),
@@ -165,14 +180,27 @@ export function apply(ctx: Context, raw: unknown) {
       send('refresh')
       signal.addEventListener('abort', () => {
         channels.delete(id)
+        grants.delete(id)
         active.get(id)?.controller.abort()
         send('refresh')
       }, { once: true })
       return {
         received: messageId => store.received(id, messageId),
         refresh: () => send('refresh'),
-        async receive(message) {
-          // Wait for a local turn (including any pending approvals), then reserve synchronously.
+        recordWorkflowMessage(input) {
+          if (signal.aborted) return
+          try {
+            const message = store.workflowMessages.record(id, input, ctx.blobs)
+            if (message) send('workflow-message', message)
+          } catch {
+            // A transcript failure must never retry a delivered external message.
+            console.warn('[flowx] 未能同步工作流消息到通讯会话', input.runId)
+          }
+        },
+        respond,
+        async receive(message, options) {
+          if (respond(message, options?.queued)) return
+          // Ordinary messages stay FIFO. Never reinterpret a backlog as an answer.
           while (active.has(id)) {
             signal.throwIfAborted()
             await active.get(id)!.done
@@ -180,10 +208,7 @@ export function apply(ctx: Context, raw: unknown) {
           signal.throwIfAborted()
           if (!message.id || store.received(id, message.id)) return
           message.onAccept?.()
-          const { project, provider, model, effort, mode } = chat(id)
-          const text = !message.text && message.loadImages ? '[图片]' : message.text
-          const { done } = start({ chat: id, project, provider, mode, model, effort, text }, { message })
-          await done
+          await launch(message).done
         },
       }
     },
@@ -307,7 +332,7 @@ export function apply(ctx: Context, raw: unknown) {
   })
   function activity(id: string) {
     const job = active.get(id)
-    return { running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size }
+    return { running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size || !!job?.question }
   }
   ctx.server.route('GET', '/api/agent', () => ({
     tasks: store.tasks.queue().map(summary),
@@ -377,12 +402,49 @@ export function apply(ctx: Context, raw: unknown) {
     return source(app).issue(bindings[app], string(data.id))
   })
   ctx.server.route('GET', '/api/agent/chats/:id/summary', req => store.chatSummary(chat(req.params.id).id))
+  function toolDetails(data: Record<string, unknown>, id: string) {
+    const { id: chatId } = chat(id)
+    const turn = string(data.turn)
+    const item = string(data.item, 1024)
+    const saved = store.toolDetails(chatId, turn, item)
+    // A live chat snapshot may already include a call awaiting its next flush.
+    const job = active.get(chatId)
+    const update = job?.turn.id === turn ? job.pendingDetails.get(item) : undefined
+    if (!saved && !update) throw new HttpError(404, 'UNKNOWN_TOOL_CALL', '找不到这次工具调用的详情')
+    return { ...saved, ...update }
+  }
+  post('/chats/:id/tool-details', (data, id) => {
+    const { images, ...text } = toolDetails(data, id)
+    return { ...text, imageCount: images?.files.length, omittedImages: images?.omitted || undefined }
+  })
+  post('/chats/:id/tool-image', (data, id) => {
+    const { index } = data
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) invalid('请检查图片序号')
+    const image = toolDetails(data, id).images?.files[index]
+    const blobs = ctx.blobs
+    if (!image || !blobs?.has(image.id)) throw new HttpError(404, 'UNKNOWN_TOOL_IMAGE', '找不到这张工具图片')
+    return new HttpResult(blobs.get(image.id), { headers: {
+      'content-type': image.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    } })
+  })
+  post('/chats/:id/workflow-image', (data, id) => {
+    const { message, index } = data
+    if (typeof message !== 'number' || !Number.isSafeInteger(message) ||
+        typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) invalid('请检查图片序号')
+    const image = store.workflowMessages.image(chat(id).id, message, index)
+    const bytes = image && ctx.blobs?.has(image) ? ctx.blobs.get(image) : undefined
+    const type = bytes && rasterType(bytes)
+    if (!bytes || !type) throw new HttpError(404, 'UNKNOWN_WORKFLOW_IMAGE', '找不到这张工作流图片')
+    return new HttpResult(bytes, { headers: {
+      'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    } })
+  })
   ctx.server.route('GET', '/api/agent/chats/:id', req => {
-    const { id } = chat(req.params.id)
+    const { id, channel } = chat(req.params.id)
     const job = active.get(id)
     const tasks = new Map(store.tasks.forChat(id).map(task => [task.turn, summary(task)]))
     const turns = store.history(id).map(t => ({ ...t, ...(job && t.id === job.turn.id ? job.turn : {}), task: tasks.get(t.id) }))
-    return { turns, requests: requests(job) }
+    return { turns, requests: requests(job), workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
   post('/chats/:id/pin', (data, id) => {
@@ -408,6 +470,15 @@ export function apply(ctx: Context, raw: unknown) {
   post('/chats/:id/interrupt', (data, id) => {
     const job = active.get(id)
     if (job && job.turn.id === data.turn) job.controller.abort()
+    return { ok: true }
+  })
+  post('/chats/:id/steer', async (data, id) => {
+    const job = active.get(id)
+    if (!job?.steer || job.turn.id !== data.turn || (data.request !== undefined && data.request !== job.question?.id)) {
+      throw new HttpError(409, 'EXPIRED', '当前提问或轮次已结束，请检查最新消息')
+    }
+    if (data.images !== undefined) invalid('运行中仅支持补充文字')
+    await job.steer(string(data.text, 200000))
     return { ok: true }
   })
   post('/chats/:id/reply', (data, id) => {
@@ -438,7 +509,8 @@ export function apply(ctx: Context, raw: unknown) {
     const deliver = blocked ? undefined : channel?.send
     const stored = { text: input.text, images: input.images, to: direct ? entry.channel : undefined,
       localOnly: blocked ? true : undefined }
-    return enqueue(entry, stored, { ...options, notify: deliver }, execute)
+    if (direct) channel?.dialog.update()
+    return enqueue(entry, stored, { ...options, dialog: deliver && !direct ? channel?.dialog : undefined }, execute)
 
     async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
@@ -450,6 +522,9 @@ export function apply(ctx: Context, raw: unknown) {
         scope: origin || channel ? 'summary' : input.mode === 'read-only' ? 'read' : 'manage',
         signal: AbortSignal.any([signal, lifetime.signal]),
         reviewed: agent.supportsMcp && agent.reviewsMcpWrites?.(input.mode),
+        present(card) {
+          sink.item({ id: 'discovery/' + card.kind + '/' + card.id, type: 'card', text: card.title, card })
+        },
         async approve(title, detail, request) {
           return (await sink.ask({ kind: 'permissions', title, detail }, request)).accept
         },
@@ -513,6 +588,7 @@ export function apply(ctx: Context, raw: unknown) {
         const items = turn.items
         const answer = items.findLast(i => i.type === 'message' && i.phase === 'final_answer')
           ?? items.findLast(i => i.type === 'message' && !i.phase)
+        if (answer?.questions?.length) return // Sent as an interactive question by the channel.
         return deliverText(answer?.text?.trim() || 'Agent 本轮没有文字回复。')
       }
 
@@ -584,6 +660,9 @@ export function apply(ctx: Context, raw: unknown) {
   }
 
   post('/turns', data => {
+    if (data.after !== undefined && store.latestTurn(string(data.chat)) !== string(data.after)) {
+      throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查最新提问')
+    }
     const { turn } = start(data, { direct: data.direct === true })
     return { chat: turn.chat, turn: turn.id }
   })

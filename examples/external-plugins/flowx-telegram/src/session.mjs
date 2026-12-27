@@ -43,7 +43,8 @@ export function connect(ctx, grant, nodes) {
     const channel = ctx.agents.attachChannel(saved.chat, signal, {
       space: 'telegram', spaceOwner: grant.resourceIds[0] + ':' + saved.owner,
       async send(text, turn) {
-        await api.sendText(target(), text, turn)
+        const messages = await api.sendText(target(), text, turn)
+        return messages.map(m => String(m.message_id))
       },
     })
     agentError = ''
@@ -51,8 +52,8 @@ export function connect(ctx, grant, nodes) {
     void drain()
   }
 
-  // A Codex turn can wait for a local approval. Keep polling for workflow
-  // buttons meanwhile, and replay unaccepted private messages after restart.
+  // Only ordinary messages enter the durable FIFO. Interactive replies
+  // must reach the current turn even when earlier messages are waiting.
   async function drain() {
     if (processing || !attached) return
     processing = true
@@ -70,7 +71,7 @@ export function connect(ctx, grant, nodes) {
               const bytes = await api.download(msg.photo, turn)
               return ['data:' + imageType(bytes) + ';base64,' + bytes.toString('base64')]
             } : undefined,
-          })
+          }, { queued: true })
         }
         if (!signal.aborted) storage.delete(id)
         agentError = ''
@@ -83,14 +84,22 @@ export function connect(ctx, grant, nodes) {
       processing = false
     }
   }
-  function agent(msg) {
+  function agent(msg, receivedAt, raw) {
     if (!saved.chat || msg.chatId !== saved.owner || msg.messageType === 'file') return
     const id = msg.chatId + ':' + msg.messageId
-    if (attached?.received(id) || (!msg.text.trim() && !msg.attachment)) return
-    storage.set('agent:' + msg.messageId.padStart(20, '0'), {
+    const key = 'agent:' + msg.messageId.padStart(20, '0')
+    if (attached?.received(id) || storage.get(key) || (!msg.text.trim() && !msg.attachment)) return
+    if (!msg.attachment && !raw.forward_origin && attached?.respond({ id, text: msg.text, receivedAt, createdAt: raw.date * 1000,
+      replyTo: raw.reply_to_message && String(raw.reply_to_message.message_id) })) return
+    storage.set(key, {
       id, chat: saved.chat, text: msg.text.trim(), photo: msg.attachment || null,
     })
     void drain()
+  }
+
+  function record(chatId, { runId, workflow }, message) {
+    if (!attached || signal.aborted || !workflow || chatId !== saved.owner) return
+    attached.recordWorkflowMessage({ ...workflow, runId, ...message })
   }
 
   function ensureChat() {
@@ -157,7 +166,7 @@ export function connect(ctx, grant, nodes) {
     return { ...saved, link, warning: warning || agentError, connected: !!attached }
   }
 
-  const live = { binding, signal, api, saved, authorize, target, agent, check, settings,
+  const live = { binding, signal, api, saved, authorize, target, agent, record, check, settings,
     agentChat: () => attached && { project: saved.project, chat: saved.chat },
     stop: () => controller.abort() }
   ensureChat()
@@ -173,13 +182,14 @@ export function connect(ctx, grant, nodes) {
         const offset = cursor && Date.now() - cursor.time < 6 * 86400000 ? cursor.next : 0
         const updates = await api.call('getUpdates', { offset, timeout: 25,
           allowed_updates: ['message', 'callback_query'] }, signal)
+        const receivedAt = performance.timeOrigin + performance.now()
         check()
         let next = offset
         warning = ''
         for (const update of updates) {
           if (!Number.isSafeInteger(update.update_id) || update.update_id < next) continue
           check()
-          const issue = await dispatch(ctx, live, nodes, update)
+          const issue = await dispatch(ctx, live, nodes, update, receivedAt)
           check()
           if (issue) warning = issue
           next = update.update_id + 1

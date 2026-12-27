@@ -8,7 +8,7 @@ import { defaultRepository, parseIndex, repositoryInput } from '../packages/mark
 import { catalog as readCatalog, withRepository } from '../packages/marketplace/src/repository.ts'
 import { MarketUpdates } from '../packages/marketplace/src/updates.ts'
 import { isNewer } from '../packages/plugin-manager/src/version.ts'
-import { makeTempDir, sleep } from './helpers.ts'
+import { makeTempDir, sleep, waitFor } from './helpers.ts'
 import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
 
 const base = '/api/marketplace/repositories'
@@ -484,4 +484,117 @@ test('startup checks all saved markets in the background, deduplicates names and
   const remove = await next.url('/api/plugins/remove', { method: 'POST', body: { name: listing.name } })
   assert.equal(remove.status, 200)
   assert.deepEqual((await summary()).plugins, [])
+})
+
+test('Agent marketplace search uses every current market and persists only redacted cards outside tool logs', async t => {
+  const builtin = repository(defaultRepository.dir)
+  const other = repository('private-folder')
+  const original = defaultRepository.url
+  defaultRepository.url = builtin.input.url
+  t.after(() => { defaultRepository.url = original })
+  const weather = { ...listing, title: '城市天气', description: 'Weather forecast Bearer private-value' }
+  builtin.commit(JSON.stringify(weather))
+  other.commit([weather, { ...second, title: '其他天气' },
+    ...Array.from({ length: 10 }, (_, i) => ({ name: 'fixture-' + i, dir: 'unused', title: '天气' }))]
+    .map(item => JSON.stringify(item)).join('\n'))
+  const { host: { ctx }, url, dataDir } = await hostFor(t, { enabledPlugins: [...enabledPlugins, 'flowx-agent'] })
+  const { repository: custom } = await (await url(base, { method: 'POST', body: other.input })).json()
+  const session = (scope: 'read' | 'manage' | 'summary') => ctx.discovery!.session({
+    scope, signal: new AbortController().signal, async approve() { assert.fail('search does not need approval') },
+  })
+  assert.doesNotMatch(JSON.stringify(session('summary').tools), /marketplace/)
+  const read = session('read')
+  assert.equal(read.tools.length, 3)
+  assert.ok(Buffer.byteLength(read.instructions) <= 650)
+  const query = async (query: string, offset = 0) => {
+    const result = await read.tools[0].execute({ kind: 'marketplace', query, offset })
+    assert.equal(result.success, true, result.text)
+    return JSON.parse(result.text)
+  }
+  assert.equal((await query('天气')).total, 13)
+  assert.equal((await query('天气')).nextOffset, 10)
+  assert.equal((await query('天气', 10)).items.length, 3)
+  assert.equal((await query('其他')).items[0].name, second.name)
+  assert.equal((await query('WEATHER 工作流节点')).total, 2)
+  assert.equal((await query('missing')).total, 0)
+  const name = 'market-fixture'
+  ctx.plugin({ name, inject: ['agents'], apply(api) {
+    api.agents.register({ id: name, name, supportsMcp: true, modes: [{ id: 'ask', name: 'Ask' }],
+      async models() { return [] },
+      async run(input, sink) {
+        const mcp = input.mcp!
+        const rpc = async (method: string, params = {}) => {
+          const response = await fetch(mcp.url, { method: 'POST', headers: { ...mcp.headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
+          return (await response.json()).result
+        }
+        const init = await rpc('initialize')
+        assert.match(init.instructions, /kind=marketplace/)
+        assert.ok(Buffer.byteLength(init.instructions) <= 650)
+        const { tools } = await rpc('tools/list')
+        assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 1600)
+        assert.doesNotMatch(JSON.stringify([init, tools]), /城市天气|private-|file:\/\//)
+        sink.item({ id: 'tool', type: 'activity', text: '搜索 Flowx 能力' })
+        for (const query of ['城市天气', 'test-page']) {
+          const result = await rpc('tools/call', { name: 'flowx_search', arguments: { kind: 'marketplace', query } })
+          assert.equal(result.isError, false)
+          const text = result.content[0].text
+          assert.doesNotMatch(text, /private-|file:\/\/|data:image|\.svg|maintainers|fingerprint/)
+          assert.equal(JSON.parse(text).total, 2)
+        }
+        sink.item({ id: 'final', type: 'message', text: '请选择来源', phase: 'final_answer' })
+      },
+    })
+  } })
+  const [project] = (await (await url('/api/agent')).json()).projects
+  const res = await url('/api/agent/turns', { method: 'POST', headers: { 'x-flowx-agent': '1' },
+    body: { provider: name, project: project.id, text: '安装插件市场的城市天气插件' } })
+  assert.equal(res.status, 200)
+  const { chat } = await res.json()
+  const turn = await waitFor(async () => {
+    const [turn] = (await (await url('/api/agent/chats/' + chat)).json()).turns
+    return turn.status !== 'running' && turn
+  })
+  assert.equal(turn.status, 'completed', turn.error)
+  assert.deepEqual(turn.items.map((i: any) => i.type), ['activity', 'card', 'card', 'message'])
+  assert.deepEqual(turn.items.slice(1, 3).map((i: any) => i.card.data.repositoryId), ['flowx', custom.id])
+  assert.equal(turn.items[2].card.data.canInstall, true)
+  assert.doesNotMatch(JSON.stringify(turn.items), /private-|file:\/\/|data:image/)
+  assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
+  assert.equal((await url(base + '/' + custom.id, { method: 'DELETE' })).status, 200)
+  assert.equal((await query('城市天气')).total, 1)
+})
+
+test('marketplace search shares cold reads, aborts locally and distinguishes missing and stale indexes', async () => {
+  const saved = new Map<string, unknown>()
+  const repositories = ['offline', 'cached', 'cold'].map(id => ({ ...defaultRepository, id }))
+  const [offline, cached, cold] = repositories
+  const gate = Promise.withResolvers<void>()
+  let reads = 0
+  const market = new MarketUpdates({
+    get: key => saved.get(key), set: (key, value) => saved.set(key, value),
+    delete: key => saved.delete(key), entries: () => [...saved],
+  }, async repository => {
+    reads++
+    if (repository !== cold) throw new Error('unreachable remote')
+    await gate.promise
+    return { repository, revision: 'new', source: 'git', plugins: [{ name: 'weather', dir: 'weather', description: '' }] }
+  }, () => {})
+  market.remember({ repository: cached, revision: 'old', source: 'git',
+    plugins: [{ name: 'older', dir: 'older', description: 'weather' }] })
+  const signal = new AbortController().signal
+  market.check(repositories, signal)
+  const controller = new AbortController()
+  const cancelled = market.search(() => repositories, 'weather', controller.signal)
+  const result = market.search(() => repositories, 'WEATHER', signal)
+  controller.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  gate.resolve()
+  const page = await result
+  assert.equal(reads, 3)
+  assert.equal(page.markets, 3)
+  assert.equal(page.unavailable, 1)
+  assert.equal(page.stale, 1)
+  assert.deepEqual(page.matches.map(m => m.repositoryId), [cold.id, cached.id])
+  assert.equal(market.summary(new Map(), repositories).failed.includes(offline.id), true)
 })

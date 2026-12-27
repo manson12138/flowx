@@ -1,3 +1,5 @@
+import { deviceCodeModal } from '@flowx/client-modules/modal'
+
 const base = '/marketplace/submissions'
 const labels = {
   submitting: '提交中', failed: '提交失败', checking: '自动检查中', review: '审核中', changes: '需要修改',
@@ -6,7 +8,7 @@ const labels = {
 const sources = { dev: '开发目录', external: '外部目录', installed: '安装副本' }
 const end = ['merged', 'published', 'closed']
 
-export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, showMarket }) {
+export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, desktop, showMarket }) {
   const button = (text, onClick, primary = false) => h('button', {
     class: 'fx-btn' + (primary ? ' fx-btn-primary' : ''), type: 'button', text, onClick,
   })
@@ -20,7 +22,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   const refresh = button('刷新', () => run(() => load(true), '正在同步 PR…'))
   const history = h('div', {}, actions(account, refresh), list)
   let data, editor, timer, login, pending, reading, stage, generation = 0
-  const post = (action, body = {}, target = base) => apiRequest(target + '/' + action, {
+  const post = (action, body = {}) => apiRequest(base + '/' + action, {
     method: 'POST', body, signal, headers: { 'x-flowx-apps': '1' },
   })
   function notice(text, error = false) {
@@ -42,11 +44,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     })
   }
   function stopLogin() {
-    if (!login) return
-    clearTimeout(login.timer)
-    void apiRequest('/apps/github/authorization', {
-      method: 'POST', headers: { 'x-flowx-apps': '1' }, body: { ticket: login.ticket, cancel: true },
-    }).catch(() => {})
+    login?.abort()
     login = undefined
   }
   function close() {
@@ -167,31 +165,19 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       actions(button('下一步', () => run(inspect, '正在静态检查源码…'), true))))
   }
 
-  async function connect(box) {
-    const before = editor
-    const result = await post('connect', {}, '/apps/github')
-    if (stage !== 'edit' || editor !== before) {
-      await post('authorization', { ticket: result.ticket, cancel: true }, '/apps/github')
-      return
+  async function connect() {
+    const attempt = login = new AbortController()
+    try {
+      const result = await deviceCodeModal({ id: 'github', name: 'GitHub' }, desktop, attempt.signal)
+      if (attempt !== login || result.status === 'cancelled') return
+      if (result.status !== 'connected') throw new Error('授权未完成或已过期，请重新连接')
+      login = undefined
+      editor.needsAuth = true
+      await load()
+      return 'GitHub 已连接，可以检查投稿'
+    } finally {
+      if (attempt === login) login = undefined
     }
-    const attempt = login = { ticket: result.ticket }
-    const cancel = () => { stopLogin(); editor.updateAccount() }
-    box.replaceChildren(h('span', { text: '在 GitHub 输入一次性代码' }), h('strong', { text: result.userCode }),
-      link('前往授权', result.url), button('取消授权', cancel))
-    async function poll() {
-      if (attempt !== login) return
-      try {
-        const state = await post('authorization', { ticket: result.ticket }, '/apps/github')
-        if (attempt !== login) return
-        if (state.status === 'pending') { attempt.timer = setTimeout(poll, 2000); return }
-        login = undefined
-        editor.needsAuth = true
-        if (state.status !== 'connected') throw new Error('授权未完成或已过期，请重新连接')
-        await load()
-        notice('GitHub 已连接，可以检查投稿')
-      } catch (error) { cancel(); notice(error.message, true) }
-    }
-    attempt.timer = setTimeout(poll, 2000)
   }
 
   function edit(input, info, row) {
@@ -219,11 +205,11 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
         if (JSON.stringify(fields) !== JSON.stringify(values())) throw new Error('文案已修改，请重新检查')
         confirm(fields, preview)
       }
-    }, '正在核对官方市场和维护者…'), true)
+    }, '正在核对原投稿人、版本和文件范围…'), true)
     const updateAccount = () => {
       editor.needsAuth = false
       check.disabled = !data.account
-      auth.replaceChildren(data.enabled ? button(data.account ? '重新授权' : '连接 GitHub', () => run(() => connect(auth)))
+      auth.replaceChildren(data.enabled ? button(data.account ? '重新授权' : '连接 GitHub', () => run(connect))
         : h('span', { text: '请先启用 GitHub 连接插件' }), h('span', { text: data.account ? '@' + data.account : '' }))
     }
     const label = (text, control) => h('label', {}, text, control)
@@ -280,7 +266,8 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
           h('p', { text: entry.description }), h('small', { text: entry.types?.join(' · ') || '其他' }))),
       h('div', { text: (previous ? '更新 ' + previous + ' → ' + entry.version : '首次上架') + ' · ' +
         preview.filesCount + ' 个文件 · ' + Math.ceil(preview.size / 1024) + ' KiB' }),
-      h('small', { text: '清单、入口、版本和路径检查通过。未检测到明显密钥，仍请人工检查源码。' + preview.warnings.join('。') }),
+      h('small', { text: (previous ? '已核对原投稿人，只更新本插件和对应索引行。' : '仅新增本插件目录，并追加一行索引。') +
+        '请复核源码中是否含有密钥。' + preview.warnings.join('。') }),
       h('details', { open: true }, h('summary', { text: '文件变化 · examples/external-plugins/' + entry.name }),
         h('pre', { text: changes.map(c => c.action + '  ' + c.path + '  (' + c.size + ' B)').join('\n') })),
       actions(file, inspect), contents,

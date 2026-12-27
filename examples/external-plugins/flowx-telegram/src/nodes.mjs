@@ -54,13 +54,16 @@ export function registerNodes(ctx, current) {
     }),
     output,
     async execute(input, exec) {
-      const { id, api, signal } = await context(input, exec)
+      const { live, id, api, signal } = await context(input, exec)
       let messages
       if (input.messageType === 'text') {
-        messages = await api.sendText(id, input.text || '', signal)
+        messages = await api.sendText(id, input.text || '', signal, undefined, (msg, text) =>
+          live.record(id, exec, { action: 'sent', id: String(msg.message_id), text }))
       } else {
         if (!input.path || Array.from(input.text || '').length > 1024) throw new Error('请检查文件路径和说明长度')
-        messages = [await upload(api, ctx.blobs, input, id, signal)]
+        const { message, attachment } = await upload(api, ctx.blobs, input, id, signal)
+        live.record(id, exec, { action: 'sent', id: String(message.message_id), text: input.text, ...attachment })
+        messages = [message]
       }
       const messageIds = messages.map(m => String(m.message_id))
       return { chatId: id, messageId: messageIds[0], messageIds }
@@ -71,9 +74,10 @@ export function registerNodes(ctx, current) {
     help: targetHelp + '填写原消息 ID 和完整的新文字，每条最多 4096 字符。',
     input: z.strictObject({ chatId, messageId, text }), output: z.object({ chatId: z.string(), messageId: z.string() }),
     async execute(input, exec) {
-      const { id, api, signal } = await context(input, exec)
+      const { live, id, api, signal } = await context(input, exec)
       await api.call('editMessageText', { chat_id: id, message_id: Number(input.messageId), text: input.text,
         link_preview_options: { is_disabled: true } }, signal)
+      live.record(id, exec, { action: 'edited', id: input.messageId, text: input.text })
       return { chatId: id, messageId: input.messageId }
     },
   })
@@ -82,8 +86,9 @@ export function registerNodes(ctx, current) {
     help: targetHelp + '删除后无法撤销，受 Telegram 消息时限和机器人权限限制。',
     input: z.strictObject({ chatId, messageId }), output: z.object({ deleted: z.boolean() }),
     async execute(input, exec) {
-      const { id, api, signal } = await context(input, exec)
+      const { live, id, api, signal } = await context(input, exec)
       await api.call('deleteMessage', { chat_id: id, message_id: Number(input.messageId) }, signal)
+      live.record(id, exec, { action: 'deleted', id: input.messageId })
       return { deleted: true }
     },
   })
@@ -101,7 +106,8 @@ export function registerNodes(ctx, current) {
       })
       signal.throwIfAborted()
       live.target(id)
-      return exec.suspend({ binding: live.binding, chatId: id, messageId: String(msg.message_id), nonce })
+      live.record(id, exec, { action: 'sent', id: String(msg.message_id), text: input.question })
+      return exec.suspend({ binding: live.binding, chatId: id, messageId: String(msg.message_id), nonce, workflow: exec.workflow })
     },
   })
   register({
@@ -112,7 +118,7 @@ export function registerNodes(ctx, current) {
       const { live, id } = await context(input, exec)
       const order = (ctx.storage.get('order') ?? 0) + 1
       ctx.storage.set('order', order)
-      return exec.suspend({ binding: live.binding, chatId: id, order, since: Math.floor(Date.now() / 1000),
+      return exec.suspend({ binding: live.binding, chatId: id, order, workflow: exec.workflow, since: Math.floor(Date.now() / 1000),
         messageType: input.messageType, filter: input.filter || '' })
     },
   })

@@ -16,12 +16,22 @@ const ready = () => waitFor(() => !find('.fx-post [aria-busy]'))
 
 test('market submissions retain draft edits, require public confirmation and preserve history position', async t => {
   const start = setupClient(t)
-  let submits = 0, reads = 0
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  const open = t.mock.method(window, 'open', () => null)
+  let submits = 0, reads = 0, cancelled = false
   const records: object[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
     if (url === '/api/marketplace/updates') return Response.json({ catalogs: [], count: 0, repositories: {}, plugins: [] })
     if (url === '/api/plugins') return Response.json({ plugins: [plugin] })
     if (url === '/api/nodes') return Response.json({ nodes: [] })
+    if (url === '/api/apps/github/connect') {
+      return Response.json({ userCode: 'ABCD-1234', ticket: 'device', url: 'https://github.com/login/device' })
+    }
+    if (url === '/api/apps/github/authorization') {
+      cancelled = JSON.parse(String(init.body)).cancel
+      return Response.json({ status: cancelled ? 'cancelled' : 'pending' })
+    }
     if (url === base) {
       reads++
       return Response.json({ enabled: true, account: 'alice', sources: ['dev:other', 'external:demo'], drafts: [], records })
@@ -63,6 +73,17 @@ test('market submissions retain draft edits, require public confirmation and pre
   notes.value = '编辑后'
   notes.focus()
   root.scrollTop = 220
+  button('重新授权').click()
+  await waitFor(() => find('dialog[open] code')?.textContent === 'ABCD-1234')
+  assert.equal(open.mock.callCount(), 1)
+  assert.equal(find('dialog[open] a').getAttribute('href'), 'https://github.com/login/device')
+  assert.doesNotMatch(find('dialog[open]').textContent, /前往授权/)
+  find('dialog[open] button').click()
+  await ready()
+  assert.equal(cancelled, true)
+  assert.equal(root.scrollTop, 220)
+  assert.equal(notes.value, '编辑后')
+  notes.focus()
   button('保存草稿').click()
   await waitFor(() => find('.fx-post-message').textContent === '已保存草稿')
   await ready()
@@ -75,6 +96,7 @@ test('market submissions retain draft edits, require public confirmation and pre
   await waitFor(() => button('确认并提交 PR'))
   await ready()
   assert.match(find('.fx-post pre').textContent, /新增.*plugin.json/)
+  assert.match(find('.fx-post').textContent, /仅新增本插件目录，并追加一行索引/)
   assert.equal(button('确认并提交 PR').disabled, true)
   assert.equal(submits, 0)
   find('.fx-post-consent input').click()

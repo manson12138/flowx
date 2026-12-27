@@ -460,6 +460,7 @@ function createView({ sidebar, closeSidebar, target }, ctx, count) {
 
 export function apply(ctx) {
   ctx.provide?.('plugins.summary', summary)
+  ctx.provide?.('plugins.approveInstall', approveInstall)
   ctx.on('plugins/installed', () => { if (view) void loadPlugins() })
   ctx.effect(() => {
     const style = h('style', { text: css })

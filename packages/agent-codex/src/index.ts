@@ -102,7 +102,8 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
   try {
     signal.throwIfAborted()
     const full = input.mode === 'full-access'
-    const readOnly = input.mode === 'read-only'
+    // Changing who reviews a channel request does not widen its filesystem sandbox.
+    const readOnly = input.mode === 'read-only' || (!!input.channel && input.mode === 'auto')
     const reviewer = input.mode === 'auto' ? 'auto_review' : 'user'
     const sandbox = full ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write'
     const expected = full ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite'
@@ -163,6 +164,17 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     })
     turnId = turn.id
     if (!turnId) throw new Error('Codex 未返回轮次 ID')
+    const expectedTurnId = turnId
+    if (input.channel && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
+      const result = await rpc.call('turn/settings/update', { threadId, turnId: expectedTurnId, approvalsReviewer: 'auto_review' })
+      if (result.status !== 'applied') throw new Error('Codex 未切换审核者')
+    })
+    sink.setSteer?.(async text => {
+      const accepted = await rpc.call('turn/steer', {
+        threadId, expectedTurnId, input: [{ type: 'text', text, text_elements: [] }],
+      })
+      if (accepted.turnId !== expectedTurnId) throw new Error('Codex 轮次已变化')
+    })
     if (signal.aborted) stop()
     for (const event of queued) receive(event)
     queued.length = 0
@@ -173,6 +185,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     signal.throwIfAborted()
     await project?.complete(threadId, turnId)
   } finally {
+    sink.setSteer?.()
     clearTimeout(timeout)
     signal.removeEventListener('abort', stop)
     for (const request of approvals.values()) request.abort()

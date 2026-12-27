@@ -76,7 +76,7 @@ function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
 
   const agent = section('Codex 专属会话')
   const open = button('打开会话', '', () => ctx.shell.navigate('agent', { project: data.project, chat: data.chat }))
-  const chat = row(agent, '未启用', '私聊绑定后自动开启。Codex 只读访问项目，最终回复发回本人。审批留在 Flowx。', open)
+  const chat = row(agent, '未启用', '私聊绑定后自动开启。Codex 只读访问项目，最终回复发回本人。可在私聊中回复审批和提问。', open)
   const groups = section('授权群组')
   row(groups, '仅处理本人发言', '把机器人加入群组，用本人账号发送 /flowx' + app.label +
     '，再在这里授权。群消息只用于工作流，其他成员无法发起操作或确认。', button('刷新', '', () => request('status')))

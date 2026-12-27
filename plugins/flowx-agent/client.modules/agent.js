@@ -15,6 +15,13 @@ function merge(history, change) {
     turns: history.turns.map(t => t.id === change.turn.id ? { ...t, ...change.turn } : t) }
 }
 
+function mergeWorkflow(history, messages) {
+  if (!messages?.length) return history
+  const rows = new Map(history.workflowMessages?.map(m => [m.id, m]))
+  for (const message of messages) rows.set(message.id, message)
+  return { ...history, workflowMessages: [...rows.values()] }
+}
+
 // The stream belongs to the page. Changing chats replaces only the pending
 // history request, keeping the project list and reconnect timer alive.
 function useChatStream(id, refresh, fail) {
@@ -23,10 +30,10 @@ function useChatStream(id, refresh, fail) {
   const pending = useRef()
   const snapshot = useEffectEvent(async () => {
     if (!id) return
-    const request = pending.current = { id }
+    const request = pending.current = { id, workflowMessages: [] }
     try {
       const result = await api('/chats/' + id)
-      if (pending.current === request) setHistory(merge({ ...result, id }, request.latest))
+      if (pending.current === request) setHistory(mergeWorkflow(merge({ ...result, id }, request.latest), request.workflowMessages))
     } catch (e) {
       if (pending.current === request) fail(e.message)
     } finally {
@@ -44,6 +51,12 @@ function useChatStream(id, refresh, fail) {
     if (pending.current?.id === id) pending.current.latest = change
     setHistory(old => merge(old, change))
   })
+  const workflow = useEffectEvent(event => {
+    const message = JSON.parse(event.data)
+    if (message.chat !== id) return
+    if (pending.current?.id === id) pending.current.workflowMessages.push(message)
+    setHistory(old => old?.id === id ? mergeWorkflow(old, [message]) : old)
+  })
   useEffect(() => {
     snapshot()
     return () => { pending.current = null }
@@ -55,6 +68,7 @@ function useChatStream(id, refresh, fail) {
     events.addEventListener('hello', event => { disconnect(false); sync(event) })
     events.addEventListener('refresh', sync)
     events.addEventListener('turn', update)
+    events.addEventListener('workflow-message', workflow)
     events.onerror = () => disconnect(true)
     return () => events.close()
   }, [])
@@ -66,7 +80,7 @@ function useChatStream(id, refresh, fail) {
   return { history, offline }
 }
 
-export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
+export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardView }) {
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const [data, setData] = useState(empty)
   const [selection, setSelection] = useState(state.selection || {})
@@ -78,6 +92,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
   const [error, fail] = useState('')
   const [, edit] = useState(0)
   const input = useRef(null)
+  const main = useRef(null)
   const version = useRef(0)
   const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
   const disconnected = chat?.connected === false
@@ -90,12 +105,21 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
   const draft = state.drafts.get(key) ?? chat ?? {}
   const { history, offline } = useChatStream(chat?.id, refresh, fail)
   const turns = chat && history?.id === chat.id ? history.turns : []
-  const running = ['queued', 'running'].includes(turns.at(-1)?.status)
+  const latest = turns.at(-1)
+  const running = ['queued', 'running'].includes(latest?.status)
+  const steerable = running && latest.steerable
   const queue = selection.section === 'queue'
-  const pending = running ? history.requests[0] : null
+  // An async question may outlive its turn. Keep the form (including edits) until the next message.
+  const last = latest?.status === 'completed' && !latest.task &&
+    latest.items.findLast(i => i.type === 'message' || i.type === 'user')
+  const question = running ? history.requests.find(r => r.async) : last?.questions?.length
+    ? { async: true, title: '需要你的回答', itemId: last.id, questions: last.questions } : null
+  const pending = running ? history.requests[0] : question
 
   function change(fields) {
-    state.drafts.set(key, { ...(state.drafts.get(key) ?? chat), ...fields })
+    const current = state.drafts.get(key) ?? chat ?? {}
+    const patch = typeof fields === 'function' ? fields(current) : fields
+    state.drafts.set(key, { ...current, ...patch })
     edit(n => n + 1)
   }
   function select(id, entry, agent = provider?.id, section = 'project') {
@@ -132,13 +156,20 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
     return () => { live = false }
   }, [provider?.id, retry, queue, disconnected, channelId])
 
-  async function submit(payload) {
+  async function submit(payload, question) {
+    if (busy) return
     const initial = state.selection
     wait(true)
     fail('')
     try {
-      const result = await api('/turns', { ...payload, project: project.id, chat: chat?.id, provider: provider.id })
-      if (state.drafts.get(key) === draft) state.drafts.delete(key)
+      const result = steerable
+        ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, request: question?.id })
+        : await api('/turns', { ...payload, project: project.id, chat: chat?.id, provider: provider.id })
+      if (!question && state.drafts.get(key) === draft) {
+        if (steerable) change({ text: '' })
+        else state.drafts.delete(key)
+      }
+      if (steerable) return
       await refresh()
       if (state.selection === initial) select(project.id, { id: result.chat, provider: provider.id }, provider.id, initial?.section)
     } catch (e) { fail(e.message) }
@@ -151,7 +182,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
     input.current?.focus()
   }
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
-  return h('div', { className: 'ag-main' },
+  return h('div', { className: 'ag-main', ref: main },
     h('style', null, css),
     createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select, shell, updateChat,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
@@ -160,8 +191,9 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
       chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
-    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, target: selection.turn, tasks: data.tasks,
-      connected: chat.connected, restoreText: chat.connected && !draft.text && !draft.images?.length ? text => {
+    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, target: selection.turn, tasks: data.tasks,
+      workflowMessages: history?.id === chat.id ? history.workflowMessages : undefined,
+      hasAttachments: !!draft.images?.length, connected: chat.connected, restoreText: chat.connected && !draft.text && !draft.images?.length ? text => {
         change({ text })
         input.current?.focus()
       } : undefined }) :
@@ -181,7 +213,10 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
       !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
     data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
-    pending && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
+    pending && !pending.async && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
+    question && h(Request, { key: latest.id + '/' + question.itemId, request: question, hidden: question !== pending,
+      sending: busy || (running ? !steerable : !provider || disconnected),
+      answer: text => submit({ text, mode: chat.mode, model: chat.model, effort: chat.effort, after: latest.id }, question) }),
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
@@ -189,7 +224,8 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
       settings, select, open, draft, change, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
       greeting: !chat && festival?.greeting,
-      busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),
+      busy: busy || (chat?.running && !steerable) || (chat && history?.id !== chat.id),
+      running, steerable, submit, stop, fail, chat, input, main }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell, FilePicker,
       insert: text => change({ text: (draft.text ? draft.text + '\n' : '') + text }) }))
 }

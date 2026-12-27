@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context, Disposer, Fiber } from '@flowx/kernel'
 import type { Connector } from '@flowx/apps'
-import type {} from '@flowx/agent'
+import type { ChannelWorkflowMessage } from '@flowx/agent'
 import { openFlowxDatabase } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import { client, login, SessionExpired, type Grant, type Message } from './ilink.ts'
@@ -22,10 +22,12 @@ export interface WeixinMessage {
 }
 
 type Receiver = (message: WeixinMessage) => Promise<boolean>
+type Source = Pick<ChannelWorkflowMessage, 'runId' | 'definitionId' | 'workflowTitle'>
 
 interface WeixinSession {
   chatId: string
-  send(content: string | Buffer, signal: AbortSignal): Promise<{ chatId: string; messageId: string; sentAt: number }>
+  recordWorkflowMessage(message: ChannelWorkflowMessage): void
+  send(content: string | Buffer, signal: AbortSignal, source?: Source): Promise<{ chatId: string; messageId: string; sentAt: number }>
   receive(handler: Receiver): Disposer
 }
 
@@ -80,7 +82,8 @@ export function apply(ctx: Context, config: unknown) {
     let receiver: Receiver | undefined
     const service: WeixinSession = {
       chatId: fields.chat,
-      async send(content, run) {
+      recordWorkflowMessage(message) { channel.recordWorkflowMessage(message) },
+      async send(content, run, source) {
         const combined = AbortSignal.any([signal, run])
         combined.throwIfAborted()
         if (warning || !ctx.apps.isCurrent('weixin', grant)) throw new Error('请在 Apps 检查微信连接')
@@ -89,8 +92,14 @@ export function apply(ctx: Context, config: unknown) {
         const messageId = randomUUID()
         const sentAt = Date.now()
         try {
-          if (typeof content === 'string') await api.send(content, combined, messageId)
-          else await api.sendImage(content, combined, messageId)
+          if (typeof content === 'string') {
+            await api.send(content, combined, messageId, (id, text) => {
+              if (source) channel.recordWorkflowMessage({ ...source, action: 'sent', id, text })
+            })
+          } else {
+            await api.sendImage(content, combined, messageId)
+            if (source) channel.recordWorkflowMessage({ ...source, action: 'sent', id: messageId, images: [content] })
+          }
         } catch (error) {
           combined.throwIfAborted()
           throw new Error(error instanceof HttpError ? error.message : '无法确认微信是否收到消息，请核对后再试。')
@@ -135,13 +144,41 @@ export function apply(ctx: Context, config: unknown) {
       ctx.apps.updateScanFields(connector, grant, changes)
       Object.assign(fields, changes)
     }
+    // A turn can wait for the next poll. Keep ordinary messages in the encrypted
+    // grant until Agent records them, including any private CDN references.
+    type Input = NonNullable<ReturnType<typeof incoming>>
+    const queue: Input[] = JSON.parse(fields.pending || '[]')
+    let draining = false
+    function accept(input: Input) {
+      if (input.context && input.context !== fields.context) save({ context: input.context })
+    }
+    async function drain() {
+      if (draining || !session) return
+      draining = true
+      try {
+        while (queue.length && session && !signal.aborted) {
+          const input = queue[0]
+          await channel.receive({
+            id: input.id, text: input.text, onAccept: () => accept(input),
+            loadImages: input.images.length ? signal => loadImages(input.images, signal) : undefined,
+          }, { queued: true })
+          queue.shift()
+          save({ pending: JSON.stringify(queue) })
+        }
+      } catch {
+        // Retry unaccepted messages on the next poll. Accepted IDs are idempotent.
+        if (!signal.aborted && session) warning = '微信消息等待处理，请检查 Agent 和项目权限。'
+      } finally { draining = false }
+    }
     async function monitor() {
       let timeout = 40000
       let failures = 0
       await api.notify(true, signal)
+      void drain()
       while (!signal.aborted) {
         try {
           const result = await api.updates(signal, timeout)
+          const receivedAt = performance.timeOrigin + performance.now()
           signal.throwIfAborted()
           status()
           if (Number.isInteger(result.longpolling_timeout_ms)) {
@@ -152,11 +189,8 @@ export function apply(ctx: Context, config: unknown) {
           for (const msg of result.msgs ?? []) {
             signal.throwIfAborted()
             const input = incoming(msg, fields)
-            if (!input || channel.received(input.id)) continue
+            if (!input || channel.received(input.id) || queue.some(item => item.id === input.id)) continue
             const previous = receipt.get(fields.chat, input.id)?.wait_id as string | undefined
-            const accept = () => {
-              if (input.context && input.context !== fields.context) save({ context: input.context })
-            }
             if (receiver && await receiver({
               messageId: input.id, text: input.text, hasImages: !!input.images.length,
               createdAt: msg.create_time_ms || Date.now(), waitId: previous,
@@ -165,21 +199,20 @@ export function apply(ctx: Context, config: unknown) {
                 signal.throwIfAborted()
                 if (!previous) reserve.run(fields.chat, input.id, waitId)
                 const blocked = api.sendBlocked()
-                accept()
+                accept(input)
                 if (blocked && !api.sendBlocked()) channel.refresh()
               },
             })) continue
             if (previous) continue
-            await channel.receive({
-              id: input.id, text: input.text,
-              loadImages: input.images.length ? signal => loadImages(input.images, signal) : undefined,
-              onAccept: accept,
-            })
+            if (!input.images.length && channel.respond({ id: input.id, text: input.text,
+              receivedAt, createdAt: msg.create_time_ms, onAccept: () => accept(input) })) continue
+            queue.push(input)
           }
           signal.throwIfAborted()
           if (typeof result.get_updates_buf === 'string' && result.get_updates_buf && fields.cursor !== result.get_updates_buf) {
-            save({ cursor: result.get_updates_buf })
+            save({ cursor: result.get_updates_buf, pending: JSON.stringify(queue) })
           }
+          void drain()
           failures = 0
           if (!result.msgs?.length || !result.get_updates_buf) await delay(300, undefined, { signal })
         } catch (error) {
@@ -207,7 +240,7 @@ export function apply(ctx: Context, config: unknown) {
     agentChat: grant => session && grant.method === 'qr'
       ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
     qr: {
-      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话保存在 wechat_claw 项目，微信独享 Codex 进程，原生记忆按账号和项目分开。审批请在 Flowx 处理。',
+      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话保存在 wechat_claw 项目，微信独享 Codex 进程，原生记忆按账号和项目分开。可在本人私聊中回复审批和提问。',
       projects: () => ctx.agents.channelProjects(),
       async profile(grant) {
         return { label: warning || grant.label, unverified: !!warning }

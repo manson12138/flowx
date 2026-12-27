@@ -6,7 +6,9 @@ import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
 import type { HistoryMessage, Item, SessionQuery } from './provider.ts'
+import type { StoredDetails } from './tool-images.ts'
 import { taskStore, type TaskOrigin } from './tasks.ts'
+import { channelHistory } from './channel-history.ts'
 
 export interface Project {
   id: string
@@ -43,6 +45,7 @@ export interface Turn {
   chat: string
   status: 'queued' | 'running' | 'completed' | 'interrupted' | 'failed'
   items: Item[]
+  steerable?: boolean
   error?: string
 }
 
@@ -86,6 +89,14 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
       status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS agent_tool_details (
+      turn TEXT NOT NULL REFERENCES agent_turns(id), item TEXT NOT NULL,
+      arguments TEXT, result TEXT, PRIMARY KEY(turn,item)
+    );
+    CREATE TABLE IF NOT EXISTS agent_tool_images (
+      turn TEXT NOT NULL, item TEXT NOT NULL, images TEXT NOT NULL, PRIMARY KEY(turn,item),
+      FOREIGN KEY(turn,item) REFERENCES agent_tool_details(turn,item) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS agent_channels (
       chat TEXT PRIMARY KEY REFERENCES agent_chats(id), name TEXT NOT NULL
     );
@@ -95,6 +106,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     CREATE TABLE IF NOT EXISTS agent_channel_messages (
       chat TEXT NOT NULL REFERENCES agent_channels(chat), message TEXT NOT NULL,
       turn TEXT NOT NULL REFERENCES agent_turns(id), PRIMARY KEY(chat,message)
+    );
+    CREATE TABLE IF NOT EXISTS agent_channel_replies (
+      chat TEXT NOT NULL REFERENCES agent_channels(chat), message TEXT NOT NULL,
+      turn TEXT REFERENCES agent_turns(id), request TEXT, PRIMARY KEY(chat,message)
     );
     CREATE TABLE IF NOT EXISTS agent_workflow_turns (
       turn TEXT PRIMARY KEY REFERENCES agent_turns(id), run_id TEXT NOT NULL, call_index INTEGER NOT NULL, task_key TEXT
@@ -137,6 +152,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   const channel = '(SELECT name FROM agent_channels WHERE chat=c.id) AS channel'
   const messageTime = db.prepare(`INSERT INTO agent_chat_times(chat,last_message_at) VALUES (?,?)
     ON CONFLICT(chat) DO UPDATE SET last_message_at=excluded.last_message_at`)
+  const saveTool = db.prepare(`INSERT INTO agent_tool_details(turn,item,arguments,result) VALUES (?,?,?,?)
+    ON CONFLICT(turn,item) DO UPDATE SET arguments=coalesce(excluded.arguments,arguments), result=coalesce(excluded.result,result)`)
+  const saveImages = db.prepare(`INSERT INTO agent_tool_images(turn,item,images) VALUES (?,?,?)
+    ON CONFLICT(turn,item) DO UPDATE SET images=excluded.images`)
   function saveChat(chat: Chat) {
     db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
       VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
@@ -145,7 +164,14 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         chat.mode, chat.updated)
   }
   return {
-    add, tasks, selfCwd,
+    add, tasks, selfCwd, workflowMessages: channelHistory(db),
+    recordReply(chat: string, message: string, turn?: string, request?: string) {
+      db.prepare('INSERT INTO agent_channel_replies(chat,message,turn,request) VALUES (?,?,?,?)')
+        .run(chat, message, turn ?? null, request ?? null)
+    },
+    channelMode(chat: string, mode: string) {
+      db.prepare('UPDATE agent_chats SET mode=? WHERE id=?').run(mode, chat)
+    },
     createChannel(chat: Chat, name: string) {
       withTransaction(db, () => {
         saveChat(chat)
@@ -157,7 +183,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       return db.prepare('SELECT scope FROM agent_channel_scopes WHERE chat=?').get(chat)?.scope === scope
     },
     received(chat: string, message: string) {
-      return !!db.prepare('SELECT 1 FROM agent_channel_messages WHERE chat=? AND message=?').get(chat, message)
+      return !!db.prepare(`SELECT 1 FROM agent_channel_messages WHERE chat=? AND message=?
+        UNION ALL SELECT 1 FROM agent_channel_replies WHERE chat=? AND message=?
+        UNION ALL SELECT 1 FROM agent_channel_workflow_messages WHERE chat=? AND direction='received' AND message=? LIMIT 1`)
+        .get(chat, message, chat, message, chat, message)
     },
     hide(id: string) {
       db.prepare('UPDATE agent_projects SET hidden=1 WHERE id=?').run(id)
@@ -208,8 +237,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     chatSummary(id: string) {
       return db.prepare(`SELECT started_at AS startedAt, last_message_at AS lastMessageAt,
         (SELECT count(*) FROM agent_turns WHERE chat=c.id) +
+        (SELECT count(*) FROM agent_channel_workflow_messages WHERE chat=c.id) +
         (SELECT count(*) FROM agent_turns t, json_each(t.items) i
-          WHERE t.chat=c.id AND i.value->>'type'='message' AND length(i.value->>'text')>0) AS messageCount
+          WHERE t.chat=c.id AND i.value->>'type' IN ('message','user') AND length(i.value->>'text')>0) AS messageCount
         FROM agent_chats c LEFT JOIN agent_chat_times a ON a.chat=c.id WHERE c.id=?`).get(id)
     },
     edit(id: string, title: string, archive: boolean) {
@@ -243,11 +273,22 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     session(id: string, session: string) {
       db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
     },
-    save(turn: Turn, messageAt?: number) {
+    toolDetails(chat: string, turn: string, item: string): StoredDetails | undefined {
+      const row = db.prepare(`SELECT d.arguments,d.result,i.images FROM agent_tool_details d JOIN agent_turns t ON t.id=d.turn
+        LEFT JOIN agent_tool_images i ON i.turn=d.turn AND i.item=d.item
+        WHERE t.chat=? AND d.turn=? AND d.item=?`).get(chat, turn, item)
+      if (row) return { arguments: row.arguments as string ?? undefined, result: row.result as string ?? undefined,
+        images: row.images ? JSON.parse(String(row.images)) : undefined }
+    },
+    save(turn: Turn, messageAt?: number, details?: ReadonlyMap<string, StoredDetails>) {
       withTransaction(db, () => {
         const saved = db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status IN ('queued','running')")
           .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
         if (!saved.changes) return
+        for (const [id, value] of details ?? []) {
+          saveTool.run(turn.id, id, value.arguments ?? null, value.result ?? null)
+          if (value.images) saveImages.run(turn.id, id, JSON.stringify(value.images))
+        }
         if (messageAt !== undefined) messageTime.run(turn.chat, messageAt)
         if (turn.status !== 'running' && turn.status !== 'queued') {
           db.prepare('UPDATE agent_chats SET updated=? WHERE id=?').run(Date.now(), turn.chat)
@@ -257,23 +298,38 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     messages(id: string): HistoryMessage[] {
       // Only read conversational text. Tool details, binary attachments and approvals stay local.
       const rows = db.prepare(`SELECT json_extract(input,'$.text') AS prompt,
-          (SELECT group_concat(json_extract(value,'$.text'), char(10) ORDER BY key)
-           FROM json_each(t.items) WHERE json_extract(value,'$.type')='message') AS reply
+          (SELECT json_group_array(json_array(value->>'type',value->>'text') ORDER BY key)
+           FROM json_each(t.items) WHERE value->>'type' IN ('message','user')) AS conversation
         FROM agent_turns t WHERE chat=? AND status='completed' AND json_extract(input,'$.to') IS NULL
         ORDER BY rowid DESC LIMIT 32`)
       const messages: HistoryMessage[] = []
       let remaining = 64000
       for (const row of rows.iterate(id)) {
-        const user = String(row.prompt)
-        const reply = String(row.reply ?? '')
-        if (messages.length && user.length + reply.length > remaining) break
-        const size = Math.min(user.length, Math.max(remaining - reply.length, remaining / 2))
-        if (reply) messages.push({ role: 'assistant', text: toUSVString(reply.slice(0, remaining - size)) })
-        messages.push({ role: 'user', text: toUSVString(user.slice(0, size)) })
-        remaining -= user.length + reply.length
+        const prompt = String(row.prompt)
+        const replies: HistoryMessage[] = []
+        for (const [type, text] of JSON.parse(String(row.conversation))) {
+          if (!text) continue
+          const last = replies.at(-1)
+          if (type === 'message' && last?.role === 'assistant') last.text += '\n' + text
+          else replies.push({ role: type === 'user' ? 'user' : 'assistant', text })
+        }
+        const length = replies.reduce((n, item) => n + item.text.length, 0)
+        if (messages.length && prompt.length + length > remaining) break
+        const size = Math.min(prompt.length, Math.max(remaining - length, remaining / 2))
+        remaining -= size
+        for (const { role, text } of replies.reverse()) {
+          if (!remaining) break
+          const part = toUSVString(text.slice(0, remaining))
+          messages.push({ role, text: part })
+          remaining -= part.length
+        }
+        messages.push({ role: 'user', text: toUSVString(prompt.slice(0, size)) })
         if (remaining <= 0) break
       }
       return messages.reverse()
+    },
+    latestTurn(id: string) {
+      return db.prepare('SELECT id FROM agent_turns WHERE chat=? ORDER BY rowid DESC LIMIT 1').get(id)?.id
     },
     history(id: string) {
       return db.prepare(`SELECT t.*, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey

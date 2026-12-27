@@ -21,12 +21,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/toolchain
       - name: Validate the proposed market against the trusted base
-        # The PR introducing this workflow has no trusted validator on main yet.
-        if: ${{ hashFiles('scripts/check-marketplace.ts') != '' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_SHA: ${{ github.sha }}
           AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+          OWNER_ID: ${{ github.event.pull_request.head.repo.owner.id }}
+          SENDER_ID: ${{ github.event.sender.id }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           git fetch --no-tags --depth=1 origin "refs/pull/$PR_NUMBER/merge"

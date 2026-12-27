@@ -8,6 +8,50 @@ const marketPlugins = ['flowx-marketplace', 'ui-plugins', 'ui-shell']
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
 
+test('the shell shows focus indicators only for keyboard navigation, including top-level dialogs', async t => {
+  const kernel = await setupClient(t)(['ui-shell'])
+  const root = document.documentElement
+  const keyboard = () => root.hasAttribute('data-fx-keyboard')
+  const press = (target: Element, key: string) =>
+    target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+  const pointer = (target: Element, pointerType: string) =>
+    target.dispatchEvent(new window.PointerEvent('pointerdown', { pointerType, bubbles: true }))
+  const themePicker = button('.fx-theme-picker')
+  themePicker.focus()
+  assert.equal(window.getComputedStyle(themePicker).outlineStyle, 'none')
+  press(themePicker, 'Tab')
+  assert.ok(keyboard())
+  pointer(themePicker, 'mouse')
+  assert.ok(!keyboard())
+  assert.equal(document.activeElement, themePicker)
+  const dialog = document.createElement('dialog')
+  dialog.className = 'fx-modal'
+  const input = document.createElement('textarea')
+  const close = document.createElement('button')
+  dialog.append(input, close)
+  document.body.append(dialog)
+  dialog.open = true
+  input.focus()
+  assert.equal(document.activeElement, input)
+  assert.equal(window.getComputedStyle(input).outlineStyle, 'none')
+  for (const key of ['a', ' ', 'Enter', 'ArrowLeft']) press(input, key)
+  assert.ok(!keyboard())
+  press(input, 'Tab')
+  close.focus()
+  assert.ok(keyboard())
+  pointer(close, 'touch')
+  assert.equal(window.getComputedStyle(close).outlineStyle, 'none')
+  dialog.remove()
+  themePicker.focus({ preventScroll: true })
+  assert.ok(!keyboard())
+  press(themePicker, 'ArrowRight')
+  assert.ok(keyboard())
+  kernel.disposePlugins()
+  assert.ok(!keyboard())
+  press(root, 'Tab')
+  assert.ok(!keyboard())
+})
+
 test('navigation moves one highlight, skips stale page updates and respects reduced motion', async t => {
   const start = setupClient(t)
   await start(['ui-shell'])

@@ -22,7 +22,7 @@ function message(text: string, user = 91, chat = user, extra = {}) {
     date: Math.floor(Date.now() / 1000), ...extra } }
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, multiple = false) {
   const dir = makeTempDir()
   writeSteps(dir, 'wait', ['telegram.receive', { filter: 'ok' }])
   writeSteps(dir, 'ask', ['telegram.confirm', { question: '是否批准？' }])
@@ -32,7 +32,7 @@ async function fixture(t: TestContext) {
     ['telegram.delete', { messageId: '{{step2.messageId}}' }])
   writeSteps(dir, 'photo', ['telegram.send', { path: '{{input.path}}', messageType: 'image' }])
   writeSteps(dir, 'document', ['telegram.send', { path: '{{input.path}}', messageType: 'file', filename: 'test.txt' }])
-  writeGraph(dir, { id: 'echo', graph: {
+  for (const id of multiple ? ['echo', 'also'] : ['echo']) writeGraph(dir, { id, title: id + ' 测试', graph: {
     nodes: [{ id: 'tg', type: 'trigger.telegram', config: { filter: '/echo' } },
       { id: 'send', type: 'telegram.send', config: { text: '{{input.text}}' } }],
     edges: [{ id: 'a', from: 'tg', to: 'send' }],
@@ -71,6 +71,16 @@ async function fixture(t: TestContext) {
         models: async () => [{ id: 'model', name: 'Test', default: true, efforts: [], images: true }],
         async run(input, sink) {
           prompts.push(input)
+          if (input.text === '开发') {
+            const answer = await sink.ask({ title: '批准命令？', kind: 'command',
+              detail: 'echo token=private-value', session: { key: 'test', hint: '相同命令' } }, sink.signal)
+            if (!answer.accept) return
+            const choice = await sink.ask({ title: '选择', detail: '', questions: [
+              { id: 'project', text: '哪个项目？', options: ['甲', '乙'] },
+            ] }, sink.signal)
+            sink.item({ id: 'done', type: 'message', text: answer.scope + '/' + choice.answers.project })
+            return
+          }
           sink.item({ id: '1', type: 'activity', text: 'internal' })
           sink.item({ id: '2', type: 'message', phase: 'final_answer', text: 'reply ' + input.text })
         },
@@ -112,7 +122,8 @@ async function fixture(t: TestContext) {
     assert.equal(result.status, status, JSON.stringify(result.error))
     return result
   }
-  return { get h() { return h }, calls, prompts, polls, bind, update, run, request, status, settings,
+  const transcript = async () => (await h.url('/api/agent/chats/' + (await status()).chat)).json()
+  return { get h() { return h }, calls, prompts, polls, bind, update, run, request, status, settings, transcript,
     disableProvider() { provider.dispose() },
     hook(value: boolean) { blocked = value }, network(value: boolean) { network = value },
     async restart() { await h.host.stop(); h = await start(h.dataDir) } }
@@ -140,12 +151,19 @@ test('Apps, private pairing, group authorization, redaction and lifecycle', asyn
   await f.settings('allow', { group: '-98' })
   await f.run('send', { chat: '-98' })
   assert.equal(f.calls.at(-1).input.chat_id, '-98')
+  assert.deepEqual((await f.transcript()).workflowMessages, [])
   await f.settings('remove', { group: '-98' })
   await f.run('send', { chat: '-98' }, 'failed')
-  await f.run('manage')
+  const managed = await f.run('manage')
   assert.deepEqual(f.calls.slice(-3).map(x => x.method), ['sendMessage', 'editMessageText', 'deleteMessage'])
+  const { workflowMessages } = await f.transcript()
+  assert.equal(workflowMessages.length, 1)
+  assert.equal(workflowMessages[0].runs[0].runId, managed.runId)
+  assert.equal(workflowMessages[0].status, 'deleted')
+  assert.equal(workflowMessages[0].text, '')
   f.network(true)
   const failure = await f.run('send', { chat: '91' }, 'failed')
+  assert.deepEqual((await f.transcript()).workflowMessages, workflowMessages)
   assert.ok(!JSON.stringify(await f.h.host.ctx.workflows.getEvents(failure.runId)).includes(token))
   const poll = f.polls.at(-1)
   assert.ok((await f.request('probe')).error)
@@ -186,6 +204,7 @@ test('regenerating private links invalidates the old one and auto-binds only the
   await until(() => f.calls.at(-1)?.input.text === 'direct')
   assert.equal(f.calls.at(-1)?.input.chat_id, '91')
   assert.equal(f.prompts.length, 0)
+  assert.deepEqual((await f.transcript()).workflowMessages, [])
 })
 
 test('exclusive managed waits, attachments, persisted offset and message triggers', async t => {
@@ -215,10 +234,39 @@ test('exclusive managed waits, attachments, persisted offset and message trigger
   await f.update(message('/echo hello'), 99)
   await f.update(message('/echo hello'), 99)
   assert.equal((await runs()).length, 1)
+  const { workflowMessages: rows, turns } = await f.transcript()
+  assert.deepEqual(turns, [])
+  assert.equal(f.prompts.length, 0)
+  assert.deepEqual(rows.map((m: any) => [m.direction, m.runs[0].definitionId, m.text, m.imageCount, m.filename]), [
+    ['received', 'wait', '/echo ok', 1, undefined], ['sent', 'photo', '', 1, undefined],
+    ['received', 'wait', 'ok', 0, 'test.txt'], ['sent', 'document', '', 0, 'test.txt'],
+    ['received', 'echo', '/echo hello', 0, undefined], ['sent', 'echo', '/echo hello', 0, undefined],
+  ])
+  assert.equal(rows[0].runs[0].runId, first.runId)
+  assert.equal(rows[2].runs[0].runId, second.runId)
+  assert.equal(rows[4].runs[0].runId, (await runs())[0].runId)
+  assert.equal(rows[5].runs[0].runId, rows[4].runs[0].runId)
   assert.equal(f.calls.at(-1).input.text, '/echo hello')
   f.h.host.ctx.definitions.setTriggersEnabled('echo', false)
   await f.update(message('/echo hello'), 100)
   assert.equal((await runs()).length, 1)
+})
+
+test('one message starting multiple workflows links every run on one incoming row', async t => {
+  const f = await fixture(t, true)
+  await f.bind()
+  const { definitions, workflows } = f.h.host.ctx
+  definitions.setTriggersEnabled('also', true)
+  definitions.setDisplayTitle('also', '另一个工作流')
+  await f.update(message('/echo hello'))
+  await workflows.waitForIdle()
+  definitions.setDisplayTitle('also', '后来的名字')
+  const rows = (await f.transcript()).workflowMessages
+  assert.equal(rows.length, 3)
+  assert.equal(rows[0].direction, 'received')
+  assert.deepEqual(rows[0].runs.map((r: any) => r.workflowTitle).sort(), ['echo 测试', '另一个工作流'])
+  assert.deepEqual(rows[0].runs.map((r: any) => r.runId).sort(), rows.slice(1).map((m: any) => m.runs[0].runId).sort())
+  assert.equal(f.prompts.length, 0)
 })
 
 test('a failed journal write keeps the cursor and retries the original workflow, not a later wait', async t => {
@@ -257,6 +305,54 @@ test('confirmation is bound to the original sender, message, session and managed
   await click(91, 1, 1)
   await click(91, 1, 0)
   assert.equal(((await workflows.get(runId))!.output as any).approved, false)
+  assert.deepEqual((await f.transcript()).workflowMessages.map((m: any) => [m.direction, m.text, m.runs[0].runId]),
+    [['sent', '是否批准？', runId], ['received', '拒绝', runId]])
+})
+
+test('only the paired private chat answers the active Agent request, ahead of a queued turn', async t => {
+  const f = await fixture(t)
+  await f.bind()
+  await f.update(message('/flowx@flowx_bot', 91, -98))
+  await f.settings('allow', { group: '-98' })
+  await f.update(message('开发'))
+  const texts = () => f.calls.filter(c => c.method === 'sendMessage').map(c => c.input.text)
+  await until(() => texts().length === 1)
+  assert.match(texts()[0], /允许此次对话/)
+  const original = await f.transcript()
+  assert.doesNotMatch(texts()[0], /private-value/)
+  await f.update(message('允许此次', 42))
+  await f.update(message('允许此次', 91, -98))
+  await f.update(message('普通消息'))
+  await f.update(message('/echo hello'))
+  assert.deepEqual(texts().slice(1), ['/echo hello'])
+  const current = await f.transcript()
+  assert.deepEqual(current.requests, original.requests)
+  assert.equal(current.turns.length, 1)
+  assert.deepEqual(current.workflowMessages.map((m: any) => [m.direction, m.afterTurn]),
+    [['received', original.turns[0].id], ['sent', original.turns[0].id]])
+  await f.update(message('允许此次对话'))
+  await until(() => texts().length === 3)
+  assert.match(texts()[2], /哪个项目？.*1\. 甲.*2\. 乙/s)
+  await f.update(message('乙'))
+  await until(() => texts().length === 5)
+  assert.deepEqual(texts().slice(-2), ['session/乙', 'reply 普通消息'])
+  assert.deepEqual(f.prompts.map(p => p.text), ['开发', '普通消息'])
+})
+
+test('a Telegram quote must identify the delivered prompt and forwarded commands are inert', async t => {
+  const f = await fixture(t)
+  await f.bind()
+  await f.update(message('开发'))
+  const texts = () => f.calls.filter(c => c.method === 'sendMessage').map(c => c.input.text)
+  await until(() => texts().length === 1)
+  await f.update(message('允许此次', 91, 91, { reply_to_message: { message_id: 999 } }))
+  assert.match(texts()[1], /没有可匹配/)
+  await f.update(message('允许此次', 91, 91, { forward_origin: { type: 'user' } }))
+  await f.update(message('允许此次', 91, 91, { reply_to_message: { message_id: 1 } }))
+  await until(() => texts().some(text => text.includes('哪个项目')))
+  await f.update(message('1'))
+  await until(() => texts().some(text => text.includes('once/甲')))
+  assert.deepEqual(f.prompts.map(p => p.text), ['开发'])
 })
 
 test('Codex channel stays private and persists, waits and triggers take precedence', async t => {

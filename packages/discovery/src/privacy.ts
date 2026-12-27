@@ -16,6 +16,10 @@ export function safeText(text: string) {
     .replace(/((?:password|passwd|authorization|cookie|secret|token|api[-_]?key|credential|private[-_]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi, '$1' + hidden)
 }
 
+export function redact(key: string, value: unknown) {
+  return privateKey.test(key) ? hidden : typeof value === 'string' ? safeText(value) : value
+}
+
 export function serialize(value: unknown) {
-  return JSON.stringify(value, (key, v) => privateKey.test(key) ? hidden : typeof v === 'string' ? safeText(v) : v)
+  return JSON.stringify(value, redact)
 }

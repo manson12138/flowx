@@ -140,7 +140,7 @@ export interface AgentProvider {
   /** Restore context from Flowx messages instead of a provider session handle. */
   history?: 'messages'
   canResume?(session: string): boolean
-  /** Manual chats only. Workflow calls default to the first mode. */
+  /** New project chats and linked private chats. Workflow calls default to the first mode. */
   defaultChatMode?: string
   modes: { id: string; name: string; hint?: string; confirmation?: string }[]
   models(channel?: ChannelBinding): Promise<Model[]>
@@ -229,7 +229,7 @@ export interface AgentsService {
   checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   channelProjects(): { id: string; name: string; cwd: string; self: boolean }[]
   /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
-  prepareChannel(input: { name: string; title: string; project: string; provider: string; mode: string }): () => string
+  prepareChannel(input: { name: string; title: string; project: string; provider: string }): () => string
   attachChannel(chat: string, signal: AbortSignal, channel: AgentChannel): {
     received(messageId: string): boolean
     refresh(): void

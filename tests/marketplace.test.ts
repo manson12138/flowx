@@ -16,7 +16,7 @@ const updates = '/api/marketplace/updates'
 const enabledPlugins = [...BASE_ENABLED, 'flowx-marketplace']
 const listing = {
   name: 'test-page', title: '测试页面', dir: 'packages/test-page', version: '1', image: 'icon.svg',
-  types: ['功能增强', '工作流节点'], banner: '测试推荐',
+  types: ['功能增强', '工作流节点'], banner: '测试推荐', owner: 'demo-user',
 }
 const second = { name: 'another', dir: 'other', image: 'https://example.org/icon.png' }
 
@@ -63,6 +63,9 @@ test('market indexes validate each line, repository addresses and relative paths
   assert.deepEqual(parse({ types: [' 页面 ', '页面', '', '节点'] }).types, ['页面', '节点'])
   assert.equal(parse({ types: [] }).types, undefined)
   assert.equal(parse({ banner: ' 推荐 ' }).banner, '推荐')
+  for (const owner of ['', ' ', '@name', 'foo/bar', 'alice?tab=1', 'a'.repeat(40), 123, null]) {
+    assert.throws(() => parse({ owner }), /GitHub 用户名/)
+  }
   for (const types of ['页面', null, ['有效', 123]]) assert.throws(() => parse({ types }), /插件类型/)
   for (const banner of [' ', {}, 1]) assert.throws(() => parse({ banner }), /推荐文案/)
   for (const dir of ['../outside', '/tmp', '.git/config', 'a/../b', 'a\\b', 'C:/temp', '', './test', 'a//b']) {
@@ -610,7 +613,7 @@ test('linked chats use the project catalog and approve only a searched, unchange
     })
   } })
   const [project] = (await (await url('/api/agent')).json()).projects
-  const chat = ctx.agents.prepareChannel({ name: '微信', title: '微信', project: project.id, provider: name, mode: 'auto' })()
+  const chat = ctx.agents.prepareChannel({ name: '微信', title: '微信', project: project.id, provider: name })()
   const sent: string[] = []
   const channel = ctx.agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   const state = async () => (await url('/api/agent/chats/' + chat)).json()

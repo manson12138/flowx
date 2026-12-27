@@ -1235,7 +1235,60 @@ test('the marketplace switches Git sources, filters listings and opens installed
   await waitFor(() => action() === '安装', 'ordinary navigation returns to the market')
 })
 
-test('market tiles show read-only information on hover and focus, combine type and text filters and rotate at most three picks', async t => {
+test('market owner links follow the listing revision and keep focus when plugin metadata updates', async t => {
+  const start = setupClient(t)
+  const repository = { id: 'flowx', url: 'file:///demo' }
+  const catalog = { repository, revision: 'a', updateFrom: {} }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/plugins') return Response.json({ plugins: [] })
+    if (url === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {}, catalogs: [catalog] })
+    if (url.endsWith('/flowx/plugins')) return Response.json({
+      ...catalog, plugins: [{
+        name: 'demo', description: catalog.revision, maintainers: [12345678],
+        owner: catalog.revision === 'a' ? 'first-owner' : catalog.revision === 'd' ? undefined : 'demo-user',
+      }],
+    })
+    throw new Error(url)
+  })
+  const kernel = await start(marketPlugins)
+  button('[data-nav=plugins]').click()
+  const tile = await waitFor(() => button('.fx-market-tile'), 'market tile')
+  const panel = find('.fx-market-panel')
+  const refresh = (revision: string) => {
+    catalog.revision = revision
+    kernel.emit('invalidate', 'marketplace')
+  }
+  tile.parentElement!.dispatchEvent(new window.MouseEvent('mouseenter'))
+  assert.match(panel.textContent, /所有者.*GitHub.*@first-owner/)
+  assert.doesNotMatch(panel.textContent, /12345678/)
+  assert.equal(panel.querySelector('a')?.href, 'https://github.com/first-owner')
+  refresh('b')
+  await waitFor(() => panel.querySelector('p')?.textContent === 'b', 'new owner')
+  const link = panel.querySelector('a')!
+  assert.equal(panel.getAttribute('role'), 'group')
+  assert.equal(link.href, 'https://github.com/demo-user')
+  assert.equal(link.target, '_blank')
+  assert.equal(link.rel, 'noopener noreferrer')
+  assert.match(panel.textContent, /@demo-user/)
+  assert.equal(panel.querySelectorAll('a[href]').length, 1)
+  tile.focus()
+  link.focus()
+  panel.scrollTop = 12
+  refresh('c')
+  await waitFor(() => panel.querySelector('p')?.textContent === 'c', 'changed description')
+  assert.equal(document.activeElement, link)
+  assert.equal(panel.scrollTop, 12)
+  assert.equal(panel.hidden, false)
+  link.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.equal(document.activeElement, tile)
+  assert.equal(panel.hidden, true)
+  refresh('d')
+  await waitFor(() => panel.querySelector('p')?.textContent === 'd', 'owner omitted')
+  assert.equal(panel.querySelector('a'), null)
+  assert.doesNotMatch(panel.textContent, /所有者|12345678|demo-user/)
+})
+
+test('market tiles show information on hover and focus, combine type and text filters and rotate at most three picks', async t => {
   const start = setupClient(t)
   const repository = { id: 'flowx', url: 'file:///demo' }
   const plugins = [
@@ -1639,7 +1692,9 @@ test('combined updates group by pinned market, require one approval and keep fai
       const repository = repos.find(repo => url === base + '/' + repo.id + '/plugins')!
       return Response.json({
         repository, revision: 'rev-' + repository.id, source: 'git',
-        plugins: candidates.filter(p => p.repository === repository).map(p => ({ ...p, image: 'https://example.org/' + p.name })),
+        plugins: candidates.filter(p => p.repository === repository).map(p => ({
+          ...p, image: 'https://example.org/' + p.name, owner: repository.id + '-owner',
+        })),
       })
     }
     if (url === '/api/marketplace/updates/refresh') {
@@ -1679,6 +1734,7 @@ test('combined updates group by pinned market, require one approval and keep fai
   await waitFor(() => !all().disabled, 'all indexes available')
   assert.match(button('.fx-market-item').textContent, /v1 → v2.*one.git/)
   await waitFor(() => document.querySelectorAll('.fx-market-tile img').length === 3, 'cross-market thumbnails')
+  assert.match(find('.fx-market-item:nth-child(2) .fx-market-owner').textContent, /@two-owner/)
   button('[data-action="check-updates"]').click()
   await waitFor(() => !all().disabled, 'rechecked all markets')
   all().click()

@@ -95,7 +95,7 @@ export function apply(ctx) {
   }) => {
     let catalog
     let featured = []
-    const images = new Map()
+    const updateListings = new Map()
     let busy = false
     let type = ''
     let exactName
@@ -297,8 +297,9 @@ export function apply(ctx) {
         const viewDetails = current && !item.updateFrom
         const action = item.updateFrom ? '更新' : viewDetails ? '查看详情'
           : '安装'
+        const listing = showingUpdates ? updateListings.get(item.repository.id + '/' + item.name) : item
         rows.push(grid.update(item, {
-          image: showingUpdates ? images.get(item.repository.id + '/' + item.name) : item.image,
+          image: listing?.image, owner: listing?.owner,
           current: current?.source, phase, message: message?.repository === market.repository.id ? message : undefined,
           source: showingUpdates && origin(item), action, disabled: locked || !!phase,
           activate: () => viewDetails ? selectPlugin(item.name) : install([item]),
@@ -322,14 +323,14 @@ export function apply(ctx) {
       hint.hidden = true
       info.hidden = !showingUpdates
       if (showingUpdates) {
-        // The badge summary omits thumbnails. Read each contributing catalog only on this tab.
-        images.clear()
+        // The badge summary omits thumbnails and owners. Use only the matching revision.
+        updateListings.clear()
         const repos = new Map(summary.plugins.map(item => [item.repository.id, item]))
         for (const item of repos.values()) {
           const result = cachedCatalog(item, apiRequest)?.result
           if (result?.revision !== item.revision) continue
           for (const plugin of result.plugins) {
-            if (plugin.image) images.set(item.repository.id + '/' + plugin.name, plugin.image)
+            updateListings.set(item.repository.id + '/' + plugin.name, plugin)
           }
         }
         return renderList()

@@ -158,6 +158,9 @@ export const styles = `
 .fx-market-panel h2 { display: inline; margin: 0; font-size: 15px; }
 .fx-market-installed-label { font-size: 12px; margin-left: 8px; color: var(--fx-green); font-weight: 550; }
 .fx-market-panel .fx-plugin-hint { margin-top: 4px; }
+.fx-market-owner { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; line-height: 20px; }
+.fx-market-owner a { justify-self: start; overflow-wrap: anywhere; color: var(--fx-blue); text-decoration: none; }
+.fx-market-owner a:hover { text-decoration: underline; }
 .fx-market-panel p, .fx-market-form p { font-size: 13px; color: var(--fx-label); }
 .fx-market-message, .fx-market-new { margin: 6px 0; font-size: 12px; color: var(--fx-muted); }
 .fx-market-message[role=alert], .fx-market-version.error { color: var(--fx-red); }

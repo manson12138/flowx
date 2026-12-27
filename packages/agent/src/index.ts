@@ -16,6 +16,10 @@ export type * from './provider.ts'
 
 export const inject = ['server']
 
+function defaultChatMode(agent: AgentProvider) {
+  return agent.defaultChatMode ?? agent.modes[0].id
+}
+
 function invalid(message: string): never {
   throw new HttpError(400, 'INVALID_AGENT_INPUT', message)
 }
@@ -131,8 +135,10 @@ export function apply(ctx: Context, raw: unknown) {
       }
     },
     channelProjects: () => store.projects().map(({ id, name, cwd, self }) => ({ id, name, cwd, self })),
-    prepareChannel({ name, title, project: id, provider: agent, mode }) {
+    prepareChannel({ name, title, project: id, provider: agent }) {
       const { owner, provider: current } = provider(agent)
+      // Connectors identify the chat. Only the provider and the owner choose permissions.
+      const mode = defaultChatMode(current)
       if (!current.modes.some(m => m.id === mode && !m.confirmation)) invalid('此 Agent 不支持指定的会话权限')
       const check = () => {
         const value = project(id)
@@ -659,7 +665,7 @@ export function apply(ctx: Context, raw: unknown) {
     const images = data.images ?? []
     checkImages(images)
     if (direct && images.length) invalid('直发仅支持文本')
-    const defaultMode = origin ? agent.modes[0].id : agent.defaultChatMode ?? agent.modes[0].id
+    const defaultMode = origin ? agent.modes[0].id : defaultChatMode(agent)
     const mode = data.mode ? string(data.mode) : existing?.channel ? existing.mode : defaultMode
     if (existing?.channel && mode !== existing.mode) invalid('请先在通讯会话的权限菜单中切换模式')
     const permission = agent.modes.find(m => m.id === mode)

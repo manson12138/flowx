@@ -240,7 +240,7 @@ export function apply(ctx: Context, config: unknown) {
     agentChat: grant => session && grant.method === 'qr'
       ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
     qr: {
-      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话保存在 wechat_claw 项目，微信独享 Codex 进程，原生记忆按账号和项目分开。可在本人私聊中回复审批和提问。',
+      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。新会话默认「帮我批准」，Codex 可写入所选工作区。微信使用独立的 wechat_claw 项目和 Codex 进程，记忆按账号和项目分开。可在本人私聊中回复审批和提问。',
       projects: () => ctx.agents.channelProjects(),
       async profile(grant) {
         return { label: warning || grant.label, unverified: !!warning }
@@ -250,7 +250,7 @@ export function apply(ctx: Context, config: unknown) {
         const selected = project === undefined ? projects[0] : projects.find(item => item.id === project)
         if (!selected) throw new HttpError(400, 'NO_PROJECT', '请先在 Agent 中添加并选择项目')
         const create = ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',
-          provider: 'codex', mode: 'read-only', project: selected.id })
+          provider: 'codex', project: selected.id })
         return login(signal, grant => {
           Object.assign(grant.fields, { chat: create(), project: selected.id })
           grant.label = 'ClawBot · ' + selected.name

@@ -558,9 +558,10 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     const host = await hostFor(t, config)
     const project = (await json(host)).projects[0].id
     const { agents } = host.host.ctx
-    const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex', mode: 'read-only' })()
+    const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
     const sent: string[] = []
     const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+    await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'read-only' })
     const turn = await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
     const [request] = (await until(host, chat, s => s.requests.length)).requests
     assert.match(sent[0], /curl.*允许此次.*帮我审批.*下轮可写工作区/s)
@@ -590,7 +591,7 @@ test('private questions collect numbered and free-form answers during a turn and
   const host = await hostFor(t, options())
   const project = (await json(host)).projects[0].id
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex', mode: 'read-only' })()
+  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []
   const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   const start = (text: string) => json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text })
@@ -636,7 +637,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
   } })
   t.after(() => done.resolve())
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '私聊', title: '私聊', project, provider: 'instant', mode: 'ask' })()
+  const chat = agents.prepareChannel({ name: '私聊', title: '私聊', project, provider: 'instant' })()
   const sent: string[] = []
   const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   const turn = channel.receive({ id: '1', text: '天气' })
@@ -655,10 +656,11 @@ test('returning to the same channel mode cannot revive an earlier prompt’s per
   const host = await hostFor(t, options())
   const project = (await json(host)).projects[0].id
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex', mode: 'read-only' })()
+  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []
   const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   const path = '/chats/' + chat
+  await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'read-only' })
   await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
   const [request] = (await until(host, chat, s => s.requests.length)).requests
   assert.ok(request.sessionHint)
@@ -679,14 +681,20 @@ test('linked chat mode persists per channel and takes effect on the next incomin
   const host = await hostFor(t, { ...options(), enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const { agents } = host.host.ctx
   const project = (await json(host)).projects[0].id
-  const prepare = (name: string) => agents.prepareChannel({ name, title: name, project, provider: 'codex', mode: 'read-only' })()
-  const chat = prepare('Telegram')
-  const other = prepare('微信')
+  const prepare = (name: string, mode: string) => {
+    // External connectors may send extra fields. They cannot choose or elevate permissions.
+    const input = { name, title: name, project, provider: 'codex', mode }
+    return agents.prepareChannel(input)()
+  }
+  const chat = prepare('Telegram', 'read-only')
+  const other = prepare('微信', 'full-access')
   const sent: string[] = []
   const connection = new AbortController()
   const channel = agents.attachChannel(chat, connection.signal, { async send(text) { sent.push(text) } })
   const path = '/chats/' + chat
   const update = (previous: string, mode: string, confirmed?: boolean) => api(host, path + '/mode', { previous, mode, confirmed })
+  assert.deepEqual((await json(host)).channels.map((row: any) => row.mode), ['auto', 'auto'])
+  assert.equal((await update('auto', 'read-only')).status, 200)
   assert.equal((await update('read-only', 'unknown')).status, 400)
   assert.equal((await update('read-only', 'full-access')).status, 400)
   assert.equal((await api(host, '/turns', { ...prompt, project, chat, mode: 'full-access', confirmed: true })).status, 400)
@@ -698,7 +706,7 @@ test('linked chat mode persists per channel and takes effect on the next incomin
   const current = rows.find((row: any) => row.id === chat)
   assert.equal(current.runningMode, 'read-only')
   assert.equal(current.mode, 'auto')
-  assert.equal(rows.find((row: any) => row.id === other).mode, 'read-only')
+  assert.equal(rows.find((row: any) => row.id === other).mode, 'auto')
   assert.equal((await json(host, path)).requests[0].id, request.id)
   await channel.receive({ id: 'approval', text: '允许此次' })
   await channel.receive({ id: 'review', text: 'reviewer' })
@@ -714,6 +722,9 @@ test('linked chat mode persists per channel and takes effect on the next incomin
   }
   connection.abort()
   assert.equal((await update('read-only', 'ask')).status, 400)
+  const resumed = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  await resumed.receive({ id: 'resumed', text: 'process info' })
+  assert.equal(JSON.parse(sent.at(-1)!).sandbox, 'read-only')
   const ordinary = await processInfo(host, project)
   assert.equal((await api(host, '/chats/' + ordinary.chat + '/mode', { previous: 'auto', mode: 'ask' })).status, 400)
 })
@@ -724,7 +735,7 @@ test('channels use independent Codex servers and interrupts while project turns 
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps'] })
   const project = (await json(host)).projects[0].id
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw', project, provider: 'codex', mode: 'read-only' })()
+  const chat = agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw', project, provider: 'codex' })()
   const sent: string[] = []
   function attach() {
     const connection = new AbortController()
@@ -736,7 +747,7 @@ test('channels use independent Codex servers and interrupts while project turns 
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { connection, channel } = attach()
   const first = await info(chat)
-  assert.equal(first.sandbox, 'read-only')
+  assert.equal(first.sandbox, 'workspace-write')
   assert.deepEqual(first.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
   const ordinary = await info()
   assert.notEqual(ordinary.pid, first.pid)
@@ -748,7 +759,7 @@ test('channels use independent Codex servers and interrupts while project turns 
   assert.deepEqual(JSON.parse(sent[1]), { ...first, threads: 2, released: 1, previous: ['process info'] })
   const pending = await json(host, '/turns', { ...prompt, project, text: 'approve' })
   const request = (await until(host, pending.chat, s => s.requests.length)).requests[0]
-  const other = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project, provider: 'codex', mode: 'read-only' })()
+  const other = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project, provider: 'codex' })()
   const telegram = new AbortController()
   agents.attachChannel(other, telegram.signal, { async send() {} })
   const waiting = await json(host, '/turns', { ...prompt, project, chat, text: 'weather-approval' })
@@ -809,7 +820,7 @@ async function clawProject(t: test.TestContext, turns = 2) {
   let host = await start()
   const project = (await json(host)).projects[0].id
   const create = () => host.host.ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',
-    project, provider: 'codex', mode: 'read-only' })()
+    project, provider: 'codex' })()
   let controller: AbortController
   const sent: string[] = []
   function attach(chat: string) {
@@ -847,7 +858,7 @@ test('private approvals resolve only the original turn across identical message 
   const controller = new AbortController()
   t.after(() => controller.abort())
   const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
-    provider: 'codex', mode: 'read-only' })()
+    provider: 'codex' })()
   const sent: string[] = []
   const telegram = agents.attachChannel(chat, controller.signal, {
     space: 'telegram', spaceOwner: 'bot:person', async send(text) { sent.push(text); return ['prompt'] },
@@ -908,7 +919,7 @@ test('Weixin and Telegram keep separate Codex processes, native memories and thr
   const controller = new AbortController()
   t.after(() => controller.abort())
   const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
-    provider: 'codex', mode: 'read-only' })()
+    provider: 'codex' })()
   const replies: string[] = []
   const telegram = agents.attachChannel(chat, controller.signal, {
     space: 'telegram', spaceOwner: 'bot:person', async send(text) { replies.push(text) },
@@ -939,7 +950,7 @@ test('Weixin and Telegram sleep independently after 5 idle minutes and resume th
   const controller = new AbortController()
   t.after(() => controller.abort())
   const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
-    provider: 'codex', mode: 'read-only' })()
+    provider: 'codex' })()
   const telegram = agents.attachChannel(chat, controller.signal, {
     space: 'telegram', spaceOwner: 'bot:person', async send() {},
   })
@@ -986,7 +997,7 @@ test('native memory home survives restart and rebinding only for the same channe
   const { agents } = f.host.host.ctx
   const telegram = async (owner: string, text: string, project = f.project) => {
     const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project,
-      provider: 'codex', mode: 'read-only' })()
+      provider: 'codex' })()
     const controller = new AbortController()
     const channel = agents.attachChannel(chat, controller.signal, {
       space: 'telegram', spaceOwner: owner, async send() {},

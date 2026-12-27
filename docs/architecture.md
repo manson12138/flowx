@@ -127,7 +127,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 ### Telegram 连接
 
-[flowx-telegram](https://github.com/wwog/flowx-marketplace/blob/main/flowx-telegram/index.mjs) 是默认市场中的热加载外部插件。安装事务提交时即发布 Apps 连接器、`apps.view.telegram`、消息触发器和五个工作流节点。Apps 在主机上用 `getMe` 核验 Bot Token，并检查 Webhook 冲突。Apps 在扫码、令牌、OAuth 和本机连接成功后统一打开对应详情。Telegram 详情自动获取一次性私聊链接。本人点击 Start 确认用户 ID 后使用默认 Flowx 项目创建只读会话，群组另由本机授权。令牌只进入 Apps 加密授权，含令牌的 URL、上游响应和网络异常不进入工作流或浏览器。
+[flowx-telegram](https://github.com/wwog/flowx-marketplace/blob/main/flowx-telegram/index.mjs) 是默认市场中的热加载外部插件。安装事务提交时即发布 Apps 连接器、`apps.view.telegram`、消息触发器和五个工作流节点。Apps 在主机上用 `getMe` 核验 Bot Token，并检查 Webhook 冲突。Apps 在扫码、令牌、OAuth 和本机连接成功后统一打开对应详情。Telegram 详情自动获取一次性私聊链接。本人点击 Start 确认用户 ID 后使用默认 Flowx 项目创建独立会话，群组另由本机授权。令牌只进入 Apps 加密授权，含令牌的 URL、上游响应和网络异常不进入工作流或浏览器。
 
 每个有效绑定使用一个长轮询。主机 `ctx.storage` 保存绑定标识、群组、游标和消息处理进度。处理完一条更新才推进游标。回调校验用户、聊天、消息、随机标识及当前绑定。等待用 `resumeKey` 限定恢复方，按登记顺序独占匹配消息。插件在下载前固定接收方，附件写入 blobs。匹配触发器的工作流按绑定、聊天、消息和工作流 ID 生成稳定的运行 ID，启动前核对 revision。记录运行时遇到临时写入故障，保留游标和投递目标，重试时按运行 ID 去重。画布校验失败则提示检查配置，继续接收后续更新。发送、编辑、删除和发起确认均为 `external`。
 
@@ -317,7 +317,7 @@ Codex 在默认项目和通讯会话中按相同规则选择沙箱。「由我�
 
 模型使用的初始化指令、MCP 工具说明、操作签名说明、Skill、参考和模板统一用英文。审批摘要和面向用户的工具名称使用中文。目录里的插件自述、节点详情、用户数据及来源服务的原始诊断保留原文并按相同规则脱敏。工作流参数校验按调用选择英文，工作台仍默认中文。
 
-提供者用 `defaultChatMode` 指定手动聊天的默认权限。Codex 新聊天默认「帮我批准」，工作流节点仍默认「由我批准」，通讯会话使用本会话保存的权限。[Codex 适配器](../packages/agent-codex/src/index.ts) 使用 `reviewsMcpWrites` 同时配置审核和声明审核范围。「帮我批准」对允许写入的通用工具设置 `approval_mode = "auto"` 和 `auto_review`。适配器核对审核者、审批策略和沙箱，配置不符时停止发送。
+项目聊天和 `agents.prepareChannel` 共用提供者的 `defaultChatMode`，未指定时取首个模式。连接器只提供身份和项目，不能指定权限。Codex 新聊天（含微信和 Telegram）默认「帮我批准」，工作流节点仍默认「由我批准」。每次接入和收信沿用本会话保存的权限，重连和重启不重置。[Codex 适配器](../packages/agent-codex/src/index.ts) 使用 `reviewsMcpWrites` 同时配置审核和声明审核范围。「帮我批准」对允许写入的通用工具设置 `approval_mode = "auto"` 和 `auto_review`。适配器核对审核者、审批策略和沙箱，配置不符时停止发送。
 
 [发现会话](../packages/discovery/src/tools.ts) 按当前权限解析操作，检查参数、版本和运行状态。提供者已审核的工作流和运行写操作不重复弹窗。其他写操作由 Flowx 逐次确认。插件测试、安装和重载始终针对暂存副本确认，扩展操作也须单独确认。
 

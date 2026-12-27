@@ -55,7 +55,9 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     if (open && !open.article.contains(event.target)) close()
   }
   function escape(event) {
-    if (event.key === 'Escape') close()
+    if (event.key !== 'Escape' || !open) return
+    if (open.panel.contains(document.activeElement)) open.trigger.focus({ preventScroll: true })
+    close()
   }
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', escape)
@@ -73,7 +75,10 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     const trigger = h('button', {
       class: 'fx-market-tile', 'aria-describedby': id, onFocus: () => reveal(name),
     })
-    const panel = h('div', { class: 'fx-market-panel', id, role: 'tooltip', hidden: true })
+    const heading = h('div')
+    const ownerRow = h('div', { class: 'fx-market-owner fx-plugin-hint', hidden: true })
+    const details = h('div')
+    const panel = h('div', { class: 'fx-market-panel', id, hidden: true }, heading, ownerRow, details)
     const article = h('article', {
       class: 'fx-market-item',
       onMouseenter: () => reveal(name),
@@ -84,19 +89,19 @@ export function marketGrid(h, icon, scrollContainer, signal) {
         if (open?.article === article && !article.contains(event.relatedTarget)) close()
       },
     }, trigger, panel)
-    return { article, trigger, panel }
+    return { article, trigger, panel, heading, ownerRow, details }
   }
 
   function update(item, state) {
     let tile = tiles.get(item.name)
     if (!tile) tiles.set(item.name, tile = createTile(item.name))
-    const { trigger, panel, article } = tile
-    const { image, phase, message, source, current, action, disabled, activate } = state
+    const { trigger, panel, article, ownerRow } = tile
+    const { image, owner, phase, message, source, current, action, disabled, activate } = state
     // Always act on the latest revision, even when the displayed metadata hasn't changed.
     trigger.onclick = activate
     trigger.disabled = disabled
     if (disabled && tile === open) close()
-    const inputs = [image, phase, message, source, current, action,
+    const inputs = [image, phase, message, source, current, action, owner,
       item.title, item.version, item.description, item.updateFrom, ...typesOf(item)]
     if (tile.inputs?.length === inputs.length && inputs.every((value, i) => value === tile.inputs[i])) return article
     tile.inputs = inputs
@@ -124,10 +129,23 @@ export function marketGrid(h, icon, scrollContainer, signal) {
         change && h('span', { class: 'fx-market-dot', 'aria-hidden': 'true' }),
         h('span', { text: title })),
       h('span', { class: 'fx-market-version' + (message?.error ? ' error' : ''), text: status }))
-    panel.replaceChildren(...[
+    tile.heading.replaceChildren(...[
       h('h2', { text: title }),
       installed && h('span', { class: 'fx-market-installed-label', text: installed }),
       h('div', { class: 'fx-plugin-hint', text: [item.title && item.name, ...typesOf(item)].filter(Boolean).join(' · ') }),
+    ].filter(Boolean))
+    panel.setAttribute('role', owner ? 'group' : 'tooltip')
+    if (tile.owner !== owner) {
+      if (ownerRow.contains(document.activeElement)) trigger.focus({ preventScroll: true })
+      tile.owner = owner
+      ownerRow.hidden = !owner
+      ownerRow.replaceChildren()
+      if (owner) ownerRow.append('所有者 · GitHub', h('a', {
+        href: 'https://github.com/' + owner, target: '_blank', rel: 'noopener noreferrer',
+        text: '@' + owner + ' ↗', 'aria-label': '@' + owner + ' 的 GitHub 主页',
+      }))
+    }
+    tile.details.replaceChildren(...[
       item.description && h('p', { text: item.description }),
       change && h('div', { class: 'fx-market-new', text: change }),
       source && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + source }),

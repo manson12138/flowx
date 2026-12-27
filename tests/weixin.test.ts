@@ -94,7 +94,8 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
     const h = await startExampleHost({ enabledPlugins: plugins, dataDir, workflowDir })
     h.host.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
       ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages',
-        modes: [{ id: 'ask', name: 'Ask' }, { id: 'read-only', name: '只读' }],
+        defaultChatMode: 'auto',
+        modes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: '帮我批准' }, { id: 'read-only', name: '只读' }],
         models: async channel => [{ id: 'test', name: channel?.space ? 'Claw model' : 'Test',
           default: true, defaultEffort: 'medium', efforts: ['low', 'medium'], images: true }],
         async run(input, sink) {
@@ -561,7 +562,7 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   assert.equal(entry.connected, true)
   assert.equal(entry.title, '微信 · OpenClaw')
   assert.equal(entry.space, 'wechat_claw')
-  assert.equal(entry.mode, 'read-only')
+  assert.equal(entry.mode, 'auto')
   assert.match(entry.sendBlocked, /先在微信里给 ClawBot/)
   const input = { chat, project, provider: 'codex', text: 'local' }
   const turn = (body: object) => h.url('/api/agent/turns', { ...agent, body })
@@ -578,7 +579,7 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
     { ...first, message_type: 2 }, first, first, next,
   ] })
   await until(() => f.polls.length === 2)
-  assert.deepEqual(f.prompts.map(p => [p.cwd, p.mode, p.text]), [[cwd, 'read-only', '你好'], [cwd, 'read-only', '继续']])
+  assert.deepEqual(f.prompts.map(p => [p.cwd, p.mode, p.text]), [[cwd, 'auto', '你好'], [cwd, 'auto', '继续']])
   assert.equal(f.prompts[1].history?.[0].text, '你好')
   assert.equal(f.prompts[0].channel?.name, '微信')
   assert.equal(f.prompts[0].channel?.space, 'wechat_claw')
@@ -617,6 +618,9 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   assert.equal(f.prompts.length, 4)
   assert.equal(f.prompts.find(p => p.text === 'ordinary')?.channel, undefined)
   assert.equal(f.prompts.find(p => p.text === 'local')?.channel, f.prompts[0].channel)
+  assert.ok((await h.url('/api/agent/chats/' + chat + '/mode', {
+    ...agent, body: { previous: 'auto', mode: 'read-only' },
+  })).ok)
   await f.restart()
   assert.equal(f.prompts[0].channel?.signal.aborted, true)
   assert.ok(f.polls[1].signal.aborted)
@@ -628,6 +632,7 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   await until(() => f.polls.length === 4)
   assert.equal(f.sent.length, 5)
   assert.equal(f.sent[4].item_list[0].text_item.text, '答复 重启后')
+  assert.equal(f.prompts.at(-1)?.mode, 'read-only')
   assert.notEqual(f.prompts.at(-1)?.channel, f.prompts[0].channel)
   assert.doesNotMatch(JSON.stringify(f.prompts.at(-1)?.history), /只发到手机|ordinary/)
   assert.equal((await history(f.host, chat)).turns.length, 5)
@@ -861,6 +866,7 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   assert.equal(account.getAttribute('aria-current'), 'page')
   assert.equal(find('.fx-weixin h1').textContent, '微信 · OpenClaw')
   assert.match(find('.fx-weixin').textContent, /wechat_claw/)
+  assert.match(find('.fx-weixin').textContent, /新会话默认「帮我批准」/)
   assert.ok(find('.fx-weixin').textContent.includes(app.projects[0].cwd))
   assert.doesNotMatch(find('.fx-weixin').textContent, /private-|hidden-qr/)
   find('.fx-weixin .fx-btn-primary').click()
@@ -871,7 +877,7 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   await until(() => !!find('.ag-model')?.textContent.includes('Claw model'))
   assert.match(find('.ag-model').textContent, /中/)
   assert.equal(document.querySelectorAll('.ag-side [aria-label="微信 · OpenClaw"]').length, 1)
-  assert.match(find('.ag-bottom').textContent, /只读/)
+  assert.match(find('.ag-bottom').textContent, /帮我批准/)
   const input = find('.ag-compose textarea') as HTMLTextAreaElement
   function type(value: string) {
     Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value)

@@ -115,9 +115,9 @@ export function submissionAuthor(entry: Listing) {
   return entry.maintainers?.length === 1 ? entry.maintainers[0] : undefined
 }
 
-export function publication(before: string, author: number, snapshot: Snapshot, fields: Metadata) {
+export function publication(before: string, author: number, snapshot: Snapshot, fields: Metadata, owner: string) {
   const { name, version, icons } = snapshot
-  if (!Number.isSafeInteger(author) || author <= 0) invalid('无法确认 GitHub 投稿账号')
+  if (!Number.isSafeInteger(author) || author <= 0 || !owner) invalid('无法确认 GitHub 投稿账号')
   const list = parseIndex(before)
   const old = list.find(item => item.name === name)
   if (list.some(p => p.name !== name && [p.name, p.dir.split('/')[0]].some(v => v.toLowerCase() === name.toLowerCase()))) {
@@ -132,7 +132,7 @@ export function publication(before: string, author: number, snapshot: Snapshot, 
   if (!title || !description) invalid('请填写展示名称和简介')
   if (image && !icons.includes(image)) invalid('请选择插件目录内不超过 256 KiB 的有效图片')
   const entry = { name, title, version, description, dir: name, ...(image && { image: name + '/' + image }),
-    ...(types.length && { types }), ...(old?.banner && { banner: old.banner }), maintainers: [author] }
+    ...(types.length && { types }), ...(old?.banner && { banner: old.banner }), maintainers: [author], owner }
   const line = JSON.stringify(entry)
   const index = old ? before.split('\n').map(row => row.trim() && JSON.parse(row).name === name ? line : row).join('\n')
     : before + (before && !before.endsWith('\n') ? '\n' : '') + line + '\n'

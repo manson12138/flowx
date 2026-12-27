@@ -128,7 +128,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'thread/start':
     case 'thread/resume': {
       assert.equal(p.cwd, project.roots[0].path)
-      assert.equal(p.sandbox, 'read-only')
+      assert.equal(p.sandbox, 'workspace-write')
+      assert.equal(p.approvalsReviewer, 'auto_review')
       assert.equal(p.approvalPolicy, 'on-request')
       assert.equal(p.config['features.memories'], true)
       assert.equal(p.config['memories.use_memories'], true)
@@ -152,7 +153,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       loaded.set(current, p)
       const result = state.threads.find(t => t.id === current)
       reply({ thread: flags.mismatch ? { ...result, projectId: 'other' } : result,
-        model: p.model, cwd: p.cwd, sandbox: { type: 'readOnly' }, approvalPolicy: p.approvalPolicy })
+        model: p.model, cwd: p.cwd, sandbox: { type: 'workspaceWrite' },
+        approvalsReviewer: p.approvalsReviewer, approvalPolicy: p.approvalPolicy })
       break
     }
     case 'thread/memoryMode/set':

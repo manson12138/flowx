@@ -174,6 +174,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   const submit = async (status = 200) => request(base + '/submit', { ...input, confirm: true, ticket: (await preview()).ticket }, status)
   const draft = await preview()
   assert.deepEqual(draft.entry.maintainers, [123])
+  assert.equal(draft.entry.owner, 'author')
   assert.ok(draft.changes.every((f: any) => f.action === '新增'))
   const file = { ...input, ticket: draft.ticket, path: 'index.mjs' }
   assert.match((await request(base + '/file', file)).current, /must not execute/)
@@ -235,6 +236,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   assert.deepEqual(files.map(f => f.path), [indexPath, ...['more.mjs', 'plugin.json'].map(f => 'demo/' + f)])
   assert.ok(files.every(f => f.sha !== null))
   assert.deepEqual(JSON.parse(files[0].content).maintainers, [123])
+  assert.equal(JSON.parse(files[0].content).owner, 'author')
   assert.equal(JSON.parse(files[0].content).version, '1.1.0')
   await request(github + 'disconnect', {})
   assert.equal((await request(base)).records.length, 0)
@@ -262,17 +264,20 @@ test('only the unique original submitter can upgrade, even if a PR rewrites owne
     { path: 'plugin.json', data: Buffer.from(JSON.stringify(manifest)) },
     { path: 'index.mjs', data: Buffer.from('export function apply() {}') },
   ], [])
-  const first = publication('', 123, snapshot, fields)
+  const first = publication('', 123, snapshot, fields, 'author')
+  const renamed = publication(first.index, 123, { ...snapshot, version: '2.0' }, fields, 'renamed')
+  assert.equal(renamed.entry.owner, 'renamed')
+  assert.deepEqual(renamed.entry.maintainers, [123])
   for (const maintainers of [undefined, [456], [123, 456], [456, 123]]) {
     const index = JSON.stringify({ ...first.entry, maintainers })
-    assert.throws(() => publication(index, 123, { ...snapshot, version: '2.0' }, fields), /原投稿人/)
+    assert.throws(() => publication(index, 123, { ...snapshot, version: '2.0' }, fields, 'author'), /原投稿人/)
   }
   for (const version of ['0.9', '1.0.0-beta.1', '1.0', 'v1.0.0+build']) {
-    assert.throws(() => publication(first.index, 123, { ...snapshot, version }, fields), /高于市场版本/)
+    assert.throws(() => publication(first.index, 123, { ...snapshot, version }, fields, 'author'), /高于市场版本/)
   }
   const alias = JSON.stringify({ ...first.entry, name: 'neighbor', dir: 'demo/subdir' })
-  assert.throws(() => publication(alias, 123, snapshot, fields), /同名插件或目录/)
-  assert.throws(() => publication(first.index, 123, { ...snapshot, name: 'Demo' }, fields), /同名插件或目录/)
+  assert.throws(() => publication(alias, 123, snapshot, fields, 'author'), /同名插件或目录/)
+  assert.throws(() => publication(first.index, 123, { ...snapshot, name: 'Demo' }, fields, 'author'), /同名插件或目录/)
 })
 
 test('GitHub refresh rejects scope expansion and account swaps and never sends a client secret', async t => {

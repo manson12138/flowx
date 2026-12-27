@@ -62,7 +62,7 @@ export async function prepareDelist(gh: GitHubSession, input: DelistInput, activ
 export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Metadata, active?: Submission) {
   const { name, version, registrations } = snapshot
   const { base, treeId, tree, read, before } = await readMarket(gh, name, false, active)
-  const { index, entry, previous } = publication(before, gh.id, snapshot, fields)
+  const { index, entry, previous } = publication(before, gh.id, snapshot, fields, gh.login)
   if (!previous) await checkReservation(name, version, gh.id, tree, read)
   const { prefix, changes } = await publicationFiles(snapshot, previous, tree, read)
   const title = (previous ? '更新' : '新增') + '插件 · ' + entry.title + ' ' + version

@@ -186,9 +186,9 @@ export function apply(ctx: Context, config: unknown) {
       const registrations = Object.entries(review.registrations).filter(([, values]) => values.length)
         .map(([kind, values]) => (labels[kind] ?? kind) + ' ' + values.join('、').replace(/[\p{C}\p{Z}]+/gu, ' '))
       const detail = [
-        '版本 ' + review.plugin.version.replace(/[\p{C}\p{Z}]+/gu, ' '),
-        '来源 ' + [source, repo.ref, repo.url.startsWith('file:') ? '' : repo.dir, revision.slice(0, 12)].filter(Boolean).join(' · '),
         '插件可在本机运行，请仅批准可信来源。',
+        '来源 ' + [source, repo.ref, repo.url.startsWith('file:') ? '' : repo.dir, revision.slice(0, 12)].filter(Boolean).join(' · '),
+        '版本 ' + review.plugin.version.replace(/[\p{C}\p{Z}]+/gu, ' '),
         ...registrations,
       ].join('\n')
       if (!await approve(detail, signal)) throw new HttpError(403, 'DECLINED', '未批准安装')

@@ -22,7 +22,7 @@ function groupActivities(turn, current, pending, running, render) {
   return rows
 }
 
-function Message({ turn, pending, task, shell, connected, restoreText, cardView }) {
+function Message({ turn, pending, task, shell, connected, restoreText, cardView, readOnly }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const last = turn.items.at(-1)
@@ -38,7 +38,7 @@ function Message({ turn, pending, task, shell, connected, restoreText, cardView 
     if (pending?.async && pending.itemId === item.id) return null
     if (item.type === 'card') {
       const View = cardView(item.card.kind)
-      return View ? h(View, { key: item.id, card: item.card }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
+      return View ? h(View, { key: item.id, card: item.card, readOnly }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
     }
     if (item.type === 'activity') return h(Activity, { key: item.id, item, turn, running, waiting: running && pending?.itemId === item.id })
     if (!item.text) return null
@@ -92,7 +92,7 @@ const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
       attachmentError && h('small', null, attachmentError)))
 })
 
-export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, hasAttachments }) {
+export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, readOnly, hasAttachments }) {
   const list = useRef(null)
   const initial = useRef(target)
   const [following, follow] = useState(true)
@@ -125,7 +125,7 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
   }
   appendMessages(null)
   for (const turn of turns) {
-    rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView,
+    rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView, readOnly,
       task: tasks?.find(task => task.turn === turn.id) || turn.task }))
     appendMessages(turn.id)
   }

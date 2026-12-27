@@ -49,7 +49,8 @@ export function marketInstall(ctx: Context, listings: Listings, options: Session
       try {
         return await ctx.marketplaceRequestInstall(repositoryId, name, listing.revision, signal, async (detail, active) => {
           const title = listing.title?.replace(/[\p{C}\p{Z}]+/gu, ' ')
-          const review = safeText(title ? title + ' · ' + detail : detail)
+          // Never let redaction of untrusted listing text consume the source or warning.
+          const review = safeText(detail) + (title ? '\n市场标题 ' + safeText(title) : '')
           declined = !await options.approve('安装市场插件 ' + safeText(name) + '？', review, active, review)
           return !declined
         })

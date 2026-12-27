@@ -482,7 +482,9 @@ export function apply(ctx: Context, raw: unknown) {
     if (entry.mode !== mode.id) {
       store.channelMode(id, mode.id)
       grants.delete(id)
-      send('refresh')
+      const job = active.get(id)
+      if (job) job.revokeChannelPermissions()
+      else send('refresh')
     }
     return { ok: true }
   })

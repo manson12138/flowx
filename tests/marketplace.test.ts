@@ -560,7 +560,8 @@ test('linked chats use the project catalog and approve only a searched, unchange
   const original = defaultRepository.url
   defaultRepository.url = repo.input.url
   t.after(() => { defaultRepository.url = original })
-  const revision = repo.commit(repo.index)
+  // A listing title which needs redaction must never swallow the trusted review fields.
+  const revision = repo.commit(JSON.stringify({ ...listing, title: '测试页面 -----BEGIN PRIVATE KEY-----' }))
   const { host: { ctx }, url, dataDir } = await hostFor(t, { enabledPlugins: null })
   const name = 'channel-fixture'
   const args = { repositoryId: 'flowx', name: listing.name }
@@ -619,6 +620,9 @@ test('linked chats use the project catalog and approve only a searched, unchange
     await waitFor(() => sent.length)
     assert.match(sent[0], /安装市场插件 test-page/)
     assert.match(sent[0], /Flowx 默认市场/)
+    assert.match(sent[0], /版本 1/)
+    assert.match(sent[0], /仅批准可信来源/)
+    assert.doesNotMatch(sent[0], /BEGIN PRIVATE KEY/)
     assert.doesNotMatch(sent[0], /file:|允许此次对话|fingerprint/)
     if (id === 'changed') {
       assert.ok(sent[0].includes(revision.slice(0, 12)))

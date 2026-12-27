@@ -651,6 +651,30 @@ test('a workflow receipt does not answer a private question or reorder a synchro
   await turn
 })
 
+test('returning to the same channel mode cannot revive an earlier prompt’s persistent permissions', async t => {
+  const host = await hostFor(t, options())
+  const project = (await json(host)).projects[0].id
+  const { agents } = host.host.ctx
+  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex', mode: 'read-only' })()
+  const sent: string[] = []
+  const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const path = '/chats/' + chat
+  await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
+  const [request] = (await until(host, chat, s => s.requests.length)).requests
+  assert.ok(request.sessionHint)
+  await json(host, path + '/mode', { previous: 'read-only', mode: 'ask' })
+  await json(host, path + '/mode', { previous: 'ask', mode: 'read-only' })
+  await channel.receive({ id: 'review', text: '帮我审批' })
+  await waitFor(() => sent.length > 1)
+  assert.equal((await json(host)).channels[0].mode, 'read-only')
+  assert.equal((await json(host, path)).requests[0].sessionHint, undefined)
+  assert.equal((await api(host, path + '/reply', { request: request.id, accept: true, scope: 'session' })).status, 400)
+  await channel.receive({ id: 'session', text: '允许此次对话' })
+  assert.equal((await json(host, path)).requests[0].id, request.id)
+  await channel.receive({ id: 'once', text: '允许此次' })
+  await until(host, chat, s => s.turns[0].status === 'completed')
+})
+
 test('linked chat mode persists per channel and takes effect on the next incoming message', async t => {
   const host = await hostFor(t, { ...options(), enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const { agents } = host.host.ctx

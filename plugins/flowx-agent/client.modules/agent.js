@@ -201,6 +201,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, target: selection.turn, tasks: data.tasks,
+      readOnly: disconnected || (chat.channel ? chat.mode : draft.mode ?? provider?.defaultChatMode) === 'read-only',
       workflowMessages: history?.id === chat.id ? history.workflowMessages : undefined,
       hasAttachments: !!draft.images?.length, connected: chat.connected, restoreText: chat.connected && !draft.text && !draft.images?.length ? text => {
         change({ text })

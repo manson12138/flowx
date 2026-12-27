@@ -64,7 +64,7 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
     document.head.append(style)
     return () => style.remove()
   })
-  ctx.provide('agent.card.marketplace', function MarketplaceCard({ card }) {
+  ctx.provide('agent.card.marketplace', function MarketplaceCard({ card, readOnly }) {
     useSyncExternalStore(subscribe, snapshot)
     const owner = useRef(null)
     const request = useRef(null)
@@ -72,7 +72,14 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
     const [error, setError] = useState('')
     const [done, setDone] = useState(null)
     useLayoutEffect(() => () => request.current?.abort(), [])
-    const { name, version, description, repositoryId, canInstall, protectedSource } = card.data
+    const { name, version, description, repositoryId, protectedSource } = card.data
+    const canInstall = card.data.canInstall && !readOnly
+    useLayoutEffect(() => {
+      if (!canInstall) {
+        request.current?.abort()
+        setPhase('')
+      }
+    }, [canInstall])
     const market = summary.catalogs.find(c => c.repository.id === repositoryId)
     const repo = market?.repository
     // Share the marketplace view's revision cache. Chat history contains no image URLs.
@@ -135,13 +142,14 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
       }
     }
 
-    return h('section', { className: 'fx-market-card', ref: owner, 'aria-label': card.title + ' · ' + source },
+    return h('section', { className: 'fx-market-card', 'aria-label': card.title + ' · ' + source },
       h(CardIcon, { key: market?.revision, image }),
       h('div', null, h('strong', null, card.title), version && h('span', null, version.startsWith('v') ? version : 'v' + version),
         description && h('p', { title: description }, description),
         h('small', { className: 'fx-market-meta', title: status === info ? [repo?.url, repo?.ref, repo?.dir].filter(Boolean).join(' · ') : status,
           role: error ? 'alert' : 'status' }, status)),
-      h('button', { type: 'button', 'aria-label': label + ' ' + card.title + ' · ' + source, 'aria-disabled': !!blocked,
+      // Removing the approval owner closes its modal without remounting the card.
+      h('button', { type: 'button', ref: owner, key: String(canInstall), 'aria-label': label + ' ' + card.title + ' · ' + source, 'aria-disabled': !!blocked,
         'data-installed': label === '已安装', onClick: install }, label))
   })
   return changed

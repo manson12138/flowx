@@ -12,6 +12,7 @@ interface Active {
   done: Promise<void>
   origin?: TaskOrigin
   launch(): void
+  revokeChannelPermissions(): void
   turn: Turn
   controller: AbortController
   steer?(text: string): Promise<void>
@@ -90,6 +91,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     let sending = false
     let messageAt: number | undefined
     let autoReview: (() => Promise<void>) | undefined
+    let permissionsChanged = false
     function syncDialog() {
       if (!options.dialog) return
       const first = job.pending.values().next().value
@@ -118,6 +120,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     }
     const job: Active = {
       turn, controller, pending: new Map(), pendingDetails, entry, origin, done: done.promise,
+      revokeChannelPermissions() {
+        // A switch back to the same mode must not revive an old approval.
+        permissionsChanged = true
+        autoReview = undefined
+        for (const { request } of job.pending.values()) delete request.sessionHint
+        flush(true)
+      },
       launch() {
         if (turn.status === 'queued') {
           turn.status = 'running'
@@ -148,16 +157,15 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const sink: TurnSink = {
       signal,
       setAutoReview(enable) {
-        if (!options.dialog || !running() || entry.mode === 'auto') return
+        if (!options.dialog || !running() || permissionsChanged || entry.mode === 'auto') return
         autoReview = async () => {
-          if (store.chat(entry.id)?.mode !== entry.mode) throw new Error('权限已变化')
+          if (permissionsChanged || !running()) throw new Error('权限已变化')
           await enable()
-          if (!running() || store.chat(entry.id)?.mode !== entry.mode) throw new Error('轮次或权限已变化')
+          if (!running() || permissionsChanged) throw new Error('轮次或权限已变化')
           // The reviewer changed live. Keep this turn's original sandbox and discovery scope.
           store.channelMode(entry.id, 'auto')
           grants.delete(entry.id)
-          autoReview = undefined
-          flush(true)
+          job.revokeChannelPermissions()
         }
       },
       setSteer(send) {
@@ -217,12 +225,12 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         const cancelled = AbortSignal.any([signal, requestSignal])
         return new Promise(resolve => {
           const id = randomUUID()
-          const grant = !value.questions && session?.key && session.hint ? session : undefined
+          const grant = !permissionsChanged && !value.questions && session?.key && session.hint ? session : undefined
           const decline = () => reply({ accept: false, answers: {} })
           function reply(answer: Answer) {
             cancelled.removeEventListener('abort', decline)
             if (job.pending.delete(id) && turn.status === 'running') {
-              if (grant && answer.accept && answer.scope === 'session' && (!entry.channel || store.chat(entry.id)?.mode === entry.mode)) {
+              if (grant && !permissionsChanged && answer.accept && answer.scope === 'session') {
                 const saved = grants.get(entry.id) ?? { provider: entry.provider, project: entry.project, keys: new Set<string>() }
                 saved.keys.add(grant.key)
                 grants.set(entry.id, saved)

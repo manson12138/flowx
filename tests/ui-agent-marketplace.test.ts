@@ -6,10 +6,16 @@ import { sleep, waitFor } from './helpers.ts'
 
 test('market cards stay visible in collapsed Agent replies and install only the reviewed market revision', async t => {
   const restore = installDom()
+  let stream!: EventTarget
+  Object.assign(window, { EventSource: class extends window.EventTarget {
+    constructor() { super(); stream = this }
+    close() {}
+  } })
   const repo = { id: 'custom', url: 'https://example.org/market.git', ref: 'main', dir: 'extras' }
   const project = { id: 'p', name: 'flowx', cwd: '/work/flowx', self: true, bindings: {} }
   const name = 'sample-weather'
-  const chat = { id: 'c', project: project.id, title: '天气', provider: 'fixture' }
+  const chat = { id: 'c', project: project.id, title: '天气', provider: 'fixture', mode: 'ask', channel: '微信', connected: true }
+  const refresh = () => stream.dispatchEvent(new window.MessageEvent('refresh', { data: '{}' }))
   const card = (repositoryId: string, canInstall = true) => ({
     id: 'card-' + repositoryId, type: 'card', text: '城市天气', card: {
       kind: 'marketplace', title: '城市天气', data: { name, repositoryId, version: '1', canInstall, description: '<b>天气预报</b>' },
@@ -33,7 +39,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit = {}) => {
     if (path === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
       providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: 'Ask' }] }] })
-    if (path === '/api/agent/models/fixture') return Response.json([])
+    if (path.startsWith('/api/agent/models/fixture')) return Response.json([])
     if (path === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
     if (path === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {}, plugins: [],
       installed: installed ? { [name]: '1' } : {}, catalogs: [
@@ -53,7 +59,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
     paths.push(path)
     if (path === '/api/marketplace/repositories/custom/preview') {
       previews++
-      assert.deepEqual(JSON.parse(String(init.body)), { revision: 'cached', name })
+      assert.deepEqual(JSON.parse(String(init.body)), { revision, name })
       return Response.json({ plugin, registrations: { nodes: ['weather.get'] }, revision: 'reviewed',
         source: 'git', fingerprint: 'checked' })
     }
@@ -131,10 +137,27 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   await waitFor(() => button.textContent === '安装')
   await waitFor(() => find(firstIcon)?.getAttribute('src') === remoteIcon)
   assert.deepEqual(catalogReads, ['custom', 'flowx', 'custom'])
+  button.click()
+  await waitFor(() => find('dialog.fx-modal'))
+  chat.mode = 'read-only'
+  refresh()
+  await waitFor(() => !find('dialog.fx-modal') && find('.fx-market-card button').textContent === '只读')
+  find('.fx-market-card button').click()
+  assert.equal(attempts, 2)
+  assert.equal(previews, 4)
+  chat.mode = 'ask'
+  chat.connected = false
+  refresh()
+  await waitFor(() => find('.ag-disconnected'))
+  assert.equal(find('.fx-market-card button').textContent, '只读')
+  chat.connected = true
+  refresh()
+  await waitFor(() => find('.fx-market-card button').textContent === '安装')
+  assert.equal(thread.scrollTop, 134)
   removed = true
   kernel.emit('invalidate', 'marketplace')
-  await waitFor(() => button.textContent === '不可用')
+  await waitFor(() => find('.fx-market-card button').textContent === '不可用')
   assert.equal(find(firstIcon), null)
-  button.click()
-  assert.equal(previews, 3)
+  find('.fx-market-card button').click()
+  assert.equal(previews, 4)
 })

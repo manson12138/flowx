@@ -185,6 +185,10 @@ export function createWorkbench(ctx) {
     listen(window, 'blur', closeToolbarMenu)
     listen(root, 'wheel', closeNodeMenu, { passive: true })
     listen(root, 'contextmenu', openNodeMenu)
+    // Only cancel drags originating on the canvas. Incoming file drops belong to the importer.
+    listen(root, 'dragstart', (_, event) => {
+      if (event.composedPath().some(node => node.matches?.('.fx-canvas'))) event.preventDefault()
+    })
     listen(root, 'pointerdown', onPointerDown)
     listen(root, 'focusin', (app, event) => {
       if (event.target.matches('[data-action="select-node"], .fx-next-step')) revealCanvasControl(app, event.target)

@@ -2448,6 +2448,12 @@ test('only the initiating pointer can pan, drag or connect and interruption roll
   const canvas = find('.fx-canvas')
   const world = find('.fx-world')
   const transform = world.style.transform
+  const nativeDrag = (target: Node) => target.dispatchEvent(
+    new domWindow.Event('dragstart', { bubbles: true, cancelable: true }))
+  assert.equal(nativeDrag(canvas), false)
+  assert.equal(nativeDrag(world), false)
+  assert.equal(nativeDrag(card.querySelector('.fx-node-title')!.firstChild!), false, 'text drag inside a card')
+  assert.equal(nativeDrag(find('.fx-topbar')), true, 'leave native drag outside the canvas alone')
   assert.equal(pointer(canvas, 'pointerdown', 1), true, 'pan suppresses native mouse handling')
   assert.equal(pointer(card, 'pointerdown', 2), false, 'leave unrelated pointers alone')
   pointer(root, 'pointermove', 2, 50)
@@ -2497,6 +2503,12 @@ test('compact editor reserves the full toolbar width and layers both menus above
   assert.equal(style('.fx-canvas').overflow, 'clip')
   assert.equal(style('.fx-canvas').getPropertyValue('touch-action'), 'pinch-zoom')
   assert.equal(style('.fx-canvas').cursor, 'move')
+  assert.equal(style('.fx-canvas').userSelect, 'none')
+  const terminal = document.createElement('div')
+  terminal.className = 'fx-terminal'
+  find('.fx-node').append(terminal)
+  assert.equal(style('.fx-terminal').userSelect, 'text', 'terminal output stays selectable')
+  terminal.remove()
   // jsdom parses container queries but has no layout engine. Apply the compact
   // rules to the mounted editor and check the cascade against the desktop rules.
   const compact = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules])
@@ -3230,12 +3242,12 @@ function dragDirectory(name: string, entries: unknown[]) {
   } }
 }
 
-function dropFiles(domWindow: Window & typeof globalThis, entries: unknown[]) {
+function dropFiles(domWindow: Window & typeof globalThis, entries: unknown[], target: Element = document.body) {
   const event = new domWindow.Event('drop', { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'dataTransfer', { value: {
     items: entries.map(entry => ({ kind: 'file', webkitGetAsEntry: () => entry })),
   } })
-  document.body.dispatchEvent(event)
+  target.dispatchEvent(event)
   assert.ok(event.defaultPrevented)
 }
 
@@ -3263,7 +3275,7 @@ test('mixed drop reviews files before changes, deduplicates bundles and installs
     new File(['{'], 'broken.json'),
     new File([JSON.stringify({ ...workflow, id: 'second' })], 'extra.flowx.json'),
   ]
-  dropFiles(domWindow, entries)
+  dropFiles(domWindow, entries, root.querySelector('.fx-canvas')!)
   await waitFor(() => transferButton('all'), 'combined review')
   assert.equal(document.querySelectorAll('.fx-transfer [data-kind=plugin]').length, 2)
   assert.equal(document.querySelectorAll('.fx-transfer [data-kind=workflow]').length, 2)

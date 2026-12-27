@@ -166,7 +166,7 @@ async function openSettings(ctx) {
 
 ## 插件市场与仓库格式
 
-点击 **插件** 默认进入市场。选择仓库，按类型筛选或搜索名称、简介和类型。插件可以属于多个类型，没填类型或类型列表为空时归入 **其他**。图标右下角的绿色勾表示本机已有该插件，名称前的蓝点表示有可用更新。将指针停在图标上或用 Tab 键选中插件即可查看简介、安装状态和版本变化。按 Esc 可收起详情。
+点击 **插件** 默认进入市场。选择仓库，按类型筛选或搜索名称、简介和类型。插件可以属于多个类型，没填类型或类型列表为空时归入 **其他**。图标右下角的绿色勾表示本机已有该插件，名称前的蓝点表示有可用更新。将指针停在图标上或用 Tab 键选中插件即可查看简介、安装状态和版本变化。如果市场登记了所有者，点击用户名可打开 GitHub 主页。也可继续按 Tab 移到链接，按 Enter 打开。按 Esc 收起详情并回到插件图标。
 
 浏览全部插件时，列表上方按索引顺序展示最多三个推荐插件。点击横幅会把显示名称填入搜索框，按唯一插件名精确筛选。编辑搜索词后恢复普通搜索。点击搜索框右侧的 **×** 可清除搜索词和类型筛选，恢复当前仓库的全部插件和横幅。在「可更新」页清空搜索时仍只显示可更新的插件。每条推荐停留 3 秒，白色指示条从左向右增长。填满后，下一条从右侧推入，也可点击圆点切换。启用系统的减少动态效果时只手动切换。搜索、按类型筛选或查看更新时隐藏推荐。
 
@@ -187,7 +187,7 @@ async function openSettings(ctx) {
 市场根目录放一个 UTF-8 编码的 `index.jsonl`，每个插件独占一行。文件上限 1 MiB，忽略空行。例如独立市场的[默认索引](https://github.com/wwog/flowx-marketplace/blob/main/index.jsonl)中有以下条目。
 
 ```jsonl
-{"name":"flowx-city-weather","title":"城市天气","version":"0.2.0","description":"按城市查询实时天气与七天预报。页面与工作流共享一小时缓存。","dir":"flowx-city-weather","image":"flowx-city-weather/icon.svg","types":["功能增强","工作流节点"],"banner":"查看未来七天的天气，让工作流在下雨前提醒你带伞。"}
+{"name":"flowx-city-weather","title":"城市天气","version":"0.2.0","description":"按城市查询实时天气与七天预报。页面与工作流共享一小时缓存。","dir":"flowx-city-weather","image":"flowx-city-weather/icon.svg","types":["功能增强","工作流节点"],"banner":"查看未来七天的天气，让工作流在下雨前提醒你带伞。","maintainers":[52596552],"owner":"wwog"}
 ```
 
 | 字段 | 含义 |
@@ -196,6 +196,7 @@ async function openSettings(ctx) {
 | `dir` | 必填。相对市场根目录的插件文件夹，须直接包含 `plugin.json`。目录和插件文件不能使用符号链接 |
 | `title`、`description` | 可选。显示名称和简介，省略标题时显示插件名 |
 | `types` | 可选。字符串数组，类型名称由仓库定义。去掉首尾空白，忽略空项和重复项 |
+| `owner` | 默认市场投稿必填。由投稿服务写入当前 GitHub 用户名，不含 `@`。用于显示所有者和主页链接。自定义市场可省略 |
 | `maintainers` | 默认市场投稿必填，数组只含首次投稿人的 GitHub 数字 ID。由投稿服务填写 |
 | `banner` | 可选。非空的纯文本推荐语。横幅使用插件标题和图标，建议用一句话介绍用途。超过三条时只展示前三条 |
 | `version` | 可选。填写时必须与 `plugin.json` 一致 |
@@ -216,7 +217,7 @@ async function openSettings(ctx) {
 
 **每个 PR 只能投稿一个插件。** 首次投稿只能在市场仓库根目录的 `<插件名>/` 新增文件，并向 `index.jsonl` 末尾追加一行。目录已占用时无法覆盖。升级只能在原插件目录内新增或修改文件，更新本插件的索引行。新增和升级禁止删除、改名、改变已有文件权限、改动其他插件、推荐横幅、投稿人和仓库其他文件。原投稿人登记缺失或包含多个账号时，升级会停止。
 
-仓库所有者可直接用 Git 推送到市场仓库的 `main`，同时更新插件目录和根目录索引，保留原投稿人的数字 ID。
+仓库所有者可直接用 Git 推送到市场仓库的 `main`，同时更新插件目录和根目录索引，保留原投稿人的数字 ID，账号改名后同步更新 `owner`。
 
 手工 PR 遵守相同规则。PR 作者、来源仓库所有者和推送人须为同一 GitHub 账号。维护者请在 GitHub 核对代码行为、依赖与授权来源，结合[市场检查](https://github.com/wwog/flowx-marketplace/blob/main/.github/workflows/marketplace.yml)的结果决定要求修改、关闭或合并。CI 使用基准分支的检查器读取提交对象，不执行插件。静态检查无法证明代码安全。仓库管理员可为 `main` 配置[必需的状态检查](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)，要求市场检查通过且分支与主分支同步后才能合并。
 

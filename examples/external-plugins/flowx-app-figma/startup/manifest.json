@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Flowx Figma · 后台启动",
+  "version": "1.0.0",
+  "description": "只在插件专用浏览器启动时提供本地工作线程，无网站权限。",
+  "background": { "service_worker": "ready.js" }
+}

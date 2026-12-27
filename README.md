@@ -5,8 +5,12 @@
 <h1 align="center">Flowx · 你的私人定制 AI 应用</h1>
 
 <p align="center">
-  <strong>想要什么功能，直接告诉 Flowx。</strong><br>
+  <strong>Flowx 使用你的Codex订阅工作,其余Agent列为后续支持<br>想要什么功能，直接告诉 Flowx。</strong><br>
   让 AI 做出你想用的工具，把你的习惯变成每天自动运行的工作流。
+</p>
+
+<p align="center">
+  <strong></strong>
 </p>
 
 <p align="center">

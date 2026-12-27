@@ -18,7 +18,8 @@ export function createViewer(sys, HttpError, events = {}) {
     state.revision = randomUUID()
     events.publish?.(state)
   }
-  const sameSource = (a, b) => a.path === b.path && a.version === b.version && JSON.stringify(a.via) === JSON.stringify(b.via)
+  const sameVersion = (a, b) => a.version === b.version && a.build === b.build
+  const sameSource = (a, b) => a.path === b.path && sameVersion(a, b) && JSON.stringify(a.via) === JSON.stringify(b.via)
   const rows = () => new Map(state.managers.flatMap(m => m.items.map(i => [i.id, i])))
 
   async function scan(online) {
@@ -149,7 +150,7 @@ export function createViewer(sys, HttpError, events = {}) {
       if (!item) {
         const unchanged = target.via.type === 'formula'
           ? state.managers.find(m => m.id === 'brew')?.items.find(i => i.name === target.via.name)?.version !== target.self.latest
-          : manager.version === target.version
+          : sameVersion(manager, target)
         if (!manager.version || unchanged) state.results[index].error = '未能确认管理器升级，请重新检查更新。'
         continue
       }

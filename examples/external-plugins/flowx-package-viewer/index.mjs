@@ -1,4 +1,4 @@
-import { Worker } from 'node:worker_threads'
+import { fork } from 'node:child_process'
 
 export const inject = ['server']
 
@@ -18,15 +18,21 @@ export function apply(ctx) {
   }
 
   function start() {
-    worker = new Worker(new URL('./src/worker.mjs', import.meta.url), { execArgv: [], name: 'package-viewer' })
-    worker.on('message', message => {
+    // Give the CLI processes their own parent. If it crashes the OS can reap
+    // them, even if the long-lived Flowx host stays up.
+    const child = fork(new URL('./src/worker.mjs', import.meta.url), [], {
+      execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced',
+    })
+    worker = child
+    let incoming
+    child.on('message', message => {
       if (message.pid) {
         if (!message.started) children.delete(message.pid)
         else if (disposed) kill(message.pid)
         else children.add(message.pid)
         return
       }
-      if (disposed) return
+      if (disposed || worker !== child) return
       if (message.id) {
         const request = pending.get(message.id)
         pending.delete(message.id)
@@ -34,11 +40,17 @@ export function apply(ctx) {
         else request.resolve(status)
         return
       }
-      if (message.bytes) snapshot = message.bytes
+      if (message.bytes) {
+        if (!message.offset) incoming = Buffer.alloc(message.size)
+        incoming.set(message.bytes, message.offset)
+        if (!message.revision) return
+        snapshot = incoming
+        incoming = null
+      }
       status = { revision: message.revision ?? status.revision, progress: message.progress }
     })
-    worker.on('error', () => { /* The exit event below rejects all in-flight requests. */ })
-    worker.once('exit', () => {
+    function stopped() {
+      if (worker !== child) return
       for (const pid of children) kill(pid)
       children.clear()
       const error = '软件包后台任务已停止，请刷新清单核对本机状态。'
@@ -46,6 +58,11 @@ export function apply(ctx) {
       pending.clear()
       worker = null
       status = { revision: status.revision, progress: '', error }
+    }
+    child.once('exit', stopped)
+    child.on('error', () => {
+      if (!child.pid) stopped() // Spawn failed; no exit event will follow.
+      else if (child.connected) child.disconnect()
     })
   }
 
@@ -54,8 +71,8 @@ export function apply(ctx) {
     if (!worker) return
     for (const pid of children) kill(pid)
     children.clear()
-    worker.postMessage({ method: 'stop' })
-    const timer = setTimeout(() => worker?.terminate(), 1500)
+    if (worker.connected) worker.disconnect()
+    const timer = setTimeout(() => worker?.kill('SIGKILL'), 1500)
     timer.unref()
     worker.once('exit', () => clearTimeout(timer))
   })
@@ -75,10 +92,11 @@ export function apply(ctx) {
         if (method !== 'refresh') throw failure(409, '请先刷新软件包清单。')
         start()
       }
+      if (!worker.connected) throw failure(503, '软件包后台任务已停止，请刷新清单。')
       const id = ++nextId
       const result = Promise.withResolvers()
       pending.set(id, result)
-      worker.postMessage({ id, method, body: req.body })
+      worker.send({ id, method, body: req.body })
       return method === 'reveal' ? result.promise.then(() => ({ ok: true })) : result.promise
     })
   }

@@ -99,9 +99,11 @@ async function updateSource(id, path, sys) {
 export function formulaUpdate(manager, brew) {
   const formula = manager.via.name
   const item = brew?.items.find(i => i.kind === 'Formula' && i.name === formula)
-  if (!item?.latest || item.note || item.latest === item.version || brew.warning) return null
+  if (!item?.latest || item.latest === item.version || brew.warning || newer(item.version, item.latest)) return null
+  const command = packageCommand(item, 'update')
+  if (!command) return null
   const label = formula.startsWith('node') ? 'Node.js（含 npm）' : formula.startsWith('rust') ? 'Rust（含 Cargo）' : manager.name
-  return { label, current: item.version, latest: item.latest, command: packageCommand(item, 'update') }
+  return { label, current: item.version, latest: item.latest, command }
 }
 
 export async function checkManager({ id, name, version, via }, sys) {
@@ -134,7 +136,9 @@ export async function checkManager({ id, name, version, via }, sys) {
     latest = json(await sys.run([via.type, 'view', id + '@latest', 'version', '--json']))
     command = via.type === 'npm' ? ['npm', 'install', '-g', id + '@' + latest] : ['pnpm', 'self-update', latest]
   }
-  if (!newer(latest, version)) return null
+  // A Homebrew git-describe suffix counts commits *after* a tag.
+  const current = id === 'brew' ? version.replace(/-\d+-g[\da-f]+(?:-dirty)?$/i, '') : version
+  if (!newer(latest, current)) return null
   return { label: name, current: version, latest, command }
 }
 
@@ -147,6 +151,8 @@ export async function inventory(id, sys) {
   const version = raw.split(/\r?\n/)[0].replace(/^(Homebrew|cargo|uv) /, '').split(' ')[0]
   const via = await updateSource(id, path, sys).catch(() => null)
   const manager = { ...base, version, path: file, via, self: null }
+  // Two different Rust nightly toolchains can have the same Cargo version.
+  if (via?.type === 'rustup') manager.build = raw.trim()
   try {
     let items
     if (id === 'brew') {

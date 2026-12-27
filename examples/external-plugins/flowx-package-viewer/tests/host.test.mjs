@@ -174,6 +174,24 @@ test('a verified self-update disappears as soon as the manager reports the targe
   assert.equal(result.results[0].error, undefined)
 })
 
+test('Homebrew commits after a tag do not trigger an upgrade to that tag and new Rust nightlies clear the previous offer', async t => {
+  mockCrates(t)
+  const { viewer, outputs, sys } = fixture()
+  outputs['brew --version'] = 'Homebrew 7.1.0-28-gaf13a83'
+  outputs['rustup show active-toolchain'] = 'nightly-aarch64-apple-darwin (default)'
+  outputs['cargo --version'] = 'cargo 1.99.0-nightly (abc)'
+  outputs['rustup check --no-self-update'] = 'nightly-aarch64-apple-darwin - update available: 1.99.0-nightly (aaa) -> 1.99.0-nightly (bbb)'
+  const { revision, managers } = await scan(viewer, true)
+  assert.equal(managers[0].self, null)
+  assert.equal(managers[1].self.latest, '1.99.0-nightly (bbb)')
+  sys.write = () => { outputs['cargo --version'] = 'cargo 1.99.0-nightly (def)' }
+  viewer.action({ revision, action: 'self', manager: 'cargo' })
+  await viewer.idle()
+  const state = viewer.snapshot()
+  assert.equal(state.managers[1].self, null)
+  assert.equal(state.results[0].error, undefined)
+})
+
 test('invalid names, stale selections, pinned versions, duplicate IDs and self-removal are rejected', async () => {
   const { viewer, formula, npm, writes } = fixture()
   formula.pinned = true

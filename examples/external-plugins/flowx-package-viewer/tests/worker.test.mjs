@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { Worker } from 'node:worker_threads'
+import { ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -42,10 +42,10 @@ else if (command === 'npm' && arg === 'list') {
   }
   const routes = new Map()
   let dispose, worker
-  const send = Worker.prototype.postMessage
-  t.mock.method(Worker.prototype, 'postMessage', function (...args) {
+  const spawn = ChildProcess.prototype.spawn
+  t.mock.method(ChildProcess.prototype, 'spawn', function (...args) {
     worker = this
-    return send.apply(this, args)
+    return spawn.apply(this, args)
   })
   apply({
     effect(setup) { dispose = setup() },
@@ -53,7 +53,7 @@ else if (command === 'npm' && arg === 'list') {
   })
   const stop = async () => {
     if (!dispose) return
-    const exit = worker && worker.threadId !== -1 && once(worker, 'exit')
+    const exit = worker && worker.exitCode === null && worker.signalCode === null && once(worker, 'exit')
     dispose()
     dispose = null
     await exit
@@ -83,7 +83,7 @@ test('worker starts on demand, publishes partial results and serves repeated sta
   assert.equal(f.worker(), undefined)
   const started = await f.start()
   assert.ok(started.progress)
-  assert.ok(f.worker() instanceof Worker)
+  assert.ok(f.worker() instanceof ChildProcess)
   await until(() => existsSync(f.pidFile) && f.status().revision)
   const partial = f.bytes()
   assert.ok(f.status().progress)
@@ -113,4 +113,26 @@ test('disposal stops the worker and its running CLI instead of leaving detached 
   await until(() => {
     try { process.kill(pid, 0); return false } catch (error) { return error.code === 'ESRCH' }
   })
+})
+
+test('an unexpected worker exit clears the busy state and allows an explicit refresh', async t => {
+  const f = fixture(t)
+  await f.start()
+  await until(() => existsSync(f.pidFile) && f.status().revision)
+  const first = f.worker()
+  const pid = Number(readFileSync(f.pidFile, 'utf8'))
+  const done = once(first, 'exit')
+  first.kill('SIGKILL')
+  await done
+  assert.equal(f.status().progress, '')
+  assert.match(f.status().error, /已停止/)
+  await until(() => {
+    try { process.kill(pid, 0); return false } catch (error) { return error.code === 'ESRCH' }
+  })
+  writeFileSync(f.release, '')
+  await f.start()
+  assert.notEqual(f.worker(), first)
+  await until(() => !f.status().progress)
+  assert.equal(f.status().error, undefined)
+  assert.ok(JSON.parse(Buffer.from(f.bytes())).scanned)
 })

@@ -1,4 +1,3 @@
-import { parentPort } from 'node:worker_threads'
 import { createViewer } from './viewer.mjs'
 import { createSystem } from './system.mjs'
 
@@ -10,31 +9,34 @@ class ViewerError extends Error {
 }
 
 const lifetime = new AbortController()
-const sys = createSystem(lifetime.signal, (pid, started) => parentPort.postMessage({ pid, started }))
+process.once('disconnect', () => lifetime.abort())
+function send(message) {
+  if (process.connected) process.send(message, error => { if (error) lifetime.abort() })
+}
+const sys = createSystem(lifetime.signal, (pid, started) => send({ pid, started }))
 const viewer = createViewer(sys, ViewerError, {
-  progress(progress) { parentPort.postMessage({ progress }) },
+  progress(progress) { send({ progress }) },
   publish(state) {
     if (lifetime.signal.aborted) return
-    // Transfer the encoded response once. The host never parses the manager output,
-    // clones the inventory or stringifies it on behalf of polling clients.
-    const bytes = new TextEncoder().encode(JSON.stringify(state))
-    parentPort.postMessage({ bytes, revision: state.revision, progress: state.progress }, [bytes.buffer])
+    // Bound IPC deserialization work on the host. Publish the revision only
+    // with the final chunk so every GET sees a complete, pre-encoded response.
+    const bytes = Buffer.from(JSON.stringify(state))
+    const size = bytes.length, limit = 256 * 1024
+    for (let offset = 0; offset < size; offset += limit) {
+      send({ bytes: bytes.subarray(offset, offset + limit), offset, size,
+        revision: offset + limit >= size ? state.revision : null, progress: state.progress })
+    }
   },
 })
 
-parentPort.on('message', async ({ id, method, body }) => {
-  if (method === 'stop') {
-    lifetime.abort()
-    parentPort.close()
-    return
-  }
+process.on('message', async ({ id, method, body }) => {
   try {
     if (method === 'refresh') viewer.refresh(body?.online === true)
     else if (method === 'action') viewer.action(body)
     else if (method === 'reveal') await viewer.reveal(body)
-    parentPort.postMessage({ id })
+    send({ id })
   } catch (error) {
     const known = error instanceof ViewerError
-    parentPort.postMessage({ id, status: known ? error.status : 500, error: known ? error.message : '无法处理软件包请求。' })
+    send({ id, status: known ? error.status : 500, error: known ? error.message : '无法处理软件包请求。' })
   }
 })

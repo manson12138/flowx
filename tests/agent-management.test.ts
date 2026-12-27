@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import type { Context } from '@flowx/kernel'
 import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
 import type { TurnSink } from '../packages/agent/src/provider.ts'
-import { makeTempDir } from './helpers.ts'
+import { makeTempDir, waitFor } from './helpers.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 
 function management(ctx: Context, sink: TurnSink) {
@@ -158,6 +160,90 @@ test('read-only MCP rejects writes and workflow-origin turns retain only the two
   const project = (await (await h.url('/api/agent')).json()).projects[0].id
   await ctx.agents.call({ project, provider: 'fixture', text: '/创建插件', strategy: 'new' },
     { runId: 'parent', callIndex: 1 }, signal)
+})
+
+test('linked chats use the same permission-scoped development tools as the default project', async t => {
+  const { host: { ctx }, url, dataDir } = await hostFor(t, settings())
+  const provider = 'linked-development'
+  const name = 'my-upper'
+  const node = 'my.upper'
+  const workflow = { id, graph: { nodes: [{ id: 'step', type: 'delay', config: { durationMs: 2 } }], edges: [] },
+    description: 'keep-this-local', verify: true }
+  const plugin = { name, node, input: { text: 'Flowx' } }
+  ctx.plugin({ name: provider, inject: ['agents', 'discovery', 'nodes'], apply(api) {
+    api.discovery!.register({ name: 'extra', description: 'Live extension',
+      operation: { input: api.nodes.z.object({}), async execute() { return true } } })
+    api.agents.register({ id: provider, name: provider, supportsTools: true,
+      modes: ['read-only', 'ask', 'auto', 'full-access'].map(id => ({ id, name: id })), async models() { return [] },
+      async run(input, sink) {
+        const { tools, instructions } = input.tools!
+        const [search, read, call] = tools
+        const writable = input.mode !== 'read-only'
+        const project = ctx.discovery!.session({ scope: writable ? 'manage' : 'read', signal: sink.signal,
+          async approve() { assert.fail('reference session only reads') } })
+        assert.equal(instructions, project.instructions)
+        assert.deepEqual(JSON.stringify(tools), JSON.stringify(project.tools))
+        const catalog = await search.execute({ kind: 'action' })
+        assert.deepEqual(catalog, await project.tools[0].execute({ kind: 'action' }))
+        for (const action of ['workflow.create', 'run.start', 'plugin.install', provider + '/extra']) {
+          assert.equal(catalog.text.includes('action:' + action), writable, action)
+        }
+        for (const action of ['workflow.get', 'run.inspect', 'workflow.validate']) assert.ok(catalog.text.includes('action:' + action))
+        const guide = { id: 'skill:plugin-development', args: { name, node, type: 'node' } }
+        const pluginGuide = await read.execute(guide)
+        assert.deepEqual(pluginGuide, await project.tools[1].execute(guide))
+        const { sourceRoot, files } = JSON.parse(pluginGuide.text)
+        assert.equal(sourceRoot, join(dataDir, 'plugin-dev'))
+        const workflowGuide = { id: 'skill:workflow-development', args: { name: id, nodes: ['delay'] } }
+        assert.deepEqual(await read.execute(workflowGuide), await project.tools[1].execute(workflowGuide))
+        const create = { id: 'action:workflow.create', args: workflow }
+        const test = { id: 'action:plugin.test', args: plugin }
+        if (!writable) {
+          for (const operation of [create, test]) assert.equal((await call.execute(operation)).success, false)
+        } else if (input.text === 'save') {
+          const result = await call.execute(create)
+          assert.equal(result.success, true, result.text)
+        } else if (input.text === 'test') {
+          const dir = join(sourceRoot, name)
+          mkdirSync(dir, { recursive: true })
+          for (const [file, source] of Object.entries(files)) writeFileSync(join(dir, file), String(source))
+          const result = await call.execute(test)
+          assert.equal(result.success, true, result.text)
+          assert.deepEqual(JSON.parse(result.text).output, { text: 'FLOWX' })
+        }
+        sink.item({ type: 'message', id: 'final', text: 'ok' })
+      },
+    })
+  } })
+  const post = async (path: string, body: object) => {
+    const res = await url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+  const project = (await post('/projects', { cwd: makeTempDir() })).id
+  const chat = ctx.agents.prepareChannel({ name: '微信', title: '微信', provider, project, mode: 'read-only' })()
+  const sent: string[] = []
+  const channel = ctx.agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const path = '/chats/' + chat
+  for (const [mode, previous, text, expected] of [
+    ['read-only', '', 'inspect', ''], ['ask', 'read-only', 'save', '创建工作流'],
+    ['auto', 'ask', 'test', '测试插件'], ['full-access', 'auto', 'inspect-all', ''], ['read-only', 'full-access', 'again', ''],
+  ]) {
+    if (previous) await post(path + '/mode', { previous, mode })
+    sent.length = 0
+    const done = channel.receive({ id: text, text })
+    if (expected) {
+      await waitFor(() => sent[0])
+      assert.ok(sent[0].includes(expected) && sent[0].includes(text === 'save' ? id : name), sent[0])
+      assert.doesNotMatch(sent[0], /keep-this-local|plugin-dev|durationMs|允许此次对话/)
+      await channel.receive({ id: text + '-confirm', text: '允许此次' })
+    }
+    await done
+    const turn = (await (await url('/api/agent' + path)).json()).turns.at(-1)
+    assert.equal(turn.status, 'completed', turn.error)
+    assert.equal(sent.at(-1), 'ok')
+    assert.equal(!!ctx.definitions.get(id), !!previous)
+  }
 })
 
 test('an interrupted approval cannot write, and invalid graph checks never read run journals', async t => {

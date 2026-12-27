@@ -1,5 +1,6 @@
 import type { Context } from '@flowx/kernel'
-import type { Args, Contribution } from './types.ts'
+import type { Args, Contribution, SessionOptions } from './types.ts'
+import { marketInstall, type Listings } from './providers/marketplace.ts'
 import { actions, type Action } from './actions.ts'
 import { plugins } from './providers/plugins.ts'
 import { nodes, workflowSchemas } from './providers/nodes.ts'
@@ -19,9 +20,12 @@ export interface Extension extends Contribution {
 }
 
 export const kinds = ['skill', 'action', 'plugin', 'node', 'trigger', 'template', 'reference', 'capability']
-export function catalog(ctx: Context, extensions: Map<string, Extension>, manage: boolean) {
+export function catalog(ctx: Context, extensions: Map<string, Extension>, options: SessionOptions) {
+  const manage = options.scope === 'manage'
+  const listings: Listings | undefined = manage && ctx.marketplaceSearch && ctx.marketplaceRequestInstall ? new Map() : undefined
   function operations() {
     const list = actions(ctx, manage)
+    if (listings && ctx.marketplaceRequestInstall && ctx.marketplaceSearch) list.push(marketInstall(ctx, listings, options))
     if (manage) for (const [key, entry] of extensions) {
       const { operation, description, signal } = entry
       if (!operation) continue
@@ -83,7 +87,8 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, manage
     const result: Args = { ...meta, ...readMetadata(read) as Args }
     // Return compact signatures with the requested guide, without registering extra tools.
     if (workflow || plugin) {
-      result.operations = actions(ctx, manage).filter(a => a.id.startsWith('action:plugin.') !== workflow)
+      result.operations = operations().filter(a => workflow
+        ? a.group === 'workflow' || a.group === 'run' : a.id.startsWith('action:plugin.'))
         .map(({ id, inputSchema }) => {
           const required = inputSchema.required as string[]
           const args = Object.keys(inputSchema.properties as Args).map(k => required.includes(k) ? k : k + '?')
@@ -120,5 +125,5 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, manage
     }
     return result
   }
-  return { operations, resources, read }
+  return { operations, resources, read, listings }
 }

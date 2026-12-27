@@ -125,6 +125,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('[data-nav]')?.dataset.nav, 'agent')
   find('[data-nav="agent"]')!.click()
   assert.match((await wait('.ag-empty p')).textContent!, /创建工作流.*创建插件.*flowx/)
+  assert.ok(find('.ag-empty .ag-mascot[role="img"][aria-label="Flowx Agent"]'))
   const initialStream = stream
   const click = async (selector: string) => (await wait(selector)).click()
   assert.equal(find('[aria-label="项目设置"]'), null)
@@ -281,6 +282,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   type('测试')
   ;(await wait('[aria-label="发送"]:enabled')).click()
   await wait('[aria-label="停止"]')
+  assert.equal(find('.ag-mascot'), null)
   assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', images: [] })
   await wait('.ag-nested .ag-chat.selected')
   assert.equal(find('.ag-chat .ag-workflow'), null)

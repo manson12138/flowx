@@ -66,7 +66,7 @@ function useFileDrop(main, attach) {
 }
 
 export function Composer({ project, projects, select, settings, open, draft, change, models, provider, providers,
-  chooseProvider, busy, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
+  chooseProvider, changeChannelMode, busy, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
   const files = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
@@ -181,7 +181,8 @@ export function Composer({ project, projects, select, settings, open, draft, cha
           button('添加图片或文本文件', () => files.current.click(), [icon('clip'), '添加图片或文本文件']),
           bound ? button('引用工作项', () => open({ type: 'issue', project }), [icon('folder'), '引用工作项'])
             : settings && button('绑定项目', settings, [icon('folder'), '绑定项目'])),
-        mode && (chat?.channel ? h('small', null, mode.name) : h(ModePicker, { mode, provider, change })),
+        mode && h(ModePicker, { mode, provider, channel: chat?.channel, runningMode: chat?.runningMode,
+          change: chat?.channel ? changeChannelMode : change }),
         h('div', { className: 'ag-spacer' }),
         provider && !model && h('small', null, provider.name),
         model && h(ModelPicker, { model, models, effort, change, automatic: !!chat?.channel }),

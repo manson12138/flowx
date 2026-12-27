@@ -134,8 +134,8 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   const first = await start()
   const calendar = await (await fetch(first.url + '/api/festivals')).json()
   assert.equal(calendar.development, false)
-  for (const image of festivalArtwork) {
-    const art = await fetch(first.url + '/api/festivals/' + image)
+  for (const image of ['agent/mascot.webp', ...festivalArtwork.map(file => 'festivals/' + file)]) {
+    const art = await fetch(first.url + '/api/' + image)
     assert.equal(art.headers.get('content-type'), 'image/webp')
     assert.equal(Buffer.from(await art.arrayBuffer()).toString('ascii', 8, 12), 'WEBP')
   }

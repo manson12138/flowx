@@ -150,10 +150,11 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       setAutoReview(enable) {
         if (!options.dialog || !running() || entry.mode === 'auto') return
         autoReview = async () => {
+          if (store.chat(entry.id)?.mode !== entry.mode) throw new Error('权限已变化')
           await enable()
-          if (!running()) throw new Error('轮次已结束')
+          if (!running() || store.chat(entry.id)?.mode !== entry.mode) throw new Error('轮次或权限已变化')
+          // The reviewer changed live. Keep this turn's original sandbox and discovery scope.
           store.channelMode(entry.id, 'auto')
-          entry.mode = 'auto'
           grants.delete(entry.id)
           autoReview = undefined
           flush(true)
@@ -221,7 +222,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           function reply(answer: Answer) {
             cancelled.removeEventListener('abort', decline)
             if (job.pending.delete(id) && turn.status === 'running') {
-              if (grant && answer.accept && answer.scope === 'session') {
+              if (grant && answer.accept && answer.scope === 'session' && (!entry.channel || store.chat(entry.id)?.mode === entry.mode)) {
                 const saved = grants.get(entry.id) ?? { provider: entry.provider, project: entry.project, keys: new Set<string>() }
                 saved.keys.add(grant.key)
                 grants.set(entry.id, saved)

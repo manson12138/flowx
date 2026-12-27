@@ -1,7 +1,7 @@
 import type { Disposer } from '@flowx/kernel'
 
 export type Args = Record<string, unknown>
-export type Approve = (title: string, detail: string) => Promise<void>
+export type Approve = (title: string, detail: string, channelDetail?: string) => Promise<void>
 export interface DiscoveryTool {
   name: string
   label: string
@@ -28,11 +28,13 @@ export interface DiscoveryCard {
 
 export interface SessionOptions {
   scope: 'summary' | 'read' | 'manage'
+  /** Preferred installation UI only. The scope determines access. */
+  marketplaceUI?: 'card' | 'approval'
   signal: AbortSignal
   /** A provider has reviewed the exact call. Staged code still needs local approval. */
   reviewed?: boolean
   present?(card: DiscoveryCard): void
-  approve(title: string, detail: string, signal: AbortSignal): Promise<boolean>
+  approve(title: string, detail: string, signal: AbortSignal, channelDetail?: string): Promise<boolean>
 }
 
 export interface Contribution {

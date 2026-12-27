@@ -142,6 +142,15 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
       await refresh()
     } catch (e) { fail(e.message) }
   }
+  async function changeChannelMode({ mode, confirmed }) {
+    if (busy || mode === chat.mode) return
+    wait(true)
+    fail('')
+    try {
+      await api('/chats/' + encodeURIComponent(chat.id) + '/mode', { mode, previous: chat.mode, confirmed })
+    } catch (e) { fail(e.message) }
+    finally { await refresh(); wait(false) }
+  }
 
   useEffect(() => {
     let live = true
@@ -197,9 +206,8 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
         change({ text })
         input.current?.focus()
       } : undefined }) :
-      h('div', { className: 'ag-empty' }, festival
-        ? h('span', { className: 'fx-fest-mascot', role: 'img', 'aria-label': festival.name + ' Agent' })
-        : icon('agent', 51),
+      h('div', { className: 'ag-empty' },
+        h('span', { className: 'ag-mascot', role: 'img', 'aria-label': (festival?.name ?? 'Flowx') + ' Agent' }),
         project ? h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
             data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
@@ -221,7 +229,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
     !queue && project && !disconnected && h(Composer, { key, project, projects: data.projects, FilePicker,
-      settings, select, open, draft, change, provider, models,
+      settings, select, open, draft, change, changeChannelMode, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
       greeting: !chat && festival?.greeting,
       busy: busy || (chat?.running && !steerable) || (chat && history?.id !== chat.id),

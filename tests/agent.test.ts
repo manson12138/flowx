@@ -563,14 +563,16 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
     const turn = await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
     const [request] = (await until(host, chat, s => s.requests.length)).requests
-    assert.match(sent[0], /curl.*允许此次.*帮我审批/s)
+    assert.match(sent[0], /curl.*允许此次.*帮我审批.*下轮可写工作区/s)
     assert.equal(channel.respond({ id: 'old', text: '允许此次', createdAt: 1000 }), true)
     assert.match(sent.pop()!, /没有可匹配/)
     assert.equal(channel.respond({ id: 'other', text: '不要允许此次' }), false)
     await channel.receive({ id: 'mode', text: '帮我审批' })
     await waitFor(() => sent[1])
     assert.match(sent[1], failed ? /未能确认/ : /已切换/)
-    assert.equal((await json(host)).channels[0].mode, failed ? 'read-only' : 'auto')
+    const [current] = (await json(host)).channels
+    assert.equal(current.mode, failed ? 'read-only' : 'auto')
+    assert.equal(current.runningMode, 'read-only')
     assert.equal((await json(host, '/chats/' + chat)).requests[0].id, request.id)
     await channel.receive({ id: 'once', text: '允许此次' })
     await until(host, chat, s => s.turns[0].status === 'completed')
@@ -649,6 +651,49 @@ test('a workflow receipt does not answer a private question or reorder a synchro
   await turn
 })
 
+test('linked chat mode persists per channel and takes effect on the next incoming message', async t => {
+  const host = await hostFor(t, { ...options(), enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
+  const { agents } = host.host.ctx
+  const project = (await json(host)).projects[0].id
+  const prepare = (name: string) => agents.prepareChannel({ name, title: name, project, provider: 'codex', mode: 'read-only' })()
+  const chat = prepare('Telegram')
+  const other = prepare('微信')
+  const sent: string[] = []
+  const connection = new AbortController()
+  const channel = agents.attachChannel(chat, connection.signal, { async send(text) { sent.push(text) } })
+  const path = '/chats/' + chat
+  const update = (previous: string, mode: string, confirmed?: boolean) => api(host, path + '/mode', { previous, mode, confirmed })
+  assert.equal((await update('read-only', 'unknown')).status, 400)
+  assert.equal((await update('read-only', 'full-access')).status, 400)
+  assert.equal((await api(host, '/turns', { ...prompt, project, chat, mode: 'full-access', confirmed: true })).status, 400)
+  await json(host, '/turns', { ...prompt, project, chat, text: 'weather-approval' })
+  const [request] = (await until(host, chat, s => s.requests.length)).requests
+  assert.equal((await update('read-only', 'auto')).status, 200)
+  assert.equal((await update('read-only', 'ask')).status, 409)
+  const rows = (await json(host)).channels
+  const current = rows.find((row: any) => row.id === chat)
+  assert.equal(current.runningMode, 'read-only')
+  assert.equal(current.mode, 'auto')
+  assert.equal(rows.find((row: any) => row.id === other).mode, 'read-only')
+  assert.equal((await json(host, path)).requests[0].id, request.id)
+  await channel.receive({ id: 'approval', text: '允许此次' })
+  await channel.receive({ id: 'review', text: 'reviewer' })
+  assert.equal(sent.at(-1), 'auto_review')
+  for (const [previous, mode, sandbox] of [
+    ['auto', 'ask', 'workspace-write'], ['ask', 'full-access', 'danger-full-access'], ['full-access', 'read-only', 'read-only'],
+  ]) {
+    assert.equal((await update(previous, mode, mode === 'full-access')).status, 200)
+    await channel.receive({ id: mode, text: 'process info' })
+    const info = JSON.parse(sent.at(-1)!)
+    assert.equal(info.sandbox, sandbox)
+    assert.deepEqual(info.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
+  }
+  connection.abort()
+  assert.equal((await update('read-only', 'ask')).status, 400)
+  const ordinary = await processInfo(host, project)
+  assert.equal((await api(host, '/chats/' + ordinary.chat + '/mode', { previous: 'auto', mode: 'ask' })).status, 400)
+})
+
 test('channels use independent Codex servers and interrupts while project turns share one server', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),
@@ -668,7 +713,7 @@ test('channels use independent Codex servers and interrupts while project turns 
   const { connection, channel } = attach()
   const first = await info(chat)
   assert.equal(first.sandbox, 'read-only')
-  assert.deepEqual(first.tools, ['flowx_read'])
+  assert.deepEqual(first.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
   const ordinary = await info()
   assert.notEqual(ordinary.pid, first.pid)
   assert.equal(ordinary.sandbox, 'workspace-write')

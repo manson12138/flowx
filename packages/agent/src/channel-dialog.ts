@@ -27,7 +27,7 @@ function describe({ request, autoReview }: Prompt, index: number) {
   const actions = [
     request.once !== false && '「' + once + '」',
     sessionHint && '「' + session + '」' + sessionHint,
-    autoReview && '「' + auto + '」切换后续审核，当前请求仍需单独允许',
+    autoReview && '「' + auto + '」交由 Codex 审核，下轮可写工作区。当前请求仍需单独允许',
   ].filter(Boolean)
   // Unstructured tool payloads stay local. Prefer the provider's readable permission summary.
   const command = request.kind === 'command' || request.kind === 'network'

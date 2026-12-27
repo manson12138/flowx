@@ -102,8 +102,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
   try {
     signal.throwIfAborted()
     const full = input.mode === 'full-access'
-    // Changing who reviews a channel request does not widen its filesystem sandbox.
-    const readOnly = input.mode === 'read-only' || (!!input.channel && input.mode === 'auto')
+    const readOnly = input.mode === 'read-only'
     const reviewer = input.mode === 'auto' ? 'auto_review' : 'user'
     const sandbox = full ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write'
     const expected = full ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite'
@@ -165,7 +164,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     turnId = turn.id
     if (!turnId) throw new Error('Codex 未返回轮次 ID')
     const expectedTurnId = turnId
-    if (input.channel && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
+    if (input.channel && !full && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
       const result = await rpc.call('turn/settings/update', { threadId, turnId: expectedTurnId, approvalsReviewer: 'auto_review' })
       if (result.status !== 'applied') throw new Error('Codex 未切换审核者')
     })
@@ -319,10 +318,10 @@ export function apply(ctx: Context, raw: unknown) {
     get requiresApp() { return ctx.apps ? appId : undefined },
     defaultChatMode: 'auto', reviewsMcpWrites,
     modes: [
-      { id: 'ask', name: '由我批准', hint: '需要额外权限时询问我' },
-      { id: 'auto', name: '帮我批准', hint: '由 Codex 按需审核权限和工作流操作' },
-      { id: 'read-only', name: '只读', hint: '允许读取文件，修改前需批准' },
-      { id: 'full-access', name: '完全访问', hint: '不受工作区限制，无需批准',
+      { id: 'ask', name: '由我批准', hint: '可写工作区，额外权限由我批准' },
+      { id: 'auto', name: '帮我批准', hint: '可写工作区，额外权限由 Codex 审核' },
+      { id: 'read-only', name: '只读', hint: '读取文件、查询 Flowx 和校验工作流' },
+      { id: 'full-access', name: '完全访问', hint: '文件与命令不受工作区限制',
         confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },
     ],
     // Browsing a channel only needs the local catalog. Check its private

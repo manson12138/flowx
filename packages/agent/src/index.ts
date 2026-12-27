@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
@@ -334,6 +334,10 @@ export function apply(ctx: Context, raw: unknown) {
     const job = active.get(id)
     return { running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size || !!job?.question }
   }
+  ctx.server.route('GET', '/api/agent/mascot.webp', () =>
+    new HttpResult(readFileSync(new URL('./mascot.webp', import.meta.url)), {
+      headers: { 'content-type': 'image/webp', 'cache-control': 'no-cache' },
+    }))
   ctx.server.route('GET', '/api/agent', () => ({
     tasks: store.tasks.queue().map(summary),
     settings: store.tasks.settings(),
@@ -344,7 +348,7 @@ export function apply(ctx: Context, raw: unknown) {
     channels: store.channels().map(row => {
       const channel = channels.get(row.id)
       return { ...row, ...activity(row.id), connected: !!channel, space: channel?.binding.space,
-        sendBlocked: channel?.sendBlocked?.(), resumable: false }
+        runningMode: active.get(row.id)?.entry.mode, sendBlocked: channel?.sendBlocked?.(), resumable: false }
     }),
   }))
   ctx.server.route('GET', '/api/agent/models/:provider', async req => {
@@ -467,6 +471,21 @@ export function apply(ctx: Context, raw: unknown) {
     send('refresh')
     return { ok: true }
   })
+  post('/chats/:id/mode', (data, id) => {
+    const entry = chat(id)
+    if (!entry.channel || !channels.has(id)) invalid('请选择已连接的通讯会话')
+    const current = provider(entry.provider)
+    const mode = current.provider.modes.find(m => m.id === data.mode)
+    if (!mode || entry.owner !== current.owner) invalid('无效的权限模式')
+    if (entry.mode !== data.previous) throw new HttpError(409, 'MODE_CHANGED', '权限已变化，请核对后重试')
+    if (mode.confirmation && data.confirmed !== true) invalid('请在 Agent 页面确认权限范围')
+    if (entry.mode !== mode.id) {
+      store.channelMode(id, mode.id)
+      grants.delete(id)
+      send('refresh')
+    }
+    return { ok: true }
+  })
   post('/chats/:id/interrupt', (data, id) => {
     const job = active.get(id)
     if (job && job.turn.id === data.turn) job.controller.abort()
@@ -519,14 +538,15 @@ export function apply(ctx: Context, raw: unknown) {
       if (ordinaryProject || !discovery || (!agent.supportsMcp && !agent.supportsTools)) return agent.run(prompt, sink)
       const lifetime = new AbortController()
       const session = discovery.session({
-        scope: origin || channel ? 'summary' : input.mode === 'read-only' ? 'read' : 'manage',
+        scope: origin ? 'summary' : input.mode === 'read-only' ? 'read' : 'manage',
+        marketplaceUI: deliver ? 'approval' : 'card',
         signal: AbortSignal.any([signal, lifetime.signal]),
         reviewed: agent.supportsMcp && agent.reviewsMcpWrites?.(input.mode),
         present(card) {
           sink.item({ id: 'discovery/' + card.kind + '/' + card.id, type: 'card', text: card.title, card })
         },
-        async approve(title, detail, request) {
-          return (await sink.ask({ kind: 'permissions', title, detail }, request)).accept
+        async approve(title, detail, request, channelDetail) {
+          return (await sink.ask({ kind: 'permissions', title, detail, channelDetail }, request)).accept
         },
       })
       try {
@@ -639,7 +659,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (direct && images.length) invalid('直发仅支持文本')
     const defaultMode = origin ? agent.modes[0].id : agent.defaultChatMode ?? agent.modes[0].id
     const mode = data.mode ? string(data.mode) : existing?.channel ? existing.mode : defaultMode
-    if (existing?.channel && mode !== existing.mode) invalid('通讯应用的专属会话不允许更改权限')
+    if (existing?.channel && mode !== existing.mode) invalid('请先在通讯会话的权限菜单中切换模式')
     const permission = agent.modes.find(m => m.id === mode)
     if (!permission) invalid('无效的权限模式')
     if (origin && permission.confirmation) invalid('此权限模式需要在 Agent 页面手动确认')

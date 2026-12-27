@@ -16,13 +16,18 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   }
   Object.assign(window, { EventSource: Stream })
   const project = { id: 'p', name: 'flowx', bindings: {} }
-  const chat = { id: 'c', project: 'p', title: '微信', channel: '微信', connected: true, provider: 'fixture', mode: 'ask' }
+  const chat = { id: 'c', project: 'p', title: '微信', channel: '微信', connected: true, provider: 'fixture', mode: 'ask', runningMode: 'ask' }
   const turn = { id: 't', chat: 'c', input: { text: '继续', images: [] }, items: [], status: 'running' }
   const snapshot = Promise.withResolvers<Response>()
   let loading = false
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/agent') return Response.json({ projects: [project], chats: [], channels: [chat],
-      providers: [{ id: 'fixture', name: 'Agent', modes: [{ id: 'ask', name: '只读' }] }] })
+      providers: [{ id: 'fixture', name: 'Agent', modes: [{ id: 'ask', name: '只读' }, { id: 'auto', name: '帮我批准' }] }] })
+    if (url === '/api/agent/chats/c/mode') {
+      assert.deepEqual(JSON.parse(String(init.body)), { previous: 'ask', mode: 'auto' })
+      chat.mode = 'auto'
+      return Response.json({ ok: true })
+    }
     if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
     if (url === '/api/agent/chats/c') { loading = true; return snapshot.promise }
     throw Error(url)
@@ -54,6 +59,14 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   stream.receipt({ ...before, id: 3, chat: 'other', text: '跨会话' })
   stream.receipt({ ...before, id: 4, afterTurn: 't', text: '<script>test</script>' })
   await waitFor(() => rows().length === 4)
+  const mode = find('.ag-mode button')
+  mode.click()
+  await waitFor(() => find('.ag-mode .ag-popup'))
+  assert.match(find('.ag-mode-info').textContent!, /下轮/)
+  find('.ag-mode [aria-pressed=false]').click()
+  await waitFor(() => mode.textContent === '下轮 · 帮我批准')
+  mode.click()
+  await waitFor(() => find('.ag-mode-info')?.textContent?.includes('只读'))
   assert.equal(thread.scrollTop, 142)
   assert.equal(find('.ag-request'), request)
   assert.equal(input.value, '草稿')

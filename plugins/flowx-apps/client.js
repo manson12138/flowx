@@ -91,10 +91,11 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
   search.append(input)
   const message = h('div', { class: 'fx-apps-message', role: 'status' })
   const list = el('div', '', '正在加载应用…')
+  const details = el('div')
   const dialog = h('dialog', { 'aria-labelledby': 'fx-apps-dialog-title' })
   const title = el('h1', '', '全部应用')
   const intro = el('p', '', '管理保存在本机的应用连接。')
-  inner.append(title, intro, search, message, list, dialog)
+  inner.append(title, intro, search, message, list, details, dialog)
   let view, activeRenderer
   root.append(el('style', '', CSS), inner)
   let catalog
@@ -403,11 +404,17 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     title.textContent = catalog.get(filter).label
   }
 
+  function disposeView() {
+    const previous = view
+    view = activeRenderer = undefined
+    // Plugins release their resources. Apps owns the mounted content.
+    try { previous?.dispose() } finally { details.replaceChildren() }
+  }
+
   function render() {
     renderFilters()
     const entry = catalog.get(filter)
-    view?.dispose()
-    view = activeRenderer = undefined
+    disposeView()
     for (const item of [title, intro, search, list]) item.hidden = !!entry.app
     if (entry.app) {
       const show = renderer(entry.app)
@@ -425,7 +432,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
         probe: () => change(entry.app, 'probe'),
         authorize: app => change(app, 'connect') })
       issue = undefined
-      inner.append(view.node)
+      details.append(view.node)
     } else {
       if (issue) notice('此事项的应用或站点未连接，请先检查授权。', true)
       issue = undefined
@@ -543,8 +550,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       }
       cache.prefetch.abort()
       cache.apps = catalog = undefined
-      view?.dispose()
-      view = undefined
+      disposeView()
       list.hidden = false
       sidebar.replaceChildren()
       input.disabled = true
@@ -685,7 +691,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     loading?.abort()
     cancelAuthorization?.()
     stopScan?.()
-    view?.dispose()
+    disposeView()
     clearTimeout(expiryTimer)
     window.removeEventListener('pageshow', onReturn)
   } }

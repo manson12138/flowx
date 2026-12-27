@@ -51,7 +51,8 @@ export async function plugin(ctx: Context, op: Operation, args: Args, approve: A
   if (args.verify !== undefined && typeof args.verify !== 'boolean') throw new Error('verify must be boolean')
   if (op === 'reload' && !dev.list().some(p => p.name === name)) throw new Error('External plugin not found')
   const review = (step: Operation) => async (detail: string) => {
-    await approve(operations[step], detail)
+    await approve(operations[step], detail, name + (node ? ' · ' + node : '') +
+      '\n插件可访问本机文件和网络，请在 Flowx 核对源码后批准。')
     return true
   }
   const verify = args.verify ? { approve: review('test'), expected: args.expected } : undefined

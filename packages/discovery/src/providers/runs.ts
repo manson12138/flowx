@@ -42,15 +42,17 @@ export async function run(ctx: Context, action: string, args: Args, approve: App
   const target = view.definitionId + ' · ' + runId
   if (action === 'resume') {
     if (!view.wait || view.wait.waitId !== args.waitId || args.input === undefined) throw new Error('Provide the current waitId and input')
-    await approve('答复并继续工作流', target + '\n' + JSON.stringify({ wait: view.wait.payload, response: args.input }))
+    await approve('答复并继续工作流', target + '\n' + JSON.stringify({ wait: view.wait.payload, response: args.input }),
+      target + '\n答复内容请在 Flowx 核对。')
     return workflows.resume(view.wait.waitId, args.input)
   }
   if (action === 'retry') {
     if (view.status !== 'interrupted' || !view.interruption) throw new Error('Only interrupted runs can retry. Start a new run after failure.')
-    await approve('重试中断的工作流', target + '\n可能重复外部副作用。')
+    const warning = target + '\n可能重复外部副作用。'
+    await approve('重试中断的工作流', warning, warning)
     await workflows.retry(runId, view.interruption)
   } else if (action === 'cancel') {
-    await approve('取消运行', target)
+    await approve('取消运行', target, target)
     await workflows.cancel(runId, 'cancelled by agent')
   } else throw new Error('Unsupported operation')
   return { runId, ok: true }

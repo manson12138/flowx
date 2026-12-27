@@ -2,7 +2,6 @@ import { themePalette } from '@flowx/client-modules/ui'
 
 export const css = `
 ${themePalette({
-  'agent-empty': ['#c5c5c6', '#656872'],
   'agent-effort': ['#bdbec2', '#848795'],
   'agent-user': ['#f4f4f4', 'var(--fx-panel-2)'],
   'agent-step-hover': ['#000', 'var(--fx-ink)'],
@@ -66,13 +65,18 @@ ${themePalette({
 .ag-head > span { max-width:min(20em,75%); font-weight:550 }
 .ag-head small { color:var(--ag-muted); flex:none }
 .ag-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:26px; padding:0 18px 27px }
-.ag-empty > svg { color:var(--fx-agent-empty) }
+.ag-mascot {
+  width:clamp(72px,12vh,100px); aspect-ratio:1; flex:none; margin:-12px 0;
+  background:var(--fest-mascot, url("/api/agent/mascot.webp") center / contain no-repeat);
+  filter:drop-shadow(0 5px 5px #3b1b101a);
+}
 .ag-empty h1 { margin:0; font-size:28px; font-weight:400; line-height:1.36; text-align:center; text-wrap:balance }
 .ag-empty p { margin:-12px 0 0; color:var(--fx-muted); text-align:center; text-wrap:balance; line-height:1.7 }
 .ag-empty p button { padding:0 2px; color:var(--fx-blue); line-height:inherit; border-radius:4px }
 .ag-title { display:inline-block; vertical-align:baseline }
 .ag-title > button { display:inline-block; padding:0; line-height:1.1; max-width:35vw; border-radius:0; border-bottom:1px dotted var(--fx-faint); vertical-align:bottom }
 .ag-compose { width:var(--ag-width); margin:0 auto 15px; flex:none; position:relative; filter:drop-shadow(0px 1px 20px #00000007) }
+.ag-compose:has(.ag-popup) { z-index:3 }
 .ag-context { background:var(--fx-panel-2); margin:0 14px -17px; border-radius:16px 16px 0 0; height:57px; padding:5px 8px 22px; gap:12px; font-size:13px }
 .ag-context > button,.ag-bound { color:var(--ag-muted) }
 .ag-bound { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px }
@@ -87,6 +91,7 @@ ${themePalette({
 .ag-mode { flex:none }
 .ag-mode .ag-popup small { display:block; color:var(--fx-muted); font-size:12px; font-weight:400 }
 .ag-mode .ag-menu .ag-popup button { justify-content:space-between; width:100%; gap:14px }
+.ag-mode .ag-mode-info { display:block; padding:6px 9px; white-space:normal; max-width:240px }
 .ag-unrestricted > .ag-menu > button { color:var(--fx-amber); background:var(--fx-amber-bg); border-radius:16px }
 .ag-bottom .ag-send { background:var(--ag-ink); color:var(--fx-inverse); width:28px; height:28px; border-radius:50%; flex:none; padding:0; margin-left:2px }
 .ag-bottom .ag-send:not(:disabled):hover { background:var(--fx-primary-hover) }
@@ -379,10 +384,14 @@ ${themePalette({
   .ag-mode .ag-popup { left:-20px }
   .ag-empty h1 { font-size:20px }
 }
+@media(max-height:600px){
+  .ag-empty { padding-bottom:0 }
+  .ag-mascot { width:64px; margin-top:0 }
+}
 @media(max-height:500px){
   .ag-empty { gap:6px; padding:0 }
   .ag-empty p { margin:0; font-size:12px }
-  .ag-empty > svg { display:none }
+  .ag-mascot { display:none }
   .ag-box textarea { max-height:14vh }
 }
 `

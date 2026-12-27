@@ -555,6 +555,99 @@ test('Agent marketplace search uses every current market and persists only redac
   assert.equal((await query('城市天气')).total, 1)
 })
 
+test('linked chats use the project catalog and approve only a searched, unchanged market plugin', async t => {
+  const repo = repository(defaultRepository.dir)
+  const original = defaultRepository.url
+  defaultRepository.url = repo.input.url
+  t.after(() => { defaultRepository.url = original })
+  const revision = repo.commit(repo.index)
+  const { host: { ctx }, url, dataDir } = await hostFor(t, { enabledPlugins: null })
+  const name = 'channel-fixture'
+  const args = { repositoryId: 'flowx', name: listing.name }
+  const install = { id: 'action:marketplace.requestInstall', args }
+  let approvals = 0
+  const readonly = ctx.discovery!.session({ scope: 'read', marketplaceUI: 'approval', signal: new AbortController().signal,
+    async approve() { assert.fail('read-only mode must not request installation') },
+    present(card) { assert.equal(card.data.canInstall, false) } })
+  assert.equal((await readonly.tools[0].execute({ kind: 'marketplace', query: listing.name })).success, true)
+  assert.equal((await readonly.tools[1].execute({ id: install.id })).success, false)
+  assert.equal((await readonly.tools[2].execute(install)).success, false)
+  const denied = ctx.discovery!.session({ scope: 'manage', reviewed: true, signal: new AbortController().signal,
+    async approve() { approvals++; return false } })
+  assert.ok(Buffer.byteLength(denied.instructions) <= 650)
+  await denied.tools[0].execute({ kind: 'marketplace', query: listing.name })
+  const decline = await denied.tools[2].execute(install)
+  assert.equal(decline.success, false)
+  assert.match(decline.text, /declined/)
+  assert.equal((await denied.tools[2].execute(install)).success, false)
+  assert.equal(approvals, 1)
+  assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
+  const results: { success: boolean; text: string }[] = []
+  ctx.plugin({ name, inject: ['agents'], apply(api) {
+    api.agents.register({ id: name, name, supportsTools: true, modes: [{ id: 'auto', name: 'Auto' }],
+      async models() { return [] },
+      async run(input, sink) {
+        const { tools: [search, read, call], instructions } = input.tools!
+        assert.match(instructions, /kind=marketplace/)
+        assert.match(instructions, /action:marketplace.requestInstall/)
+        assert.ok(Buffer.byteLength(instructions) <= 650)
+        assert.doesNotMatch(instructions, /test-page/)
+        const actions = await search.execute({ kind: 'action' })
+        assert.deepEqual(actions, await denied.tools[0].execute({ kind: 'action' }))
+        assert.match(actions.text, /action:workflow.create/)
+        assert.match(actions.text, /action:plugin.install/)
+        assert.equal((await read.execute({ id: 'node:bash' })).success, true)
+        assert.equal((await call.execute({ id: 'action:plugin.install', args })).success, false)
+        assert.equal((await call.execute(install)).success, false)
+        const listings = await search.execute({ kind: 'marketplace', query: '测试页面' })
+        assert.equal(listings.success, true, listings.text)
+        assert.doesNotMatch(listings.text, /file:|fingerprint|revision|packages\//)
+        results.push(await call.execute(install))
+        assert.equal((await call.execute(install)).success, false)
+        sink.item({ id: 'answer', type: 'message', text: '完成' })
+      },
+    })
+  } })
+  const [project] = (await (await url('/api/agent')).json()).projects
+  const chat = ctx.agents.prepareChannel({ name: '微信', title: '微信', project: project.id, provider: name, mode: 'auto' })()
+  const sent: string[] = []
+  const channel = ctx.agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const state = async () => (await url('/api/agent/chats/' + chat)).json()
+  for (const id of ['changed', 'approved']) {
+    sent.length = 0
+    const pending = channel.receive({ id, text: '帮我安装测试页面' })
+    await waitFor(() => sent.length)
+    assert.match(sent[0], /安装市场插件 test-page/)
+    assert.match(sent[0], /Flowx 默认市场/)
+    assert.doesNotMatch(sent[0], /file:|允许此次对话|fingerprint/)
+    if (id === 'changed') {
+      assert.ok(sent[0].includes(revision.slice(0, 12)))
+      repo.commit(JSON.stringify(listing))
+    }
+    assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
+    await channel.receive({ id: id + '-reply', text: '允许此次' })
+    await pending
+    const turn = (await state()).turns.at(-1)
+    assert.equal(turn.status, 'completed', turn.error)
+    assert.equal(turn.items[0].card.data.canInstall, true)
+    if (id === 'changed') {
+      assert.equal(results[0].success, false)
+      assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
+    }
+  }
+  assert.deepEqual(JSON.parse(results[1].text), { name: listing.name, version: '1', active: true, enabled: true,
+    hotReloaded: true, restartRequired: false })
+  const session = ctx.discovery!.session({ scope: 'manage', signal: new AbortController().signal,
+    async approve() { assert.fail('already installed') } })
+  const [search, read, call] = session.tools
+  const item = JSON.parse((await search.execute({ kind: 'marketplace', query: listing.name })).text).items[0]
+  assert.equal(item.installedActive, true)
+  assert.equal((await call.execute(install)).success, false)
+  const plugin = await read.execute({ id: 'plugin:' + listing.name })
+  assert.equal(JSON.parse(plugin.text).enabled, true)
+  assert.equal(JSON.parse(plugin.text).sourceDir, join(dataDir, 'plugin-dev', listing.name))
+})
+
 test('marketplace search shares cold reads, aborts locally and distinguishes missing and stale indexes', async () => {
   const saved = new Map<string, unknown>()
   const repositories = ['offline', 'cached', 'cold'].map(id => ({ ...defaultRepository, id }))

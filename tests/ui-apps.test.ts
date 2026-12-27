@@ -32,6 +32,53 @@ test('GitHub uses the current official SVG in the Apps list and account sidebar'
   assert.equal(find('.fx-apps-account img').getAttribute('src'), src)
 })
 
+test('Apps keeps only the selected account detail even when the renderer leaves its node mounted', async t => {
+  const start = appsClient(t)
+  const github = { id: 'github', name: 'GitHub', category: '开发工具', icon: '/api/apps/github/icon',
+    status: 'connected', view: 'github', label: '@demo' }
+  const weixin = { id: 'weixin', name: '微信', category: '即时通讯', icon: '/api/apps/weixin/icon',
+    status: 'connected', view: 'weixin', projects: [] }
+  t.mock.method(globalThis, 'fetch', async () => Response.json([github, weixin]))
+  await start(['flowx-app-github', 'flowx-app-weixin', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await flush()
+  const headings = () => [...document.querySelectorAll('.fx-apps h1:not([hidden])')].map(node => node.textContent)
+  const selectGitHub = () => find('[data-filter="category:开发工具"] + .fx-apps-account').click()
+  selectGitHub()
+  const title = find('.fx-apps h1:not([hidden])')
+  selectGitHub()
+  assert.equal(find('.fx-apps h1:not([hidden])'), title)
+  find('[data-filter="category:即时通讯"] + .fx-apps-account').click()
+  assert.deepEqual(headings(), ['微信 · OpenClaw'])
+  selectGitHub()
+  assert.deepEqual(headings(), ['GitHub · @demo'])
+  find('[data-filter="all"]').click()
+  assert.deepEqual(headings(), ['全部应用'])
+  assert.equal(title.isConnected, false)
+})
+
+test('Apps replaces GitHub details on refresh and removes them when loading fails', async t => {
+  const start = appsClient(t)
+  let label = '@old'
+  t.mock.method(globalThis, 'fetch', async () => label ? Response.json([{
+    id: 'github', name: 'GitHub', category: '开发工具', icon: '/api/apps/github/icon',
+    status: 'connected', view: 'github', label,
+  }]) : new Response(null, { status: 503 }))
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await flush()
+  find('.fx-apps-account').click()
+  label = '@new'
+  window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }))
+  await flush()
+  const title = find('.fx-apps h1:not([hidden])')
+  assert.equal(title.textContent, 'GitHub · @new')
+  assert.equal(document.querySelectorAll('.fx-apps h1:not([hidden])').length, 1)
+  label = ''
+  window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }))
+  await flush()
+  assert.match(find('.fx-apps').textContent, /无法加载应用/)
+  assert.equal(title.isConnected, false)
+})
+
 test('GitHub opens a tab on click and displays only the copyable device code and short hint', async t => {
   const start = appsClient(t)
   const url = 'https://github.com/login/device'

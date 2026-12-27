@@ -232,7 +232,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       send('item/completed', { item: weatherQuestion })
       if (text === 'finished questions') complete('completed')
     } else if (text === 'reviewer') {
-      assert.equal(config.sandbox, 'read-only')
+      assert.equal(config.sandbox, config.approvalsReviewer === 'auto_review' ? 'workspace-write' : 'read-only')
       send('item/completed', { item: { type: 'agentMessage', id: 'reviewer', text: config.approvalsReviewer } })
       complete('completed')
     } else if (text === 'process info') {

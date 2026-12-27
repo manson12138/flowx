@@ -99,8 +99,9 @@ export function ModelPicker(props) {
     h(ModelPanel, props))
 }
 
-export function ModePicker({ mode, provider, change }) {
+export function ModePicker({ mode, provider, change, channel, runningMode }) {
   const [pending, confirm] = useState(null)
+  const current = runningMode && provider.modes.find(m => m.id === runningMode)
   const ref = useRef(null)
   useEffect(() => {
     if (!pending) return
@@ -113,14 +114,18 @@ export function ModePicker({ mode, provider, change }) {
     else change({ mode: option.id })
   }
   return h('div', { className: mode.confirmation ? 'ag-mode ag-unrestricted' : 'ag-mode' },
-    h(Menu, { title: '权限模式', trigger: [mode.confirmation && icon('shield', 14), mode.name] },
+    h(Menu, { title: '权限模式', trigger: [mode.confirmation && icon('shield', 14),
+      current && current.id !== mode.id && '下轮 · ', mode.name, channel && icon('down', 12)] },
+      channel && h('small', { className: 'ag-mode-info' }, current
+        ? '本轮保持「' + current.name + '」，下轮生效。' : '同时应用于此会话和' + channel + '私聊。'),
       provider.modes.map(m => button(m.name, () => select(m), [
         h('span', null, m.name, m.hint && h('small', null, m.hint)), m.id === mode.id && icon('check', 15)],
       { key: m.id, 'aria-pressed': m.id === mode.id }))),
     pending && h('dialog', { ref, className: 'ag-dialog', 'aria-label': '权限确认', onCancel: () => confirm(null) },
       h('header', null, '允许' + pending.name + '？'),
+      channel && h('p', null, '此权限也将用于从' + channel + '私聊发来的后续任务。请确认只有你能操作该账号。'),
       h('p', null, pending.confirmation),
       h('footer', null, button('取消', () => confirm(null)),
-        button('允许' + pending.name, () => { change({ mode: pending.id }); confirm(null) }, undefined,
+        button('允许' + pending.name, () => { change({ mode: pending.id, ...channel && { confirmed: true } }); confirm(null) }, undefined,
           { className: 'ag-primary' }))))
 }

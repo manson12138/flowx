@@ -112,7 +112,7 @@ export class MarketUpdates {
       for (const item of index.entries.values()) {
         const { name, title, description, types } = item
         const text = [name, title, description, ...(types ?? [])].join(' ').toLowerCase()
-        if (terms.every(term => text.includes(term))) matches.push({ repositoryId: id, ...item })
+        if (terms.every(term => text.includes(term))) matches.push({ repositoryId: id, revision: index.revision, ...item })
       }
     }
     // Prioritize exact names across all markets before paging by configured order.

@@ -27,7 +27,7 @@ export function apply(ctx: Context) {
     },
     session(options) {
       const signal = AbortSignal.any([lifetime.signal, options.signal])
-      return session(ctx, catalog(ctx, extensions, options.scope === 'manage'), { ...options, signal })
+      return session(ctx, catalog(ctx, extensions, options), { ...options, signal })
     },
   })
 }

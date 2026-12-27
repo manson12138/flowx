@@ -49,7 +49,6 @@ const paths = {
   web: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-18 0h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
   tool: 'm14 6 3 3 4-4a6 6 0 0 1-7 8l-7 7a2 2 0 0 1-3-3l7-7a6 6 0 0 1 8-7Z',
   shield: 'M12 2c3 2 5 3 9 4v6c0 4-4 8-9 10-5-2-9-6-9-10V6c4-1 6-2 9-4Zm0 6v5m0 3v.1',
-  agent: 'M6.7 6.3a5.2 5.2 0 0 1 8.6-3.1 5 5 0 0 1 6 5.8 5.4 5.4 0 0 1-1.9 9.3 5.2 5.2 0 0 1-8.6 2.8 5.2 5.2 0 0 1-6.6-5.9 5.4 5.4 0 0 1 2.5-8.9ZM7.7 9l1.7 3-1.7 3m5.6 0h4',
   folder: 'M3 18V5a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0-8h18',
   workflow: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14',
   pin: 'M5 3h14M12 21V7m-6 6 6-6 6 6',
@@ -72,7 +71,7 @@ const paths = {
 
 export function icon(name, size = 17) {
   return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: name === 'stop' ? 'currentColor' : 'none',
-    stroke: 'currentColor', strokeWidth: name === 'agent' ? 1.35 : 1.7, strokeLinecap: 'round', strokeLinejoin: 'round',
+    stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round',
     'aria-hidden': true }, h('path', { d: paths[name] }))
 }
 

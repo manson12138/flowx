@@ -10,6 +10,10 @@ import { MarketUpdates } from './updates.ts'
 
 declare module '@flowx/kernel' {
   interface Context {
+    marketplaceRequestInstall?: (repositoryId: string, name: string, revision: string, signal: AbortSignal,
+      approve: (detail: string, signal: AbortSignal) => Promise<boolean>) => Promise<{
+        name: string; version: string; enabled: boolean; active: boolean; hotReloaded: boolean; restartRequired: boolean
+      }>
     marketplaceSearch?: (query: string, signal: AbortSignal) => ReturnType<MarketUpdates['search']>
   }
 }
@@ -103,67 +107,95 @@ export function apply(ctx: Context, config: unknown) {
   // Downloads run independently. Queue only the operations that share the
   // plugin manager's exclusive lock, never the wait for user approval.
   let installing = Promise.resolve()
-  for (const action of ['preview', 'install', 'update']) {
-    ctx.server.route('POST', base + '/:id/' + action, async request => {
-      const repo = find(request.params.id)
-      const data = body(request.body)
-      const { revision } = data
-      const batch = action !== 'install' && Array.isArray(data.items)
-      const items = batch ? data.items as unknown[] : [data]
-      if (typeof revision !== 'string' || !revision || !items.length) {
-        throw new HttpError(400, 'BAD_REQUEST', '请选择插件并提供市场版本')
+  async function processMarket(repo: Repository, action: string, data: Record<string, unknown>, signal: AbortSignal) {
+    const { revision } = data
+    const batch = action !== 'install' && Array.isArray(data.items)
+    const items = batch ? data.items as unknown[] : [data]
+    if (typeof revision !== 'string' || !revision || !items.length) {
+      throw new HttpError(400, 'BAD_REQUEST', '请选择插件并提供市场版本')
+    }
+    const seen = new Set<string>()
+    const choices = items.map(value => {
+      const { name, updateFrom, fingerprint } = body(value)
+      if (typeof name !== 'string' || !name || seen.has(name) ||
+          (action === 'update' && (typeof fingerprint !== 'string' || !fingerprint || !updateFrom)) ||
+          (updateFrom !== undefined && (action === 'install' || typeof updateFrom !== 'string' || !updateFrom))) {
+        throw new HttpError(400, 'BAD_REQUEST', '请核对插件名称、本地版本和审批信息')
       }
-      const seen = new Set<string>()
-      const choices = items.map(value => {
-        const { name, updateFrom, fingerprint } = body(value)
-        if (typeof name !== 'string' || !name || seen.has(name) ||
-            (action === 'update' && (typeof fingerprint !== 'string' || !fingerprint || !updateFrom)) ||
-            (updateFrom !== undefined && (action === 'install' || typeof updateFrom !== 'string' || !updateFrom))) {
-          throw new HttpError(400, 'BAD_REQUEST', '请核对插件名称、本地版本和审批信息')
-        }
-        seen.add(name)
-        return { name, updateFrom, fingerprint }
-      })
-      const signal = operation(request.signal)
-      const previous = updates.revision(repo.id)
-      const preview = action === 'preview'
-      return withRepository(repo, signal, revision, async snapshot => {
-        const reviewed = preview ? { revision: snapshot.revision, source: snapshot.source } : {}
-        const entries = new Map(snapshot.plugins.map(entry => [entry.name, entry]))
-        const results = []
-        for (const choice of choices) {
-          try {
-            const entry = entries.get(choice.name)
-            if (!entry) throw new HttpError(404, 'MARKET_PLUGIN_NOT_FOUND', '市场中没有这个插件')
-            const dir = await snapshot.pluginDirectory(entry.dir)
-            const task = installing.then(() => {
-              signal.throwIfAborted()
-              find(repo.id)
-              return installer.installDirectory(dir, entry, signal, { ...choice, preview })
-            })
-            installing = task.then(() => {}, () => {})
-            const result = await task
-            if (!batch) return { ...result, ...reviewed }
-            results.push(result)
-          } catch (error) {
+      seen.add(name)
+      return { name, updateFrom, fingerprint }
+    })
+    const previous = updates.revision(repo.id)
+    const preview = action === 'preview'
+    return withRepository(repo, signal, revision, async snapshot => {
+      const reviewed = preview ? { revision: snapshot.revision, source: snapshot.source } : {}
+      const entries = new Map(snapshot.plugins.map(entry => [entry.name, entry]))
+      const results = []
+      for (const choice of choices) {
+        try {
+          const entry = entries.get(choice.name)
+          if (!entry) throw new HttpError(404, 'MARKET_PLUGIN_NOT_FOUND', '市场中没有这个插件')
+          const dir = await snapshot.pluginDirectory(entry.dir)
+          const task = installing.then(() => {
             signal.throwIfAborted()
-            if (!batch || !(error instanceof HttpError)) throw error
-            results.push({ name: choice.name, error: { code: error.code, message: error.message } })
-          }
-        }
-        return { results, ...reviewed }
-      }, {
-        preview,
-        async changed(snapshot) {
-          if (previous === snapshot.revision || updates.revision(repo.id) !== previous) return
-          const result = await snapshotCatalog(repo, snapshot, signal)
+            find(repo.id)
+            return installer.installDirectory(dir, entry, signal, { ...choice, preview })
+          })
+          installing = task.then(() => {}, () => {})
+          const result = await task
+          if (!batch) return { ...result, ...reviewed }
+          results.push(result)
+        } catch (error) {
           signal.throwIfAborted()
-          find(repo.id)
-          if (updates.revision(repo.id) !== previous) return
-          updates.remember(result)
-          notify()
-        },
-      })
+          if (!batch || !(error instanceof HttpError)) throw error
+          results.push({ name: choice.name, error: { code: error.code, message: error.message } })
+        }
+      }
+      return { results, ...reviewed }
+    }, {
+      preview,
+      async changed(snapshot) {
+        if (previous === snapshot.revision || updates.revision(repo.id) !== previous) return
+        const result = await snapshotCatalog(repo, snapshot, signal)
+        signal.throwIfAborted()
+        find(repo.id)
+        if (updates.revision(repo.id) !== previous) return
+        updates.remember(result)
+        notify()
+      },
     })
   }
+  for (const action of ['preview', 'install', 'update']) {
+    ctx.server.route('POST', base + '/:id/' + action, request =>
+      processMarket(find(request.params.id), action, body(request.body), operation(request.signal)))
+  }
+
+  // A linked owner approves the exact preview. Never keep the installer lock while waiting for a reply.
+  ctx.provide<NonNullable<Context['marketplaceRequestInstall']>>('marketplaceRequestInstall',
+    async (id, name, revision, request, approve) => {
+      const signal = operation(request)
+      const repo = find(id)
+      const review = await processMarket(repo, 'preview', { revision, name }, signal)
+      if (!('fingerprint' in review) || review.revision !== revision || review.plugin.name !== name) {
+        throw new HttpError(409, 'MARKET_CHANGED', '市场内容已变化，请重新搜索')
+      }
+      const source = id === defaultRepository.id ? 'Flowx 默认市场'
+        : repo.url.startsWith('file:') ? '本机市场 ' + id : repo.url
+      const labels: Record<string, string> = { nodes: '节点', triggers: '触发器', routes: '接口', services: '服务',
+        pages: '页面', views: '视图', slots: '插槽', clientServices: '页面服务', requires: '依赖', clientRequires: '页面依赖' }
+      const registrations = Object.entries(review.registrations).filter(([, values]) => values.length)
+        .map(([kind, values]) => (labels[kind] ?? kind) + ' ' + values.join('、').replace(/[\p{C}\p{Z}]+/gu, ' '))
+      const detail = [
+        '版本 ' + review.plugin.version.replace(/[\p{C}\p{Z}]+/gu, ' '),
+        '来源 ' + [source, repo.ref, repo.url.startsWith('file:') ? '' : repo.dir, revision.slice(0, 12)].filter(Boolean).join(' · '),
+        '插件可在本机运行，请仅批准可信来源。',
+        ...registrations,
+      ].join('\n')
+      if (!await approve(detail, signal)) throw new HttpError(403, 'DECLINED', '未批准安装')
+      signal.throwIfAborted()
+      const result = await processMarket(find(id), 'install', { revision, name, fingerprint: review.fingerprint }, signal)
+      if (!('hotReloaded' in result)) throw new Error('Missing install result')
+      const { version, enabled, active } = result.plugin
+      return { name, version, enabled, active, hotReloaded: result.hotReloaded, restartRequired: result.restartRequired }
+    })
 }

@@ -35,7 +35,8 @@ export async function start(ctx: Context, key: string, input: unknown, approve: 
   const { incompleteReason, graph } = ctx.definitions.load(record)
   if (incompleteReason) throw new Error(incompleteReason)
   const check = guard(ctx, key)
-  await approve('运行工作流', key + ' 将实际执行，可能产生外部副作用。\n' + JSON.stringify({ input, graph }, null, 2))
+  const warning = key + ' 将实际执行，可能产生外部副作用。'
+  await approve('运行工作流', warning + '\n' + JSON.stringify({ input, graph }, null, 2), warning)
   check()
   return ctx.workflows.start(key, input, { trigger: { type: 'manual', source: 'agent' } })
 }
@@ -78,13 +79,14 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
   }
   if (action === 'delete' || action === 'triggers') {
     if (action === 'delete') {
-      await approve('删除工作流', key + ' ' + (previous?.title ?? '') + '\n将删除画布文件，保留运行历史。')
+      const warning = '将删除画布文件，保留运行历史。'
+      await approve('删除工作流', key + ' ' + (previous?.title ?? '') + '\n' + warning, key + ' ' + warning)
       check()
       definitions.deleteGraph(key)
       return { deleted: key }
     }
     if (typeof args.enabled !== 'boolean') throw new Error('enabled must be boolean')
-    await approve(args.enabled ? '开启自动触发' : '关闭自动触发', key + ' ' + (previous?.title ?? ''))
+    await approve(args.enabled ? '开启自动触发' : '关闭自动触发', key + ' ' + (previous?.title ?? ''), key)
     check()
     setWorkflowTriggers(ctx, key, args.enabled)
     return { id: key, triggersEnabled: args.enabled }
@@ -120,10 +122,12 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
     (plan.next.triggers.some(t => t.type !== 'manual') &&
       (!previous || !definitions.load(previous).triggers.some(t => t.type !== 'manual')))
   check()
-  await approve(action === 'create' ? '创建工作流' : '更新工作流', [
+  const summary = [
     key, disableTriggers && '将关闭自动触发', plan.stop.length && '将停止运行 ' + plan.stop.join(', '),
-    JSON.stringify(spec, null, 2),
-  ].filter(Boolean).join('\n'))
+  ].filter(Boolean).join('\n')
+  await approve(action === 'create' ? '创建工作流' : '更新工作流',
+    summary + '\n' + JSON.stringify(spec, null, 2),
+    summary + '\n节点类型 ' + [...new Set(spec.nodes.map(n => n.type))].join('、') + '\n完整配置请在 Flowx 核对。')
   check()
   const latest = await planGraphSave(ctx, spec)
   signal.throwIfAborted()

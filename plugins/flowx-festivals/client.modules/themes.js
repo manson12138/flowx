@@ -141,17 +141,8 @@ ${Object.entries(festivals).map(([id, item]) => variables(id, item)).join('')}
   content:''; position:absolute; z-index:-1; right:18px; top:5px; width:55px; height:55px;
   pointer-events:none; opacity:.12; background:var(--fest-ornament);
 }
-.ag-empty > .fx-fest-mascot {
-  width: clamp(70px, 16vh, 124px); margin: -24px 0 -12px;
-}
 @media (max-width: 630px), (forced-colors: active) {
   :is(${themed}) .ag-main:has(.ag-empty) .ag-box:has(textarea:placeholder-shown)::before { display:none }
-}
-@media (max-height: 600px) {
-  .ag-empty > .fx-fest-mascot { width: 68px; margin: 0 0 -12px }
-}
-@media (max-height: 500px) {
-  .ag-empty > .fx-fest-mascot { display: none }
 }
 @media (forced-colors: active) {
   .fx-fest-overlay { display:none }

@@ -1,0 +1,12 @@
+{
+  "id": "figma-requirements",
+  "title": "从需求导出 Figma 资源",
+  "description": "用输入 text 传递需求正文或选区链接。节点返回 batchPath、items 和失败列表。选择文件时清空正文并填写路径。",
+  "graph": {
+    "nodes": [
+      { "id": "manual", "type": "trigger.manual", "title": "手动触发", "config": {}, "position": { "x": 50, "y": 170 } },
+      { "id": "exportDesigns", "type": "figma.requirements", "title": "识别链接并导出", "config": { "text": "{{input.text}}" }, "position": { "x": 370, "y": 170 } }
+    ],
+    "edges": [{ "id": "start", "from": "manual", "to": "exportDesigns" }]
+  }
+}

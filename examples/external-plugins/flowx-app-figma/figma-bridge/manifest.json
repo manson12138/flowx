@@ -1,0 +1,13 @@
+{
+  "name": "Flowx · 设计导出",
+  "id": "flowx-design-export",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": ["none"],
+    "devAllowedDomains": ["http://localhost:41837"]
+  }
+}

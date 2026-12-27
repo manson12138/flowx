@@ -3,6 +3,18 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { marker, releaseManifest, releaseTitle, repo, updaterConfig, validateRelease } from '../scripts/release.ts'
 
+test('the numeric release job keeps its signing keychain alive through Tauri bundling', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  const signing = workflow.split('      - name: Sign and bundle desktop downloads and updates')[1]?.split('      - name:')[0]
+  assert.ok(signing)
+  assert.match(signing, /exec 3>&1\s+source scripts\/sign-macos-cli\.sh >\/dev\/null 2>&1/)
+  assert.ok(signing.indexOf('pnpm tauri bundle') > signing.indexOf('source scripts/sign-macos-cli.sh'))
+  assert.match(workflow, /gh release create "\$GITHUB_REF_NAME" --verify-tag --latest/)
+  const script = readFileSync(new URL('../scripts/sign-macos-cli.sh', import.meta.url), 'utf8')
+  assert.match(script, /trap cleanup EXIT/)
+  assert.match(script, /security delete-keychain "\$keychain"/)
+})
+
 test('README downloads follow Latest and use the published desktop and CLI filenames', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')

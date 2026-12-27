@@ -46,8 +46,8 @@ async function fixture(t: TestContext) {
   return { connect, jobs, tick, start, post, state }
 }
 
-test('linked progress samples the latest plan and activities, never streams private details or enters history', async t => {
-  const { connect, tick, jobs, state } = await fixture(t)
+test('silent linked turns retain a fixed fallback without counters, plan text or tool details', async t => {
+  const { connect, tick, jobs } = await fixture(t)
   const tg = connect('Telegram')
   const wx = connect('微信')
   const turns = [tg.receive('weather'), wx.receive('plugin')]
@@ -68,8 +68,8 @@ test('linked progress samples the latest plan and activities, never streams priv
   await tick(9999)
   assert.equal(tg.sent.length + wx.sent.length, 0)
   await tick(1)
-  assert.deepEqual(tg.sent, ['进度 · 计划已完成 1/2 步，正在校验工作流。'])
-  assert.deepEqual(wx.sent, ['进度 · 已完成 1 项操作，最近一步是阅读文件。'])
+  assert.deepEqual(tg.sent, ['正在校验工作流。'])
+  assert.deepEqual(wx.sent, ['还在处理你的请求，完成后会在这里回复你。'])
   await tick(30_000)
   assert.equal(tg.sent.length, 1)
   record({ method: 'item/completed', params: { item } })
@@ -78,21 +78,105 @@ test('linked progress samples the latest plan and activities, never streams priv
   await tick(29_999)
   assert.equal(tg.sent.length, 1)
   await tick(1)
-  assert.equal(tg.sent[1], '进度 · 计划已完成 1/2 步，正在创建工作流。')
+  assert.equal(tg.sent[1], '正在创建工作流。')
   assert.equal(wx.sent.length, 1)
   for (const job of jobs.values()) job.finish()
   await Promise.all(turns)
   await tick(90_000)
   assert.deepEqual(tg.sent.slice(2), ['已完成任务'])
   assert.deepEqual(wx.sent.slice(1), ['已完成任务'])
-  assert.doesNotMatch(JSON.stringify(await state(tg.chat)), /进度 ·/)
   const next = tg.receive('short')
   await tick(1)
-  assert.doesNotMatch(JSON.stringify(jobs.get('short')!.input.history), /进度 ·/)
+  assert.doesNotMatch(JSON.stringify(jobs.get('short')!.input.history), /正在校验工作流|正在创建工作流/)
   jobs.get('short')!.finish()
   await next
   await tick(60_000)
   assert.deepEqual(tg.sent.slice(3), ['已完成任务'])
+})
+
+test('Weixin and Telegram relay completed user-facing commentary, coalesce bursts and never replay it', async t => {
+  const { connect, tick, jobs } = await fixture(t)
+  const tg = connect('Telegram')
+  const wx = connect('微信')
+  const turns = [tg.receive('weather'), wx.receive('plugin')]
+  await tick(0)
+  const { record } = transcript(jobs.get('weather')!.sink)
+  const source = { id: 'intro', type: 'agentMessage', phase: 'commentary' }
+  const text = '正在检查天气插件和 Telegram 的发送配置。'
+  record({ method: 'item/started', params: { item: source } })
+  record({ method: 'item/agentMessage/delta', params: { itemId: source.id, delta: text.slice(0, 8) } })
+  await tick(2000)
+  assert.equal(tg.sent.length, 0)
+  record({ method: 'item/agentMessage/delta', params: { itemId: source.id, delta: text.slice(8) } })
+  record({ method: 'item/completed', params: { item: { id: source.id, type: 'agentMessage' } } })
+  const comment = (id: string, text: string) => jobs.get('plugin')!.sink.item({
+    type: 'message', phase: 'commentary', id, text, status: 'completed',
+  })
+  comment('first', '我先看看。')
+  comment('second', '正在检查插件规范。')
+  await tick(1000)
+  assert.deepEqual(tg.sent, [text])
+  assert.deepEqual(wx.sent, ['正在检查插件规范。'])
+  record({ method: 'item/completed', params: { item: { ...source, text } } })
+  record({ method: 'item/completed', params: { item: { ...source, text, id: 'copy' } } })
+  comment('third', '正在准备测试。')
+  comment('fourth', '准备好了，正在测试插件。')
+  await tick(9999)
+  assert.equal(wx.sent.length, 1)
+  await tick(1)
+  assert.equal(wx.sent[1], '准备好了，正在测试插件。')
+  await tick(30_000)
+  assert.deepEqual(tg.sent, [text])
+  assert.equal(wx.sent.length, 2)
+  await tick(30_000)
+  assert.deepEqual(tg.sent.slice(1), ['还在处理你的请求，完成后会在这里回复你。'])
+  assert.equal(wx.sent.length, 3)
+  comment('cancelled', '即将提交。')
+  for (const job of jobs.values()) job.finish()
+  await Promise.all(turns)
+  await tick(60_000)
+  assert.deepEqual(tg.sent.slice(2), ['已完成任务'])
+  assert.deepEqual(wx.sent.slice(3), ['已完成任务'])
+  const next = tg.receive('again')
+  await tick(1)
+  // The original provider messages are preserved. No extra mobile copy is injected.
+  const original = [text, text, '已完成任务']
+  assert.deepEqual(jobs.get('again')!.input.history?.map(m => m.text), ['weather', original.join('\n')])
+  jobs.get('again')!.finish()
+  await next
+})
+
+test('private notes skip sensitive text, partial answers and pending commentary when an approval appears', async t => {
+  const { connect, tick, jobs } = await fixture(t)
+  const wx = connect('微信')
+  const turn = wx.receive('task')
+  await tick(0)
+  const { sink, finish } = jobs.get('task')!
+  const note = (text: string, phase: 'commentary' | 'partial_answer' = 'commentary') =>
+    sink.item({ type: 'message', phase, id: text, text, status: 'completed' })
+  note('检查 /Users/user/projects/flowx 中的配置。')
+  note('私有链接 https://example.test')
+  note('正在核对 Bearer topsecret')
+  note('读取 api_key=12345')
+  note('正在运行 curl -s localhost')
+  note('命令为 `ls`')
+  note('草稿', 'partial_answer')
+  await tick(5000)
+  assert.deepEqual(wx.sent, [])
+  note('我准备保存工作流。')
+  const approval = sink.ask({ title: '保存工作流？', detail: 'sensitive' }, sink.signal)
+  await tick(30_000)
+  assert.equal(wx.sent.length, 1)
+  assert.match(wx.sent[0], /需要确认/)
+  await wx.receive('允许此次')
+  await approval
+  await tick(2000)
+  assert.equal(wx.sent.length, 1)
+  note('已保存，我再核对定时时间。')
+  await tick(1000)
+  assert.equal(wx.sent[1], '已保存，我再核对定时时间。')
+  finish()
+  await turn
 })
 
 test('approvals and async questions suspend progress and restart the quiet period after a reply', async t => {
@@ -110,7 +194,7 @@ test('approvals and async questions suspend progress and restart the quiet perio
   await tick(9999)
   assert.equal(sent.length, 1)
   await tick(1)
-  assert.equal(sent[1], '进度 · 已收到请求，正在等待 Agent 响应。')
+  assert.equal(sent[1], '还在处理你的请求，完成后会在这里回复你。')
   sink.setSteer!(async () => {})
   sink.item({ id: 'q', type: 'message', text: '哪个城市？', questions: [{ id: 'city', text: '哪个城市？' }] })
   await tick(60_000)
@@ -121,7 +205,7 @@ test('approvals and async questions suspend progress and restart the quiet perio
   await tick(9999)
   assert.equal(sent.length, 3)
   await tick(1)
-  assert.match(sent[3], /^进度/)
+  assert.match(sent[3], /还在处理/)
   finish()
   await turn
   assert.deepEqual(sent.slice(4), ['已完成任务'])
@@ -132,7 +216,7 @@ test('progress delivery can fail or hang without blocking a reply, an interrupt 
   const reports: AbortSignal[] = []
   const messages: string[] = []
   const tg = connect('Telegram', { async send(text, signal) {
-    if (!text.startsWith('进度')) { messages.push(text); return }
+    if (text === '已完成任务') { messages.push(text); return }
     reports.push(signal)
     if (reports.length === 1) throw new Error('offline')
     await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))

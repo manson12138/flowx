@@ -1,8 +1,8 @@
+import { safeText } from '@flowx/discovery/privacy'
 import type { AgentChannel, Item } from './provider.ts'
 import type { Turn } from './store.ts'
 
-// Only fixed labels and counts leave the host. Even plan titles and tool
-// summaries can contain private project data or user-supplied instructions.
+// Fallback messages use fixed labels. Never interpolate tool data or plan text.
 const operations = new Map([
   ['action:workflow.get', '读取工作流'], ['action:workflow.validate', '校验工作流'],
   ['action:workflow.create', '创建工作流'], ['action:workflow.update', '更新工作流'],
@@ -36,67 +36,94 @@ function activity({ tool, action }: Item) {
   }
 }
 
-function describe(items: Item[]) {
-  const plan = items.findLast(i => i.type === 'plan')?.plan
-  const actions = items.filter(i => i.type === 'activity')
-  const completed = actions.filter(i => i.status === 'completed').length
-  const current = actions.findLast(i => i.status === 'inProgress')
-  const last = actions.at(-1)
-  const parts: string[] = []
-  if (plan && Number.isSafeInteger(plan.total) && Number.isSafeInteger(plan.completed) &&
-      plan.total > 0 && plan.completed >= 0 && plan.completed <= plan.total) {
-    parts.push(`计划已完成 ${plan.completed}/${plan.total} 步`)
-  } else if (completed) parts.push(`已完成 ${completed} 项操作`)
-  if (current) parts.push('正在' + activity(current))
-  else if (items.at(-1)?.phase === 'final_answer') parts.push('正在整理最终回复')
-  else if (last?.status === 'completed') parts.push('最近一步是' + activity(last))
-  else if (last?.status === 'failed') parts.push('上一步未成功，正在继续处理')
-  else if (!plan && items.at(-1)?.type === 'plan') parts.push('正在制定计划')
-  else if (!items.length) parts.push('已收到请求，正在等待 Agent 响应')
-  else parts.push('正在处理你的请求')
-  return parts.join('，') + '。'
+function fallback(items: Item[]) {
+  const current = items.findLast(i => i.type === 'activity' && i.status === 'inProgress')
+  if (current) return '正在' + activity(current) + '。'
+  if (items.at(-1)?.phase === 'final_answer') return '正在整理最终回复。'
+  if (items.at(-1)?.type === 'plan') return '正在安排接下来的步骤。'
+  return '还在处理你的请求，完成后会在这里回复你。'
 }
 
-// One reporter per turn. Sample the latest items instead of sending deltas.
+// Only short, complete, user-facing notes. Omit technical excerpts instead of
+// forwarding raw commands, links, paths or partially redacted credentials.
+function note(text: string) {
+  if (text.length > 600 || safeText(text) !== text) return
+  if (/[`\\{}]|(?:https?|file):|(?:^|[\s"'(（])(?:[~.]?\/|[>$#]\s)|\/[\w.-]+\//i.test(text)) return
+  if (/\b(?:curl|wget|bash|zsh|sudo|git|npm|pnpm|python3?|cat|grep|ls|rm)\s+[-\w./]/i.test(text)) return
+  if (/口令|密码|密钥|令牌|凭据|验证码|(?:api[_-]?key|password|secret|token|authorization|cookie)\b|[\w-]{32,}/i.test(text)) return
+  const message = text.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+  if (message.length <= 240) return message
+  return message.slice(0, 240).match(/^.*[。！？.!?](?=\s|[^\x00-\x7f]|$)/)?.[0]
+}
+
 export function channelProgress(send: AgentChannel['send']) {
   let current: Turn | undefined
-  let timer: NodeJS.Timeout | undefined
+  let idle: NodeJS.Timeout | undefined
+  let throttle: NodeJS.Timeout | undefined
   let delivery: AbortController | undefined
   let paused = false
+  let pending: string | undefined
   let previous = ''
+  const sent = new Set<string>()
 
+  function clearIdle() {
+    clearTimeout(idle)
+    idle = undefined
+  }
   function clear() {
-    clearTimeout(timer)
+    clearIdle()
+    clearTimeout(throttle)
+    throttle = undefined
+    pending = undefined
     delivery?.abort()
     delivery = undefined
   }
   async function report() {
-    if (!current) return
-    const text = describe(current.items)
-    if (text !== previous) {
+    if (!current || paused || delivery) return
+    clearIdle()
+    const natural = pending
+    pending = undefined
+    const text = natural ?? fallback(current.items)
+    if (text && text !== previous) {
       previous = text
+      if (natural) sent.add(text)
       const controller = delivery = new AbortController()
       try {
-        await send('进度 · ' + text, controller.signal)
+        await send(text, controller.signal)
       } catch {
         // Best effort. Never retry an unconfirmed delivery or fail the turn.
       }
       if (controller.signal.aborted) return
       delivery = undefined
+      throttle = setTimeout(flush, natural ? 10_000 : 2_000)
     }
-    timer = setTimeout(report, 30_000)
+    // Give the agent time to explain the next step before sending a fallback.
+    idle = setTimeout(report, natural ? 60_000 : 30_000)
+  }
+  function flush() {
+    throttle = undefined
+    if (pending) void report()
   }
   return {
     start(turn: Turn) {
       current = turn
-      timer = setTimeout(report, 10_000)
+      idle = setTimeout(report, 10_000)
+    },
+    commentary(text: string) {
+      if (!current || paused) return
+      const message = note(text)
+      if (!message || sent.has(message)) return
+      pending = message
+      clearIdle()
+      // Coalesce adjacent notes. An in-flight send arms the next flush.
+      if (!delivery && !throttle) throttle = setTimeout(flush, 1000)
     },
     waiting(value: boolean) {
       if (!current || paused === value) return
       paused = value
       clear()
       previous = ''
-      if (!value) timer = setTimeout(report, 10_000)
+      if (!value) idle = setTimeout(report, 10_000)
     },
     stop() {
       current = undefined

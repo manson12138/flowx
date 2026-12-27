@@ -77,10 +77,9 @@ export interface Item {
     durationMs?: number
     detailsVersion?: number
   }
+  /** Only completed commentary messages are eligible for private progress updates. */
   status?: string
   phase?: 'commentary' | 'partial_answer' | 'final_answer'
-  /** Structured plan counts. Step text stays on the local client. */
-  plan?: { completed: number; total: number }
   action?: {
     type: 'command' | 'read' | 'search' | 'list' | 'edit' | 'web' | 'image'
     target?: string

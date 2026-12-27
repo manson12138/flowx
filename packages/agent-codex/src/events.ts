@@ -134,6 +134,7 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
         item.phase ??= previous?.phase
         item.questions ??= previous?.questions
         if (!item.text) item.text = previous?.text ?? ''
+        if (item.phase === 'commentary' && method === 'item/completed') item.status = 'completed'
       }
       if (item.text || item.type === 'activity') put(item, source)
       else items.set(item.id, item)
@@ -147,8 +148,7 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
       if (item) put({ ...item, detail: tail((item.detail || '') + p.delta) })
     } else if (method === 'turn/plan/updated') {
       const text = p.plan.map((step: Payload) => (step.status === 'completed' ? '✓ ' : '· ') + step.step).join('\n')
-      const completed = p.plan.filter((step: Payload) => step.status === 'completed').length
-      put({ id: 'plan', type: 'plan', text, plan: { completed, total: p.plan.length } })
+      put({ id: 'plan', type: 'plan', text })
     } else if (method === 'error' && p.willRetry) {
       put({ id: 'retry', type: 'activity', text: '正在重新连接', detail: p.error?.message })
     }

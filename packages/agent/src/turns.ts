@@ -219,6 +219,8 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           item = { ...item, tool: { ...item.tool, detailsVersion } }
         }
         items.set(item.id, item)
+        if (item.type === 'message' && item.phase === 'commentary' && item.status === 'completed' &&
+            previous?.status !== 'completed' && !item.questions?.length) options.progress?.commentary(item.text)
         // A provider may replay the same question at completion, even after a reply.
         if ((job.steer || options.dialog) && item.type === 'message' && item.questions?.length && !previous?.questions) {
           job.question = { id: randomUUID(), async: true, itemId: item.id, questions: item.questions,

@@ -271,7 +271,23 @@ ${themePalette({
 .ag-file { text-decoration:underline dotted; text-underline-offset:2px; text-decoration-thickness:1px }
 .ag-chevron { display:flex; opacity:.7 }
 .ag-activity-row:is(:hover,:focus-visible,[aria-expanded=true]) .ag-chevron { opacity:1 }
+:is(.ag-steps,.ag-group-toggle)[aria-expanded=false] > svg:last-child,
 .ag-activity-row[aria-expanded=false] .ag-chevron { transform:rotate(-90deg) }
+.ag-reveal { display:grid; grid-template-rows:0fr; grid-template-columns:minmax(0,1fr); opacity:0 }
+.ag-reveal.expanded { grid-template-rows:1fr; opacity:1 }
+.ag-reveal > * { min-height:0; overflow:hidden }
+/* Animate only the extra lines, keeping the preview outside the grid track. */
+.ag-reveal.preview { opacity:1; grid-template-rows:1fr; overflow:clip; padding-top:var(--ag-preview,0px) }
+.ag-reveal.preview:not(.expanded) { grid-template-rows:0fr }
+.ag-reveal.preview > * { min-height:auto; overflow:clip }
+.ag-reveal.preview.measured > * { min-height:0; overflow:visible; margin-top:calc(-1 * var(--ag-preview)) }
+@media(prefers-reduced-motion:no-preference) {
+  .ag-messages { --ag-motion:200ms cubic-bezier(.2,.7,.25,1) }
+  .ag-reveal { transition:grid-template-rows var(--ag-motion), opacity var(--ag-motion) }
+  :is(.ag-steps,.ag-group-toggle,.ag-code-toggle) > svg:last-child,.ag-chevron {
+    transition:transform var(--ag-motion), opacity var(--ag-motion)
+  }
+}
 .ag-result { color:var(--fx-muted); font-size:13px; flex:none }
 @media(prefers-reduced-motion:no-preference) {
   .ag-shimmer {
@@ -307,8 +323,8 @@ ${themePalette({
 .ag-command { padding:8px 32px 0 8px }
 .ag-command > button:first-child { display:block; padding:0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:inherit; width:100% }
 .ag-command > button:first-child:not(:disabled):hover { background:none }
-.ag-command > button[aria-expanded=false] > span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
-.ag-command > button span span { color:var(--ag-subtle) }
+.ag-command .ag-clamped { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.ag-command .ag-prompt { color:var(--ag-subtle) }
 .ag-output pre { white-space:pre; padding:0 8px 8px; max-height:144px; font:inherit; overscroll-behavior:contain }
 .ag-output:only-child pre,.ag-panel > .ag-output:first-child pre { padding-top:8px }
 :is(.ag-output,.ag-command) > button:last-child { position:absolute; right:7px; top:2px; padding:2px; color:var(--fx-muted); opacity:0; background:var(--fx-panel-2) }

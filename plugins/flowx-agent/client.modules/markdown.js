@@ -1,6 +1,6 @@
 import { createElement as h, memo, useId, useMemo, useState } from 'react'
 import { Lexer, Tokenizer, common, createLowlight, decodeHTMLStrict as decode } from './markdown-vendor.js'
-import { Copy, icon } from './ui.js'
+import { Copy, Reveal, icon } from './ui.js'
 
 class MessageTokenizer extends Tokenizer {
   table(src) {
@@ -37,9 +37,9 @@ function ImagePreview({ href, alt }) {
   return h('span', { className: 'ag-md-image' },
     h('button', { type: 'button', title: href, 'aria-expanded': open, onClick: () => toggle(!open) },
       open ? '收起图片' : '加载图片', ' · ', alt || new URL(href).hostname),
-    open && h('a', { href, target: '_blank', rel: 'noreferrer' },
+    h(Reveal, { open, inline: true }, h('a', { href, target: '_blank', rel: 'noreferrer' },
       failed ? '图片加载失败，打开原链接' : h('img', { src: href, alt: alt || '图片', referrerPolicy: 'no-referrer',
-        width: 480, height: 270, onError: () => fail(true) })))
+        width: 480, height: 270, onError: () => fail(true) }))))
 }
 
 function tableRow(cells, key) {
@@ -152,11 +152,7 @@ const CodeBlock = memo(function CodeBlock({ text, lang }) {
   const language = useMemo(() => lang || detectLanguage(sample), [lang, sample])
   const { count, cutoff, end } = codePreview(text)
   const long = count > previewLines
-  const folded = long && !expanded
-  const visible = text.slice(0, folded ? cutoff : end)
-  const content = useMemo(() => highlight(visible, language), [visible, language])
   const action = expanded ? '收起' : '展开'
-  const digits = Math.max(2, String(folded ? previewLines : count).length)
   return h('section', null,
     h('header', null,
       h('span', null, language || '代码'),
@@ -165,9 +161,17 @@ const CodeBlock = memo(function CodeBlock({ text, lang }) {
         'aria-expanded': expanded, 'aria-controls': id, onClick: () => setExpanded(!expanded) },
         action, icon('down', 14)),
       h(Copy, { text })),
-    h('pre', { id, className: long && expanded ? 'ag-code-expanded' : undefined },
-      h('code', { style: { '--ag-digits': digits } }, content, !folded && text.slice(end))))
+    h(Reveal, { open: expanded, preview: true }, shown =>
+      h(CodeContent, { id, text, language, count, cutoff, end, folded: long && !shown })))
 })
+
+function CodeContent({ id, text, language, count, cutoff, end, folded }) {
+  const visible = text.slice(0, folded ? cutoff : end)
+  const content = useMemo(() => highlight(visible, language), [visible, language])
+  const digits = Math.max(2, String(folded ? previewLines : count).length)
+  return h('pre', { id, className: count > previewLines && !folded ? 'ag-code-expanded' : undefined },
+      h('code', { style: { '--ag-digits': digits } }, content, !folded && text.slice(end)))
+}
 
 // Render only known elements and properties. Model output never becomes HTML.
 function render(tokens, inLink = false) {

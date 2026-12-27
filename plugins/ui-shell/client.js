@@ -520,11 +520,10 @@ ${storageStyles}
 .fx-main:has(> .fx-editor-panel) { container: workbench / size; }
 .fx-canvas-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--fx-canvas); overflow: hidden; }
 .fx-canvas {
-  position: absolute; inset: 0; overflow: clip; cursor: move; touch-action: pinch-zoom;
-  -webkit-user-select: none; user-select: none;
+  position: absolute; inset: 0; overflow: clip; cursor: grab; touch-action: pinch-zoom;
   background: var(--fx-canvas);
 }
-.fx-canvas, .fx-canvas * { -webkit-user-drag: none; }
+.fx-canvas.panning { cursor: grabbing; }
 .fx-grid {
   position: absolute; inset: 0; pointer-events: none;
   background-image: radial-gradient(circle, var(--fx-grid) 1.1px, transparent 1.2px);
@@ -585,7 +584,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
   display: flex; flex-direction: column; flex: 1 0 155px; min-height: 0;
   margin-top: 10px; padding: 12px 10px; border-radius: 9px; background: #2e323e; color: #ebedf2;
   font: 10px/1.5 var(--fx-mono); overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
-  cursor: default; caret-color: transparent; -webkit-user-select: text; user-select: text;
+  cursor: default; caret-color: transparent; user-select: text;
 }
 .fx-history-node .fx-terminal { padding-block: 8px; }
 .fx-terminal-line {

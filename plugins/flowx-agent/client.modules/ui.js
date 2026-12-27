@@ -115,3 +115,45 @@ export function Copy({ text, label = '复制' }) {
     catch { await copyModal(owner, text) }
   }, icon(ok ? 'check' : 'copy', 15), { onBlur: () => set(false) })
 }
+
+// Mount expensive tool output only on demand. Keep it through the closing
+// transition so a second click can reverse the same grid track in place.
+export function Reveal({ open, inline, preview, children }) {
+  const [mounted, retain] = useState(false)
+  const host = useRef(null)
+  useLayoutEffect(() => {
+    const el = host.current
+    if (!el) return
+    if (open) {
+      // A preview keeps its first lines visible at the collapsed endpoint.
+      const height = el.getBoundingClientRect().height
+      if (preview && !mounted) {
+        el.style.setProperty('--ag-preview', height + 'px')
+        el.classList.add('measured')
+      }
+      el.classList.add('expanded')
+      retain(true)
+      return
+    }
+    if (!mounted) return
+    el.classList.remove('expanded')
+    const motion = el.getAnimations?.().find(a => a.transitionProperty === 'grid-template-rows')
+    let active = true
+    function finish() {
+      if (!active) return
+      if (preview) {
+        el.style.removeProperty('--ag-preview')
+        el.classList.remove('measured')
+      }
+      retain(false)
+    }
+    if (!motion) return finish()
+    motion.finished.then(finish, finish)
+    return () => { active = false }
+  }, [open])
+  const tag = inline ? 'span' : 'div'
+  if (!open && !mounted && !preview) return null
+  return h(tag, {
+    ref: host, className: preview ? 'ag-reveal preview' : 'ag-reveal', inert: !preview && !open,
+  }, h(tag, null, typeof children === 'function' ? children(mounted) : children))
+}

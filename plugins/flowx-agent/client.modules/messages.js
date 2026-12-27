@@ -1,5 +1,5 @@
 import { createElement as h, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { button, Copy, icon, PreviewContext, previewImages } from './ui.js'
+import { button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { openRun, Origin } from './tasks.js'
 import { Activity, ActivityGroup } from './activity.js'
 import { RichText } from './markdown.js'
@@ -53,9 +53,10 @@ function Message({ turn, pending, task, shell, connected, restoreText, cardView,
     turn.input.to && h('small', { className: 'ag-origin' }, '直发' + turn.input.to),
     turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
     h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
-    grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon(expanded ? 'down' : 'right', 13)],
+    grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon('down', 13)],
       { className: 'ag-steps', 'aria-expanded': expanded }),
-    grouped && expanded && h('div', { className: 'ag-process' }, turn.items.slice(0, -1).filter(i => i.type !== 'card' && i.type !== 'user').map(render)),
+    grouped && h(Reveal, { open: expanded }, () => h('div', { className: 'ag-process' },
+      turn.items.slice(0, -1).filter(i => i.type !== 'card' && i.type !== 'user').map(render))),
     // Keep the reply in the same keyed list when tools collapse so wide tables retain scrollLeft.
     grouped ? turn.items.filter(i => i.type === 'card' || i.type === 'user' || i === last).map(render)
       : groupActivities(turn, current, pending, running, render),
@@ -112,8 +113,21 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
     const gap = el.scrollHeight - el.clientHeight - el.scrollTop
     // Recheck after a manual resize. The next streamed chunk must not pull an
     // expanded block out from under the reader, even if they were at the end.
-    if (following === null) follow(gap <= 1)
-    else if (gap > 1) el.scrollTop = el.scrollHeight
+    if (typeof following === 'object') {
+      // The first frame still has the old height. Pause following until the
+      // track settles, then respect the reader's latest scroll position.
+      const { button } = following
+      const region = button.closest('header')?.nextElementSibling ?? button.querySelector('.ag-reveal') ?? button.nextElementSibling
+      const motion = region?.getAnimations?.().find(a => a.transitionProperty === 'grid-template-rows')
+      if (!motion) return follow(gap <= 1)
+      let active = true
+      function finish() {
+        if (active) follow(el.scrollHeight - el.clientHeight - el.scrollTop <= 1)
+      }
+      motion.finished.then(finish, finish)
+      return () => { active = false }
+    }
+    if (gap > 1) el.scrollTop = el.scrollHeight
   }, [turns, workflowMessages, following, pending, hasAttachments])
   const rows = []
   let next = 0
@@ -131,7 +145,8 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
   }
   return h('div', { className: 'ag-thread' },
     h('div', { className: 'ag-messages fx-scroll', ref: list, onClick: e => {
-      if (e.target.closest('.ag-code-toggle,.ag-steps,.ag-group-toggle,.ag-activity-row,.ag-command [aria-expanded]')) follow(null)
+      const button = e.target.closest('button[aria-expanded]')
+      if (button) follow({ button })
     }, onScroll: e => {
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)

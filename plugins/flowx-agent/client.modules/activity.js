@@ -1,5 +1,5 @@
 import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { api, button, Copy, icon, PreviewContext, previewImages } from './ui.js'
+import { api, button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 
 // Only simplify the shell wrapper for display. Approval always shows the original request.
 const shell = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-(?:lc|c)\s+([\s\S]+)$/
@@ -88,10 +88,10 @@ export function ActivityGroup({ items, current, pending, turn, running }) {
     button(text, () => toggle(!open), [
       icon(glyph, 16),
       h('span', { className: 'ag-group-label' + (active && !open ? ' ag-shimmer' : ''), role: current ? 'status' : undefined }, text),
-      icon(open ? 'down' : 'right', 13),
+      icon('down', 13),
     ], { className: 'ag-group-toggle', 'aria-expanded': open }),
-    open && h('div', { className: 'ag-process' }, items.map(entry =>
-      h(Activity, { key: entry.id, item: entry, turn, running, waiting: running && pending?.itemId === entry.id }))))
+    h(Reveal, { open }, () => h('div', { className: 'ag-process' }, items.map(entry =>
+      h(Activity, { key: entry.id, item: entry, turn, running, waiting: running && pending?.itemId === entry.id })))))
 }
 
 function Output({ text }) {
@@ -172,7 +172,9 @@ function Panel({ item, turn, command, status }) {
     command && h('header', null, 'Shell'),
     command && h('div', { className: 'ag-command' },
       button(full ? '收起命令' : '展开命令', () => expand(!full),
-        h('span', null, h('span', null, '$ '), command), { 'aria-expanded': full }),
+        h(Reveal, { open: full, inline: true, preview: true }, shown =>
+          h('span', { className: shown ? undefined : 'ag-clamped' }, h('span', { className: 'ag-prompt' }, '$ '), command)),
+        { 'aria-expanded': full }),
       h(Copy, { text: command, label: '复制命令' })),
     item.tool?.detailsVersion
       ? h(ToolPayload, { chat: turn.chat, turn: turn.id, item: item.id, version: item.tool.detailsVersion, error: item.detail })
@@ -203,5 +205,5 @@ export function Activity({ item, turn, running, waiting }) {
   return h('div', { className: 'ag-activity' },
     button(title + (showStatus ? ' · ' + status : ''), () => toggle(!open), row,
       { className, 'aria-expanded': open, title: item.action?.path || command || title }),
-    open && h(Panel, { item, turn, command, status }))
+    h(Reveal, { open }, h(Panel, { item, turn, command, status })))
 }

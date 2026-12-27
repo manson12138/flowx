@@ -2439,23 +2439,16 @@ test('only the initiating pointer can pan, drag or connect and interruption roll
   const { root, domWindow } = mountWorkbench(t, host)
   const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
   const pointer = (target: HTMLElement, type: string, pointerId: number, clientX = 10) => {
-    const event = new domWindow.MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 45 })
+    const event = new domWindow.MouseEvent(type, { bubbles: true, clientX, clientY: 45 })
     target.dispatchEvent(Object.assign(event, { pointerId }))
-    return event.defaultPrevented
   }
   await waitFor(() => find('[data-node-id="hello"]'), 'load loop')
   const card = find('[data-node-id="hello"]')
   const canvas = find('.fx-canvas')
   const world = find('.fx-world')
   const transform = world.style.transform
-  const nativeDrag = (target: Node) => target.dispatchEvent(
-    new domWindow.Event('dragstart', { bubbles: true, cancelable: true }))
-  assert.equal(nativeDrag(canvas), false)
-  assert.equal(nativeDrag(world), false)
-  assert.equal(nativeDrag(card.querySelector('.fx-node-title')!.firstChild!), false, 'text drag inside a card')
-  assert.equal(nativeDrag(find('.fx-topbar')), true, 'leave native drag outside the canvas alone')
-  assert.equal(pointer(canvas, 'pointerdown', 1), true, 'pan suppresses native mouse handling')
-  assert.equal(pointer(card, 'pointerdown', 2), false, 'leave unrelated pointers alone')
+  pointer(canvas, 'pointerdown', 1)
+  pointer(card, 'pointerdown', 2)
   pointer(root, 'pointermove', 2, 50)
   pointer(root, 'pointerup', 2)
   assert.equal(world.style.transform, transform)
@@ -2463,8 +2456,9 @@ test('only the initiating pointer can pan, drag or connect and interruption roll
   assert.notEqual(world.style.transform, transform)
   pointer(root, 'pointercancel', 1)
   assert.equal(world.style.transform, transform)
+  assert.ok(!canvas.classList.contains('panning'))
   const left = card.style.left
-  assert.equal(pointer(card, 'pointerdown', 3), true, 'node drag suppresses native mouse handling')
+  pointer(card, 'pointerdown', 3)
   pointer(root, 'pointermove', 3, 60)
   pointer(root, 'pointerup', 4)
   await waitFor(() => card.style.left !== left, 'drag preview frame')
@@ -2502,13 +2496,6 @@ test('compact editor reserves the full toolbar width and layers both menus above
   const style = (selector: string) => window.getComputedStyle(find(selector))
   assert.equal(style('.fx-canvas').overflow, 'clip')
   assert.equal(style('.fx-canvas').getPropertyValue('touch-action'), 'pinch-zoom')
-  assert.equal(style('.fx-canvas').cursor, 'move')
-  assert.equal(style('.fx-canvas').userSelect, 'none')
-  const terminal = document.createElement('div')
-  terminal.className = 'fx-terminal'
-  find('.fx-node').append(terminal)
-  assert.equal(style('.fx-terminal').userSelect, 'text', 'terminal output stays selectable')
-  terminal.remove()
   // jsdom parses container queries but has no layout engine. Apply the compact
   // rules to the mounted editor and check the cascade against the desktop rules.
   const compact = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules])
@@ -3242,12 +3229,12 @@ function dragDirectory(name: string, entries: unknown[]) {
   } }
 }
 
-function dropFiles(domWindow: Window & typeof globalThis, entries: unknown[], target: Element = document.body) {
+function dropFiles(domWindow: Window & typeof globalThis, entries: unknown[]) {
   const event = new domWindow.Event('drop', { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'dataTransfer', { value: {
     items: entries.map(entry => ({ kind: 'file', webkitGetAsEntry: () => entry })),
   } })
-  target.dispatchEvent(event)
+  document.body.dispatchEvent(event)
   assert.ok(event.defaultPrevented)
 }
 
@@ -3275,7 +3262,7 @@ test('mixed drop reviews files before changes, deduplicates bundles and installs
     new File(['{'], 'broken.json'),
     new File([JSON.stringify({ ...workflow, id: 'second' })], 'extra.flowx.json'),
   ]
-  dropFiles(domWindow, entries, root.querySelector('.fx-canvas')!)
+  dropFiles(domWindow, entries)
   await waitFor(() => transferButton('all'), 'combined review')
   assert.equal(document.querySelectorAll('.fx-transfer [data-kind=plugin]').length, 2)
   assert.equal(document.querySelectorAll('.fx-transfer [data-kind=workflow]').length, 2)

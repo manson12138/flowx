@@ -1,0 +1,32 @@
+{
+  "name": "flowx-app-figma",
+  "version": "0.4.0",
+  "description": "跟随编辑器选区，从链接或需求批量导出、检查图层、比较版本并交给项目会话。",
+  "entry": "./index.mjs",
+  "client": "./client.js",
+  "registrations": {
+    "requires": [
+      "apps",
+      "server"
+    ],
+    "services": [
+      "figma"
+    ],
+    "clientServices": [
+      "apps.view.figma"
+    ],
+    "routes": [
+      "POST /api/apps/figma/login",
+      "POST /api/apps/figma/session",
+      "POST /api/apps/figma/canvas",
+      "POST /api/apps/figma/requirements",
+      "POST /api/apps/figma/pair",
+      "POST /api/apps/figma/inspect",
+      "POST /api/apps/figma/thumbnail",
+      "POST /api/apps/figma/media",
+      "POST /api/apps/figma/batch",
+      "POST /api/apps/figma/compare",
+      "POST /api/apps/figma/folder"
+    ]
+  }
+}

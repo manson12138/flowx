@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><style>
+body { color:var(--figma-color-text); background:var(--figma-color-bg); font:13px/1.55 Inter,system-ui; margin:16px }
+form { display:flex; gap:6px; margin:10px 0 }
+input,button { border-radius:6px; padding:8px; font:inherit }
+input { flex:1; min-width:0; color:inherit; background:var(--figma-color-bg); border:1px solid var(--figma-color-border) }
+button { background:var(--figma-color-bg-brand); color:var(--figma-color-text-onbrand); border:0 }
+p { color:var(--figma-color-text-secondary); margin:6px 0 }
+</style><strong>连接 Flowx</strong>
+<p>确认当前文件与 Flowx 链接相同。连接期间允许本机 Flowx 读取选区和导出此文件内的图层。</p>
+<form><input aria-label="配对码" autocomplete="off" placeholder="粘贴三分钟内的配对码" required><button>连接</button></form>
+<div role="status"></div>
+<script>
+const form = document.querySelector('form')
+const input = document.querySelector('input')
+const statusLine = document.querySelector('[role=status]')
+let session, code, pending, selection, channel, deadline
+const send = value => parent.postMessage({ pluginMessage:{ ...value,channel } }, '*')
+const endpoint = 'http://localhost:41837/bridge'
+async function post(body) {
+  const res = await fetch(endpoint, { method:'POST', headers:{'content-type':'application/json'}, redirect:'error',
+    body:JSON.stringify({ ...session, ...body }) })
+  if (!res.ok) throw new Error()
+  return res.json()
+}
+function failed(reason) {
+  clearTimeout(deadline)
+  session = code = pending = channel = selection = undefined
+  form.hidden = false
+  form.style.display = ''
+  form.querySelector('button').disabled = false
+  statusLine.textContent = reason || '未连接。请核对当前文件并重新配对。'
+}
+form.onsubmit = event => {
+  event.preventDefault()
+  const parts = input.value.trim().split('/')
+  if (session||code) return
+  if (parts.length !== 2 || !/^[a-f0-9]{24}$/.test(parts[1])) return failed()
+  form.querySelector('button').disabled = true
+  code = parts[1]
+  // 插件沙箱通过 Figma 转发消息，来源窗口并不固定。仅接收本次请求的随机标识，
+  // 配对密钥留在本地表单，不发送到编辑器脚本。
+  channel=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+  statusLine.textContent='正在确认当前文件…'
+  deadline=setTimeout(()=>failed('连接超时，请确认 Flowx 正在运行并重新配对。'),15000)
+  send({ type:'pair', nodeId:parts[0] })
+}
+// 仅透传读取选区和按 ID 导出。配对码使用一次，密钥不写入文件或偏好设置。
+function update() {
+  statusLine.textContent = '已连接 · 已选 ' + (selection?.total ?? 0) + ' 个图层 · 关闭即可断开'
+}
+async function poll() {
+  const owner=session
+  update()
+  while (session && session===owner) {
+    const task = await post({ type:'poll' })
+    if (session!==owner) return
+    if (!task.id) continue
+    if (!['inspect','capture','preview','media'].includes(task.action)) throw new Error()
+    pending = task.id
+    statusLine.textContent = '正在读取设计…'
+    send(task)
+    return
+  }
+}
+function encode(bytes) {
+  if (!bytes) return null
+  let data = ''
+  for (let i=0; i<bytes.length; i+=16384) data += String.fromCharCode(...bytes.subarray(i, i+16384))
+  return btoa(data)
+}
+window.onmessage = async event => {
+  const reply=event.data?.pluginMessage
+  if (!channel || reply?.channel!==channel) return
+  const {channel:requestChannel,...msg}=reply
+  try {
+    if (msg.type === 'selection') {
+      if (!session) return
+      selection = msg
+      if (!pending) update()
+      const current = session
+      try { await post(msg) } catch { if (session === current) failed() }
+      return
+    } else if (msg.type === 'verified' && code) {
+      statusLine.textContent='正在连接本机 Flowx…'
+      const joined=await post({ type:'join', code, nodeId:msg.nodeId, fileKey:msg.fileKey })
+      if (requestChannel!==channel) return
+      session=joined
+      clearTimeout(deadline)
+      code = input.value = ''
+      form.style.display = 'none'
+      send({ type:'connected' })
+    } else if (msg.type === 'result' && pending && msg.id === pending) {
+      pending = undefined
+      if (msg.result?.image) msg.result.image = encode(msg.result.image)
+      if (msg.result?.assets) {
+        msg.result.preview = encode(msg.result.preview)
+        for (const asset of msg.result.assets) asset.png = encode(asset.png)
+      }
+      await post(msg)
+    } else if (msg.type==='result' && code) return failed('没有找到目标图层，请核对当前文件与选区链接。')
+    else return
+    await poll()
+  } catch { if (requestChannel===channel) failed(code?'无法配对，请核对文件、配对码和本机连接。':undefined) }
+}
+window.onpagehide = () => {
+  if (session) void fetch(endpoint, {method:'POST', keepalive:true, headers:{'content-type':'application/json'},
+    body:JSON.stringify({ ...session, type:'leave' })}).catch(()=>{})
+}
+</script></html>

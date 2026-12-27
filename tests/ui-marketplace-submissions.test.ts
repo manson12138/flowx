@@ -164,8 +164,10 @@ test('only the owner sees the delisting action in My submissions and has to prev
   await ready()
   assert.ok(button('申请下架').hidden)
   account = 'alice'
+  records.push({ ...own, id: 'interrupted', status: 'failed', fields: { title: own.title } })
   kernel.emit('invalidate', 'submissions')
   await waitFor(() => !button('申请下架').hidden)
+  records.length = 0
   button('申请下架').click()
   const picker = find('select[aria-label=下架插件]') as HTMLSelectElement
   assert.deepEqual([...picker.options].map(o => o.value), [own.name])

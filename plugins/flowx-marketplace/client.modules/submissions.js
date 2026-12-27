@@ -69,7 +69,8 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     scrollContainer.scrollTop = 0
   }
   function available() {
-    return (data.owned || []).filter(item => !data.records.some(row => row.name === item.name && !end.includes(row.status)))
+    return (data.owned || []).filter(item => !data.records.some(row => row.name === item.name &&
+      !end.includes(row.status) && !(row.status === 'failed' && !row.number && !row.delist)))
   }
   function renderHistory() {
     remove.hidden = !data.account || !available().length

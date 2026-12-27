@@ -9,8 +9,8 @@ import { HttpError } from '@flowx/server'
 import { defaultRepository, marketplaceSlug } from './catalog.ts'
 import { imageTypes } from './repository.ts'
 import { categories, type DelistInput } from './delisting.ts'
-import { filePreview, prepare, prepareDelist, publish, review, terminal, type Submission } from './github.ts'
-import { inspectFiles, invalid, metadata, readSource, submissionAuthor, syntaxCheck, type Metadata } from './publication.ts'
+import { canReplaceFailed, filePreview, prepare, prepareDelist, publish, review, terminal, type Submission } from './github.ts'
+import { digest, inspectFiles, invalid, metadata, readSource, submissionAuthor, syntaxCheck, type Metadata } from './publication.ts'
 import type { MarketUpdates } from './updates.ts'
 
 type Draft = { name: string; version: string; fields: Metadata; source: string; updated: number }
@@ -153,18 +153,21 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
       if (busy.has(key)) throw new HttpError(409, 'SUBMISSION_BUSY', '该插件正在提交或同步，请稍后重试')
       busy.add(key)
       try {
-        const active = history(gh.id).find(row => row.name === name && !terminal(row))
+        const prior = history(gh.id).find(row => row.name === name && !terminal(row))
+        const replacing = prior && !!prior.delist !== removing && await canReplaceFailed(gh, prior)
+        const active = replacing ? undefined : prior
         if (snapshot && action !== 'file') await syntaxCheck(snapshot)
         const values = snapshot ? metadata(data) : undefined
         const proposal = snapshot && values ? await prepare(gh, snapshot, values, active)
           : await prepareDelist(gh, { name, version: data.version ?? '', category: data.category ?? '', reason: data.reason ?? '' }, active)
         const version = proposal.entry.version
+        const fingerprint = replacing ? digest([proposal.fingerprint, prior.id, prior.updated]) : proposal.fingerprint
         const fields = 'delist' in proposal ? { title: proposal.entry.title, description: proposal.entry.description,
           types: proposal.entry.types ?? [], image: '', notes: '' } : values!
         if (action === 'preview' || action === 'delist-preview') {
           for (const [key, value] of tickets) if (value.until <= Date.now()) tickets.delete(key)
           const ticket = randomUUID()
-          tickets.set(ticket, { fingerprint: proposal.fingerprint, until: Date.now() + 15 * 60_000 })
+          tickets.set(ticket, { fingerprint, until: Date.now() + 15 * 60_000 })
           const shared = { ticket, account: gh.login, number: active?.number, previous: proposal.previous,
             entry: proposal.entry, changes: proposal.changes, title: proposal.title, body: proposal.body }
           if ('delist' in proposal) return { ...shared, archive: proposal.archive.path, delist: proposal.delist }
@@ -174,7 +177,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
             icon: icon && 'data:' + imageTypes.get(extname(icon.path).toLowerCase()) + ';base64,' + icon.data.toString('base64') }
         }
         const ticket = tickets.get(data.ticket || '')
-        if (!ticket || ticket.until <= Date.now() || ticket.fingerprint !== proposal.fingerprint) {
+        if (!ticket || ticket.until <= Date.now() || ticket.fingerprint !== fingerprint) {
           throw new HttpError(409, 'SUBMISSION_CHANGED', '请重新检查插件并确认公开提交')
         }
         if (action === 'file') {
@@ -184,6 +187,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         }
         tickets.delete(data.ticket || '')
         if (data.confirm !== true) invalid(removing ? '请明确确认公开提交下架申请' : '请明确确认公开发布')
+        if (replacing) save({ ...prior, status: 'closed', detail: '未创建 PR，已改为其他申请。已创建的分支会保留。' })
         const id = active?.id || randomUUID()
         const row: Submission = { ...active, id, author: gh.id, name, version, fields, status: 'submitting',
           ...('delist' in proposal ? { delist: proposal.delist, source: 'market' } : { source: data.source! }),

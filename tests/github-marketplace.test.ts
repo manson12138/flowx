@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { device, type GitHub } from '../packages/app-github/src/index.ts'
 import { defaultRepository } from '../packages/marketplace/src/catalog.ts'
+import { delisting } from '../packages/marketplace/src/delisting.ts'
+import { HttpError } from '../packages/server/src/index.ts'
 import { indexPath, review, type Submission } from '../packages/marketplace/src/github.ts'
 import { blobId, inspectFiles, publication } from '../packages/marketplace/src/publication.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
@@ -303,6 +305,15 @@ test('GitHub refresh rejects scope expansion and account swaps and never sends a
   assert.deepEqual(next.resourceIds, ['123'])
 })
 
+test('public delisting reasons reject unquoted credentials before preparing the PR', async () => {
+  const index = JSON.stringify({ ...manifest, dir: 'demo', maintainers: [123] })
+  const input = { name: manifest.name, version: manifest.version, category: '停止维护' }
+  for (const value of ['api_key=exampleTestingValue123', 'Authorization: Bearer exampleTestingValue123', 'refresh_token: exampleTestingValue123']) {
+    const reason = '服务即将下线，请尽快迁移。' + value
+    await assert.rejects(delisting(index, 123, { ...input, reason }, [], async () => Buffer.alloc(0)), /凭据/)
+  }
+})
+
 test('delisting is a reviewed PR by the original author, independent of local history and installation', async t => {
   const repository = fixture()
   const reason = '依赖服务即将停止运营，现有用户可迁移到离线版。'
@@ -320,6 +331,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   const slug = repo.slice(1)
   const fork = 'repos/author/flowx-marketplace'
   let id = 123, head = '', branch = '', merged = false, closed = false, count = 0
+  let remotePull = false
   const writes: string[] = []
   let files: any[] = []
   const text = JSON.stringify(manifest)
@@ -352,8 +364,9 @@ test('delisting is a reviewed PR by the original author, independent of local hi
         return {}
       }
       if (path === fork + '/git/refs/heads/' + branch) { head = body.sha; return {} }
-      if (path.startsWith(slug + '/pulls?')) return []
+      if (path.startsWith(slug + '/pulls?')) return remotePull ? [pull()] : []
       if (path === slug + '/pulls' || path === slug + '/pulls/13') {
+        if (body?.title.startsWith('更新插件')) throw new HttpError(422, 'GITHUB_ERROR', '创建 PR 失败')
         if (body) { assert.match(body.title, /下架插件/); assert.match(body.body, /停止运营/) }
         return pull()
       }
@@ -393,8 +406,29 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   await submit(stale.ticket, 403)
   index = JSON.stringify(entry) + '\n' + other
   assert.equal(writes.length, 0)
+  // A failed upgrade must not lock out an urgent delisting. A lost PR response still counts.
+  const source = join(h.dataDir, 'plugin-dev/demo')
+  mkdirSync(join(source, 'lib'), { recursive: true })
+  writeFileSync(join(source, 'plugin.json'), JSON.stringify({ ...manifest, version: '1.1.0' }))
+  writeFileSync(join(source, 'index.mjs'), 'export function apply() {}')
+  writeFileSync(join(source, 'lib/file.js'), 'x')
+  const upgrade = { ...fields, source: 'dev:demo' }
+  const upgradePlan = await api('/preview', upgrade)
+  await api('/submit', { ...upgrade, ticket: upgradePlan.ticket, confirm: true }, 422)
+  const failedBranch = branch
+  const retry = await preview()
+  remotePull = true
+  const beforeSwitch = writes.length
+  await submit(retry.ticket, 409)
+  assert.equal(writes.length, beforeSwitch)
+  assert.equal((await api()).records[0].status, 'failed')
+  remotePull = false
+  head = ''
+  writes.length = count = 0
   const ticket = (await preview()).ticket
   assert.equal((await submit(ticket)).number, 13)
+  assert.notEqual(branch, failedBranch)
+  assert.equal((await api()).records.find((r: Submission) => r.branch === failedBranch).status, 'closed')
   await submit(ticket, 409)
   assert.equal(files[0].content, other)
   assert.deepEqual(files.map(f => f.path), [indexPath, '.delisted/demo.json', 'demo/plugin.json', 'demo/lib/file.js'])

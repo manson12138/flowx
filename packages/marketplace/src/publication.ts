@@ -17,7 +17,9 @@ export function invalid(message: string): never {
 
 const excluded = /^(?:node_modules|coverage|logs?|cache|data|__pycache__)$|\.(?:log|sqlite3?|db(?:-wal|-shm)?)$/i
 const sensitive = /^(?:\.env(?:\..*)?|credentials(?:\.json)?|id_(?:rsa|ed25519)|.*\.(?:key|pem|p12|pfx))$/i
-const secret = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[\w-]{28,}|github_pat_\w{40,}|sk-[\w-]{28,}|AKIA[A-Z0-9]{16})\b|(?:password|api[_-]?key|access[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/i
+const secret = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[\w-]{28,}|github_pat_\w{40,}|sk-[\w-]{28,}|AKIA[A-Z0-9]{16})\b|(?:password|api[_-]?key|(?:access|refresh)[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/i
+// Public prose may include pasted configuration or HTTP headers without string quotes.
+const pastedSecret = /(?:(?:password|api[_-]?key|(?:access|refresh)[_-]?token|client[_-]?secret)["']?\s*[:=]\s*|authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+)[^\s"'<>]{16,}/i
 
 function accept(part: string) {
   if (sensitive.test(part)) invalid('请先移除可能含凭据的文件：' + part)
@@ -50,7 +52,7 @@ export function metadata(input: Partial<Metadata>): Metadata {
   function field(value: unknown, length: number) {
     if (value == null) return ''
     if (typeof value !== 'string' || value.length > length || value.includes('\0')) invalid('请检查投稿文案长度和格式')
-    if (secret.test(value)) invalid('投稿文案中可能包含凭据，请检查')
+    if (secret.test(value) || pastedSecret.test(value)) invalid('投稿文案中可能包含凭据，请检查')
     return value.trim()
   }
   if (input.types && (!Array.isArray(input.types) || input.types.length > 12)) invalid('请填写有效的分类')

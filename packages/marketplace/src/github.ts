@@ -211,7 +211,16 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
 async function findPull(gh: GitHubSession, row: Submission) {
   if (row.number) return gh.request(repo + '/pulls/' + row.number)
   const head = encodeURIComponent(gh.login + ':' + row.branch)
-  return (await gh.request(repo + '/pulls?state=all&base=main&head=' + head))[0]
+  const pulls = await gh.request(repo + '/pulls?state=all&base=main&head=' + head)
+  if (!Array.isArray(pulls) || (pulls.length && !pulls[0])) stale('无法核实原分支的 PR，请刷新后重试')
+  return pulls[0]
+}
+
+export async function canReplaceFailed(gh: GitHubSession, row: Submission) {
+  if (row.number || !['failed', 'submitting'].includes(row.status)) return false
+  // Only called under the per-plugin lock. A stored "submitting" row was interrupted.
+  // A branch may have an open PR even if the create response never reached us.
+  return !await findPull(gh, row)
 }
 
 export async function review(gh: GitHubSession, row: Submission) {

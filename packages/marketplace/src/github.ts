@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { GitHubSession } from '@flowx/app-github'
 import { HttpError } from '@flowx/server'
+import { checkReservation, delisting, type Delisting, type DelistInput } from './delisting.ts'
 import { marketplaceSlug } from './catalog.ts'
 import { blobId, digest, invalid, publication, publicationFiles, type Metadata, type Snapshot, type TreeFile } from './publication.ts'
 
@@ -8,21 +9,24 @@ const repo = 'repos/' + marketplaceSlug
 export const indexPath = 'index.jsonl'
 export type Submission = {
   id: string; author: number; name: string; version: string; fields: Metadata; source: string
+  delist?: Delisting
   branch: string; fork?: string; number?: number; head?: string; pendingHead?: string
-  status: 'submitting' | 'failed' | 'checking' | 'review' | 'changes' | 'conflict' | 'merged' | 'published' | 'closed'
+  status: 'submitting' | 'failed' | 'checking' | 'review' | 'changes' | 'conflict' | 'merged' | 'published' | 'delisted' | 'closed'
   detail: string; created: number; updated: number
 }
 
 export function terminal(row: Submission) {
-  return ['merged', 'published', 'closed'].includes(row.status)
+  return ['merged', 'published', 'delisted', 'closed'].includes(row.status)
 }
 
 function stale(message = '市场、账号或文件已经变化，请重新检查后提交'): never {
   throw new HttpError(409, 'SUBMISSION_CHANGED', message)
 }
 
-export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Metadata, active?: Submission) {
-  const { name, version, registrations } = snapshot
+async function readMarket(gh: GitHubSession, name: string, removing: boolean, active?: Submission) {
+  if (active && !!active.delist !== removing) {
+    throw new HttpError(409, 'SUBMISSION_BUSY', '此插件有其他未完成的申请，请先在「我的投稿」处理原 PR')
+  }
   const account = await gh.request('user')
   if (account.id !== gh.id || account.login !== gh.login || (active && (active.author !== gh.id || active.name !== name))) {
     stale('GitHub 投稿账号已变化，请重新连接并检查')
@@ -39,7 +43,27 @@ export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Met
   const read = async (sha: string) => Buffer.from((await gh.request(repo + '/git/blobs/' + sha)).content, 'base64')
   const bytes = await read(indexFile.sha)
   if (blobId(bytes) !== indexFile.sha || !Buffer.from(bytes.toString()).equals(bytes)) invalid('市场索引内容不完整')
-  const { index, entry, previous } = publication(bytes.toString(), gh.id, snapshot, fields)
+  return { base, treeId, tree, read, before: bytes.toString() }
+}
+
+export async function prepareDelist(gh: GitHubSession, input: DelistInput, active?: Submission) {
+  const { base, treeId, tree, read, before } = await readMarket(gh, input.name, true, active)
+  const plan = await delisting(before, gh.id, input, tree, read)
+  const { entry, delist, changes } = plan
+  const title = '下架插件 · ' + entry.name + ' ' + entry.version
+  const body = [title, '申请人 @' + gh.login + ' · GitHub ID ' + gh.id,
+    '## 下架原因 · ' + delist.category, delist.reason.split('\n').map(line => '> ' + line).join('\n'),
+    '合并后移除该插件的市场索引和 ' + changes.length + ' 个文件。已安装的副本不受影响，名称保留给原投稿人。',
+    '请仓库所有者核对下架理由、用户影响与文件范围后决定是否合并。'].join('\n\n')
+  const fingerprint = digest(['delist', gh.id, gh.login, base, plan, active?.id, active?.head, active?.pendingHead])
+  return { ...plan, base, tree: treeId, title, body, fingerprint, previous: entry.version }
+}
+
+export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Metadata, active?: Submission) {
+  const { name, version, registrations } = snapshot
+  const { base, treeId, tree, read, before } = await readMarket(gh, name, false, active)
+  const { index, entry, previous } = publication(before, gh.id, snapshot, fields)
+  if (!previous) await checkReservation(name, version, gh.id, tree, read)
   const { prefix, changes } = await publicationFiles(snapshot, previous, tree, read)
   const title = (previous ? '更新' : '新增') + '插件 · ' + entry.title + ' ' + version
   const summary = Object.entries(registrations).filter(([, v]) => v.length).map(([k, v]) => '- ' + k + ' · ' + v.length)
@@ -51,6 +75,7 @@ export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Met
 }
 
 type Proposal = Awaited<ReturnType<typeof prepare>>
+type Removal = Awaited<ReturnType<typeof prepareDelist>>
 
 export async function filePreview(gh: GitHubSession, snapshot: Snapshot, proposal: Proposal, path: unknown) {
   const item = proposal.changes.find(change => change.path === path)
@@ -108,10 +133,11 @@ function verifyPull(pr: any, row: Submission) {
   }
 }
 
-export async function publish(gh: GitHubSession, row: Submission, proposal: Proposal, snapshot: Snapshot,
+export async function publish(gh: GitHubSession, row: Submission, proposal: Proposal | Removal, snapshot: Snapshot | undefined,
   save: () => void, signal: AbortSignal) {
   if (row.author !== gh.id || proposal.entry.maintainers[0] !== gh.id ||
-      row.name !== snapshot.name || proposal.entry.name !== row.name || proposal.prefix !== row.name + '/') stale()
+      proposal.entry.name !== row.name || proposal.entry.version !== row.version || proposal.prefix !== row.name + '/' ||
+      !!row.delist !== ('archive' in proposal) || (row.delist ? !!snapshot : snapshot?.name !== row.name)) stale()
   const checkBase = async () => {
     if ((await gh.request(repo + '/git/ref/heads/main')).object.sha !== proposal.base) stale()
   }
@@ -133,19 +159,27 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
   const current = (await gh.request(git + '/ref' + ref, undefined, undefined, true))?.object.sha
   if (current && current === row.pendingHead) row.head = current
   if (current !== row.head || (existing && existing.head.sha !== current)) stale('投稿分支已被其他人修改，请在 GitHub 核对，Flowx 不会强制覆盖')
-  mark('正在提交插件文件和市场索引')
-  const files = new Map(snapshot.files.map(f => [f.path, f.data]))
+  mark(row.delist ? '正在提交下架申请' : '正在提交插件文件和市场索引')
   const tree: object[] = [{ path: indexPath, type: 'blob', mode: '100644', content: proposal.index }]
-  for (const change of proposal.changes) {
-    if (change.action === '保留') continue
-    const item = { path: proposal.prefix + change.path, type: 'blob', mode: change.mode }
-    const data = files.get(change.path)
-    if (!data || blobId(data) !== change.sha) stale()
-    if (Buffer.from(data.toString()).equals(data) && !data.includes(0)) {
-      tree.push({ ...item, content: data.toString() })
-    } else {
-      const result = await gh.request(git + '/blobs', { content: data.toString('base64'), encoding: 'base64' })
-      tree.push({ ...item, sha: result.sha })
+  if ('archive' in proposal) {
+    tree.push({ ...proposal.archive, type: 'blob', mode: '100644' })
+    for (const change of proposal.changes) {
+      tree.push({ path: proposal.prefix + change.path, type: 'blob', mode: change.mode, sha: null })
+    }
+  } else {
+    if (!snapshot) stale()
+    const files = new Map(snapshot.files.map(f => [f.path, f.data]))
+    for (const change of proposal.changes) {
+      if (change.action === '保留') continue
+      const item = { path: proposal.prefix + change.path, type: 'blob', mode: change.mode }
+      const data = files.get(change.path)
+      if (!data || blobId(data) !== change.sha) stale()
+      if (Buffer.from(data.toString()).equals(data) && !data.includes(0)) {
+        tree.push({ ...item, content: data.toString() })
+      } else {
+        const result = await gh.request(git + '/blobs', { content: data.toString('base64'), encoding: 'base64' })
+        tree.push({ ...item, sha: result.sha })
+      }
     }
   }
   const next = await gh.request(git + '/trees', { base_tree: proposal.tree, tree })
@@ -161,6 +195,7 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
     else await gh.request(git + '/refs', { ref: 'refs' + ref, sha: commit.sha })
     row.head = commit.sha
   }
+  await checkBase()
   delete row.pendingHead
   mark(row.number ? '正在更新原 PR' : '正在创建 PR')
   const description = { title: proposal.title, body: proposal.body }

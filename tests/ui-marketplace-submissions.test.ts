@@ -123,3 +123,88 @@ test('market submissions retain draft edits, require public confirmation and pre
   button('浏览市场').click()
   assert.ok(find('.fx-post').hidden)
 })
+
+test('only the owner sees the delisting action in My submissions and has to preview and consent', async t => {
+  const start = setupClient(t)
+  const own = { name: 'remote-demo', title: '远端插件', version: '1.2.3' }
+  const reason = '服务已停止维护，请将现有数据导出后迁移。'
+  let account = 'other', writes = 0, reads = 0
+  const records: any[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
+    if (url === '/api/marketplace/updates') return Response.json({ catalogs: [], count: 0, repositories: {}, plugins: [] })
+    if (url === '/api/plugins') return Response.json({ plugins: [] })
+    if (url === '/api/nodes') return Response.json({ nodes: [] })
+    if (url === base) {
+      reads++
+      return Response.json({ account, enabled: true, owned: account === 'alice' ? [own] : [],
+        categories: ['停止维护', '其他'], sources: [], drafts: [], records })
+    }
+    if (url.startsWith(base + '/delist-')) {
+      const data = JSON.parse(String(init.body))
+      assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
+      assert.equal(data.reason, reason)
+      assert.equal(data.category, '停止维护')
+      assert.equal(data.name, own.name)
+      assert.equal(data.version, own.version)
+      const delist = { category: data.category, reason }
+      if (url.endsWith('preview')) return Response.json({ account, ticket: 'remove', delist, entry: own,
+        changes: [{ path: 'plugin.json', action: '删除' }], archive: '.delisted/remote-demo.json', body: reason })
+      assert.equal(data.confirm, true)
+      assert.equal(data.ticket, 'remove')
+      writes++
+      records.push({ ...own, id: 'delist', number: 17, status: 'review', fields: { title: own.title }, delist })
+    }
+    return Response.json({})
+  })
+  const kernel = await start(['flowx-marketplace', 'ui-plugins', 'ui-shell'])
+  find('[data-nav=plugins]').click()
+  await waitFor(() => button('我的投稿'))
+  button('我的投稿').click()
+  await waitFor(() => reads)
+  await ready()
+  assert.ok(button('申请下架').hidden)
+  account = 'alice'
+  kernel.emit('invalidate', 'submissions')
+  await waitFor(() => !button('申请下架').hidden)
+  button('申请下架').click()
+  const picker = find('select[aria-label=下架插件]') as HTMLSelectElement
+  assert.deepEqual([...picker.options].map(o => o.value), [own.name])
+  const category = find('select[aria-label=下架原因]') as HTMLSelectElement
+  const input = find('textarea[aria-label=下架说明]') as HTMLTextAreaElement
+  category.value = '停止维护'
+  category.dispatchEvent(new window.Event('change'))
+  assert.ok(button('预览下架申请').disabled)
+  input.value = reason
+  input.dispatchEvent(new window.Event('input'))
+  input.focus()
+  const root = find('.fx-settings')
+  root.scrollTop = 132
+  const previous = reads
+  kernel.emit('invalidate', 'submissions')
+  await waitFor(() => reads > previous)
+  assert.equal(document.activeElement, input)
+  assert.equal(root.scrollTop, 132)
+  button('预览下架申请').click()
+  await waitFor(() => button('确认并提交下架 PR'))
+  await ready()
+  assert.equal(writes, 0)
+  assert.match(find('.fx-post').textContent, /remote-demo\/plugin.json/)
+  assert.match(find('.fx-post').textContent, /审核合并后才会下架/)
+  assert.ok(button('确认并提交下架 PR').disabled)
+  button('返回编辑').click()
+  assert.equal((find('textarea[aria-label=下架说明]') as HTMLTextAreaElement).value, reason)
+  button('预览下架申请').click()
+  await waitFor(() => button('确认并提交下架 PR'))
+  await ready()
+  find('.fx-post-consent input').click()
+  button('确认并提交下架 PR').click()
+  await waitFor(() => button('修改下架申请'))
+  await ready()
+  assert.equal(writes, 1)
+  assert.ok(button('申请下架').hidden)
+  assert.match(find('.fx-post-list').textContent, /下架申请 · 审核中/)
+  records[0].status = 'delisted'
+  kernel.emit('invalidate', 'submissions')
+  await waitFor(() => find('.fx-post-list').textContent.includes('已下架'))
+  assert.ok(!button('修改下架申请'))
+})

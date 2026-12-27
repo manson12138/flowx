@@ -302,3 +302,124 @@ test('GitHub refresh rejects scope expansion and account swaps and never sends a
   assert.equal(next.refreshToken, auth.refresh_token)
   assert.deepEqual(next.resourceIds, ['123'])
 })
+
+test('delisting is a reviewed PR by the original author, independent of local history and installation', async t => {
+  const repository = fixture()
+  const reason = '依赖服务即将停止运营，现有用户可迁移到离线版。'
+  const input = { name: 'demo', version: '1.0.0', category: '停止维护', reason }
+  const entry = { ...manifest, title: '示例', dir: 'demo', maintainers: [123] }
+  const other = JSON.stringify({ name: 'other', version: '1', dir: 'other', maintainers: [456] }) + '\n'
+  let index = JSON.stringify(entry) + '\n' + other
+  writeFileSync(join(repository.dir, indexPath), index)
+  let revision = repository.commit()
+  const original = defaultRepository.url
+  defaultRepository.url = pathToFileURL(repository.dir).href
+  t.after(() => { defaultRepository.url = original })
+  const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-github', 'flowx-marketplace'] })
+  const provider = h.host.ctx.get<GitHub>('github')!
+  const slug = repo.slice(1)
+  const fork = 'repos/author/flowx-marketplace'
+  let id = 123, head = '', branch = '', merged = false, closed = false, count = 0
+  const writes: string[] = []
+  let files: any[] = []
+  const text = JSON.stringify(manifest)
+  const blob = (path: string, content: string) => ({ path, sha: blobId(Buffer.from(content)), size: Buffer.byteLength(content), mode: '100644' })
+  const pull = () => ({ number: 13, user: { id }, head: { ref: branch, sha: head, repo: { owner: { id } } },
+    state: merged || closed ? 'closed' : 'open', merged, base: { ref: 'main', repo: { full_name: slug.slice(6) } } })
+  t.mock.method(provider, 'session', async () => ({
+    id, login: 'author', async request(path: string, body?: any) {
+      if (body) writes.push(path)
+      if (path === 'user') return { id, login: 'author' }
+      if (path.startsWith(slug + '/commits/main')) return { sha: revision, commit: { tree: { sha: 'base' } } }
+      if (path === slug + '/git/ref/heads/main') return { object: { sha: revision } }
+      if (path.startsWith(slug + '/git/trees/base')) return { tree: [
+        blob(indexPath, index), { path: 'demo', mode: '040000', sha: 'a'.repeat(40) },
+        blob('demo/plugin.json', text), blob('demo/lib/file.js', 'x'), blob('other/lib.js', 'y'),
+      ] }
+      for (const source of [index, text]) {
+        if (path === slug + '/git/blobs/' + blobId(Buffer.from(source))) return { content: Buffer.from(source).toString('base64') }
+      }
+      if (path === fork) return { owner: { id }, parent: { full_name: slug.slice(6) } }
+      if (path === fork + '/git/ref/heads/main') return {}
+      if (path.startsWith(fork + '/git/ref/heads/marketplace/')) return head ? { object: { sha: head } } : undefined
+      if (path === fork + '/git/trees') { files = body.tree; return { sha: 'proposed' } }
+      if (path === fork + '/git/commits/' + head) return { tree: { sha: 'old' } }
+      if (path === fork + '/git/commits') return { sha: 'commit' + ++count }
+      if (path === fork + '/git/refs') {
+        branch = body.ref.slice('refs/heads/'.length)
+        assert.match(branch, /^marketplace\/demo-/)
+        head = body.sha
+        return {}
+      }
+      if (path === fork + '/git/refs/heads/' + branch) { head = body.sha; return {} }
+      if (path.startsWith(slug + '/pulls?')) return []
+      if (path === slug + '/pulls' || path === slug + '/pulls/13') {
+        if (body) { assert.match(body.title, /下架插件/); assert.match(body.body, /停止运营/) }
+        return pull()
+      }
+      if (path.includes('/reviews?')) return []
+      if (path.includes('/check-runs?')) return { check_runs: [] }
+      throw new Error('unexpected GitHub call ' + path)
+    },
+  }))
+  const api = async (action = '', data?: object, status = 200) => {
+    const response = await h.url(base + action, data ? { ...post, body: data } : {})
+    const result = await response.json()
+    assert.equal(response.status, status, JSON.stringify(result))
+    return result
+  }
+  await waitFor(async () => !(await (await h.url('/api/marketplace/updates')).json()).checking, 'initial catalog')
+  assert.deepEqual((await api()).owned, [{ name: 'demo', title: '示例', version: '1.0.0' }])
+  const preview = () => api('/delist-preview', input)
+  const submit = (ticket: string, expected = 200) => api('/delist-submit', { ...input, ticket, confirm: true }, expected)
+  assert.equal((await h.url(base + '/delist-preview', { method: 'POST', body: input })).status, 403)
+  id = 456
+  assert.equal((await api()).owned[0].name, 'other')
+  await api('/delist-preview', { ...input, author: 123, maintainers: [456] }, 403)
+  id = 123
+  for (const invalid of [{ reason: '不要了' }, { reason: '删'.repeat(20) }, { reason: '详细原因'.repeat(130) },
+    { category: '无效' }, { version: '0.9' }, { name: '../other' }, { name: 'missing' }]) {
+    await api('/delist-preview', { ...input, ...invalid }, 400)
+  }
+  const plan = await preview()
+  assert.equal(plan.changes.length, 2)
+  assert.equal(plan.archive, '.delisted/demo.json')
+  await api('/delist-submit', { ...input, ticket: plan.ticket, reason: reason + '变化', confirm: true }, 409)
+  await api('/delist-submit', { ...input, ticket: plan.ticket }, 400)
+  const stale = await preview()
+  revision = 'new-base'
+  await submit(stale.ticket, 409)
+  index = JSON.stringify({ ...entry, maintainers: [456] }) + '\n' + other
+  await submit(stale.ticket, 403)
+  index = JSON.stringify(entry) + '\n' + other
+  assert.equal(writes.length, 0)
+  const ticket = (await preview()).ticket
+  assert.equal((await submit(ticket)).number, 13)
+  await submit(ticket, 409)
+  assert.equal(files[0].content, other)
+  assert.deepEqual(files.map(f => f.path), [indexPath, '.delisted/demo.json', 'demo/plugin.json', 'demo/lib/file.js'])
+  assert.equal(files[2].sha, null)
+  assert.equal(files[3].sha, null)
+  assert.deepEqual(JSON.parse(files[1].content), { ...input, author: 123, tree: 'a'.repeat(40) })
+  assert.equal((await api()).owned.length, 1)
+  const refresh = async () => { await api('/refresh', {}); return (await api()).records[0] }
+  assert.equal((await refresh()).status, 'review')
+  input.reason += '请在月底前完成迁移。'
+  assert.equal((await submit((await preview()).ticket)).number, 13)
+  assert.equal(count, 2)
+  assert.equal(writes.filter(p => p === slug + '/pulls').length, 1)
+  assert.ok(writes.every(p => p.startsWith(fork + '/') || p.startsWith(slug + '/pulls')))
+  closed = true
+  assert.equal((await refresh()).status, 'closed')
+  assert.equal((await api()).owned.length, 1)
+  closed = false
+  head = ''
+  await submit((await preview()).ticket)
+  merged = true
+  writeFileSync(join(repository.dir, indexPath), other)
+  repository.commit()
+  assert.equal((await refresh()).status, 'merged')
+  await waitFor(async () => !(await (await h.url('/api/marketplace/updates')).json()).checking, 'market sync')
+  assert.equal((await refresh()).status, 'delisted')
+  assert.deepEqual((await api()).owned, [])
+})

@@ -3,10 +3,10 @@ import { deviceCodeModal } from '@flowx/client-modules/modal'
 const base = '/marketplace/submissions'
 const labels = {
   submitting: '提交中', failed: '提交失败', checking: '自动检查中', review: '审核中', changes: '需要修改',
-  conflict: '存在冲突', merged: '已合并，等待同步', published: '已上架', closed: '已关闭', draft: '草稿',
+  conflict: '存在冲突', merged: '已合并，等待同步', published: '已上架', delisted: '已下架', closed: '已关闭', draft: '草稿',
 }
 const sources = { dev: '开发目录', external: '外部目录', installed: '安装副本' }
-const end = ['merged', 'published', 'closed']
+const end = ['merged', 'published', 'delisted', 'closed']
 
 export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, desktop, showMarket }) {
   const button = (text, onClick, primary = false) => h('button', {
@@ -20,7 +20,11 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   const account = h('span', {})
   const list = h('div', { class: 'fx-post-list' })
   const refresh = button('刷新', () => run(() => load(true), '正在同步 PR…'))
-  const history = h('div', {}, actions(account, refresh), list)
+  const remove = button('申请下架', () => delist())
+  remove.hidden = true
+  const authorize = button('连接 GitHub', () => run(connect))
+  authorize.hidden = true
+  const history = h('div', {}, actions(account, authorize, refresh, remove), list)
   let data, editor, timer, login, pending, reading, stage, generation = 0
   const post = (action, body = {}) => apiRequest(base + '/' + action, {
     method: 'POST', body, signal, headers: { 'x-flowx-apps': '1' },
@@ -64,7 +68,12 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     content.replaceChildren(node)
     scrollContainer.scrollTop = 0
   }
+  function available() {
+    return (data.owned || []).filter(item => !data.records.some(row => row.name === item.name && !end.includes(row.status)))
+  }
   function renderHistory() {
+    remove.hidden = !data.account || !available().length
+    authorize.hidden = !!data.account || !data.enabled
     account.textContent = data.account ? 'GitHub · @' + data.account : '请连接 GitHub 查看审核进度'
     const all = [...data.drafts.map(d => ({ ...d, status: 'draft' })), ...data.records]
     const top = scrollContainer.scrollTop
@@ -72,24 +81,26 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     const rows = new Map([...list.children].map(node => [node.dataset.key, node]))
     const next = all.map(row => {
       const key = row.id || 'draft:' + row.name
-      const signature = JSON.stringify(row)
+      const listed = row.status === 'published' && data.owned?.some(item => item.name === row.name)
+      const signature = JSON.stringify([row, listed])
       const old = rows.get(key)
       if (old?.signature === signature) return old
       const draft = row.status === 'draft'
-      const edit = draft ? '继续编辑' : row.status === 'published' ? '发布新版本' :
+      const edit = row.delist ? (row.status === 'closed' ? '重新申请下架' : '修改下架申请') : draft ? '继续编辑' : row.status === 'published' ? '发布新版本' :
         row.status === 'closed' ? '重新投稿' : row.status === 'failed' ? '继续提交' : '更新投稿'
       const node = h('article', { 'data-key': key, 'data-status': row.status },
         h('div', {}, h('strong', { text: row.fields.title || row.name }),
-          h('span', { text: ' · ' + row.version }), h('p', { text: row.name + ' · ' + labels[row.status] }),
+          h('span', { text: ' · ' + row.version }), h('p', { text: row.name + (row.delist ? ' · 下架申请 · ' : ' · ') + labels[row.status] }),
           row.detail && h('small', { text: row.detail })),
         actions(row.number && link('查看 PR #' + row.number, 'https://github.com/wwog/flowx-marketplace/pull/' + row.number),
           draft && button('删除草稿', () => run(async () => { await post('discard', { name: row.name }); await load() })),
-          row.status === 'published' && button('查看市场', () => showMarket(row.name)),
-          !['submitting', 'merged'].includes(row.status) && button(edit, () => choose(row))))
+          listed && button('查看市场', () => showMarket(row.name)),
+          !['submitting', 'merged', 'delisted'].includes(row.status) &&
+            button(edit, () => row.delist ? delist(row) : choose(row))))
       node.signature = signature
       return node
     })
-    if (!next.length) next.push(h('p', { text: '暂无投稿。提交插件后，可在这里跟踪检查和审核进度。' }))
+    if (!next.length) next.push(h('p', { text: '暂无投稿记录。在这里跟踪发布、升级和下架申请的审核进度。' }))
     if (list.children.length !== next.length || next.some((n, i) => n !== list.children[i])) list.replaceChildren(...next)
     scrollContainer.scrollTop = top
     if (list.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true })
@@ -98,17 +109,23 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   async function load(sync = false) {
     const revision = generation
     const read = reading = {}
-    if (sync && data?.account && data.records.some(r => !['published', 'closed'].includes(r.status))) await post('refresh')
+    if (sync && data?.account && data.records.some(r => !['published', 'delisted', 'closed'].includes(r.status))) await post('refresh')
     const result = await apiRequest(base, { signal })
     if (read !== reading || revision !== generation || signal.aborted) return
     const accountChanged = data?.account !== result.account || data?.enabled !== result.enabled
     data = result
     if (stage === 'history') renderHistory()
-    if (stage === 'confirm' && editor?.account !== result.account) {
+    if (editor?.removing && ['edit', 'confirm'].includes(stage) && editor.account !== result.account) {
+      editor = undefined
+      page('history', history)
+      renderHistory()
+      schedule()
+      notice('GitHub 账号已变化，请重新选择插件', true)
+    } else if (stage === 'confirm' && editor?.account !== result.account) {
       page('edit', editor.form)
       notice('GitHub 账号已变化，请重新检查', true)
     }
-    if (stage === 'edit' && !login && (accountChanged || editor.needsAuth)) editor.updateAccount()
+    if (stage === 'edit' && !login && (accountChanged || editor.needsAuth)) editor.updateAccount?.()
     if (stage === 'progress') notice(result.records.find(r => r.name === editor.name)?.detail || '正在提交…')
     return data.error
   }
@@ -122,7 +139,8 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       schedule()
     }, 30000)
   }
-  function changed() {
+  function changed(key) {
+    if (key === 'marketplace' && stage !== 'history') return
     if (stage && !login) void load().catch(() => {})
   }
 
@@ -172,12 +190,49 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       if (attempt !== login || result.status === 'cancelled') return
       if (result.status !== 'connected') throw new Error('授权未完成或已过期，请重新连接')
       login = undefined
-      editor.needsAuth = true
+      if (editor) editor.needsAuth = true
       await load()
       return 'GitHub 已连接，可以检查投稿'
     } finally {
       if (attempt === login) login = undefined
     }
+  }
+
+  function delist(row) {
+    const options = row ? (data.owned || []).filter(item => item.name === row.name) : available()
+    if (!options.length) return notice('没有可下架的插件，请刷新默认市场并核对 GitHub 账号', true)
+    const picker = h('select', { class: 'fx-plugin-input', 'aria-label': '下架插件' }, options.map(item =>
+      h('option', { value: item.name, text: item.title + ' · ' + item.name + ' · ' + item.version })))
+    const category = h('select', { class: 'fx-plugin-input', 'aria-label': '下架原因' },
+      h('option', { value: '', text: '请选择原因' }), data.categories.map(text => h('option', { text, value: text })))
+    category.value = row?.delist.category || ''
+    const reason = h('textarea', { class: 'fx-plugin-input', 'aria-label': '下架说明', rows: 5,
+      placeholder: '请说明具体原因、对用户的影响和可用的替代方案。不要填写凭据或未公开的漏洞细节。',
+      text: row?.delist.reason || '' })
+    const values = () => ({ name: picker.value, version: options.find(item => item.name === picker.value).version,
+      category: category.value, reason: reason.value.trim() })
+    const check = button('预览下架申请', () => run(async () => {
+      const input = values()
+      const revision = generation
+      const preview = await post('delist-preview', input)
+      if (stage !== 'edit' || revision !== generation) return
+      if (preview.account !== editor.account) throw new Error('GitHub 账号已变化，请返回我的投稿重新选择')
+      if (JSON.stringify(input) !== JSON.stringify(values())) throw new Error('申请已修改，请重新检查')
+      confirm(input, preview)
+    }, '正在核对原投稿人和市场文件…'), true)
+    const validate = () => {
+      const chars = reason.value.match(/[\p{L}\p{N}]/gu) || []
+      check.disabled = !category.value || chars.length < 10 || new Set(chars).size < 4 || [...reason.value.trim()].length > 500
+    }
+    category.onchange = reason.oninput = validate
+    validate()
+    const form = h('div', { class: 'fx-post-form' }, h('h2', { text: '申请下架 · @' + data.account }),
+      h('label', {}, '默认市场中的插件', picker), h('label', {}, '下架原因', category),
+      h('label', {}, '公开说明（至少 10 个文字或数字，最多 500 字）', reason),
+      h('p', { text: '仅原投稿人可申请。仓库所有者审核合并后，市场将移除插件目录和索引项。已安装的副本会保留，原名仍归你所有。' }),
+      actions(button('返回我的投稿', () => open()), check))
+    editor = { removing: true, account: data.account, form }
+    page('edit', form)
   }
 
   function edit(input, info, row) {
@@ -229,9 +284,11 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   function confirm(input, preview) {
     editor.account = preview.account
     const { entry, previous, changes, body, number } = preview
+    const removing = !!preview.delist
+    editor.name = entry.name
     const revision = generation
     const file = h('select', { class: 'fx-plugin-input', 'aria-label': '查看文件内容' },
-      changes.map(c => h('option', { value: c.path, text: c.action + ' · ' + c.path })))
+      !removing && changes.map(c => h('option', { value: c.path, text: c.action + ' · ' + c.path })))
     const contents = h('div', {})
     file.onchange = () => contents.replaceChildren()
     const inspect = button('查看内容', () => run(async () => {
@@ -243,13 +300,13 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     }, '正在核对文件…'))
     const agree = h('input', { type: 'checkbox' })
     const back = button('返回编辑', () => page('edit', editor.form))
-    const submit = button(number ? '确认并更新 PR #' + number : '确认并提交 PR', async () => {
+    const submit = button(number ? '确认并更新 PR #' + number : removing ? '确认并提交下架 PR' : '确认并提交 PR', async () => {
       if (!agree.checked || pending) return
       submit.disabled = back.disabled = agree.disabled = inspect.disabled = true
       stage = 'progress'
       notice('正在核对文件和账号…')
       try {
-        await post('submit', { ...input, ticket: preview.ticket, confirm: true })
+        await post(removing ? 'delist-submit' : 'submit', { ...input, ticket: preview.ticket, confirm: true })
         if (stage === 'progress' && generation === revision) open()
       } catch (error) {
         if (stage !== 'progress' || generation !== revision) return
@@ -259,7 +316,14 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     }, true)
     submit.disabled = true
     agree.onchange = () => { submit.disabled = !agree.checked }
-    page('confirm', h('div', { class: 'fx-post-form' },
+    const review = removing ? [
+      h('h2', { text: '核对下架申请' }),
+      h('strong', { text: entry.title + ' · ' + entry.name + ' · ' + entry.version }),
+      h('pre', { text: body }),
+      h('details', {}, h('summary', { text: '将删除 ' + changes.length + ' 个文件和一行市场索引' }),
+        h('pre', { text: changes.map(c => entry.name + '/' + c.path).join('\n') })),
+      h('small', { text: '申请理由和归属将公开保存在 ' + preview.archive + '。历史提交仍可查看。' }),
+    ] : [
       h('h2', { text: '3 · 核对公开内容' }),
       h('article', {}, preview.icon && h('img', { width: 52, height: 52, src: preview.icon, alt: '' }),
         h('div', {}, h('strong', { text: entry.title + ' · ' + entry.version }),
@@ -277,9 +341,12 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       h('details', {}, h('summary', { text: '市场索引与 PR 说明' }),
         h('pre', { text: JSON.stringify(entry, null, 2) + '\n\n' + preview.title + '\n\n' + body })),
       h('h2', { text: '4 · 确认公开提交' }),
+    ]
+    page('confirm', h('div', { class: 'fx-post-form' }, review,
       h('p', { text: '将以 @' + preview.account + ' 的身份' + (preview.account.toLowerCase() === 'wwog' ?
-        '创建或更新同仓投稿分支' : '创建或复用公开 Fork 并推送投稿分支') + '，向 wwog/flowx-marketplace 的 main 提交 PR。合并后才会上架。' }),
-      h('label', { class: 'fx-post-consent' }, agree, '我已检查文件，确认有权公开发布以上内容'), actions(back, submit)))
+        '创建或更新同仓投稿分支' : '创建或复用公开 Fork 并推送投稿分支') + '，向 wwog/flowx-marketplace 的 main 提交 PR。' +
+        (removing ? '仓库所有者审核合并后才会下架。' : '合并后才会上架。') }),
+      h('label', { class: 'fx-post-consent' }, agree, removing ? '我已核对删除范围，确认公开提交下架申请' : '我已检查文件，确认有权公开发布以上内容'), actions(back, submit)))
   }
 
   function open(start) {

@@ -25,7 +25,7 @@ export function apply(ctx) {
   const listeners = new Set()
   const posts = new Set()
   ctx.on('invalidate', key => {
-    if (key === 'submissions') for (const changed of posts) changed()
+    if (key === 'submissions' || key === 'marketplace') for (const changed of posts) changed(key)
   })
   const lifetime = new AbortController()
   const catalogs = new Map()

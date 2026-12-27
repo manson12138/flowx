@@ -8,14 +8,15 @@ import { isNewer, parseUploadedFiles, type PluginInstaller } from '@flowx/plugin
 import { HttpError } from '@flowx/server'
 import { defaultRepository, marketplaceSlug } from './catalog.ts'
 import { imageTypes } from './repository.ts'
-import { filePreview, prepare, publish, review, terminal, type Submission } from './github.ts'
+import { categories, type DelistInput } from './delisting.ts'
+import { filePreview, prepare, prepareDelist, publish, review, terminal, type Submission } from './github.ts'
 import { inspectFiles, invalid, metadata, readSource, submissionAuthor, syntaxCheck, type Metadata } from './publication.ts'
 import type { MarketUpdates } from './updates.ts'
 
 type Draft = { name: string; version: string; fields: Metadata; source: string; updated: number }
 const base = '/api/marketplace/submissions'
 const submissionRoot = 'submission:' + marketplaceSlug + ':'
-type Input = Partial<Metadata> & { source?: string; name?: string; path?: string; files?: unknown; ticket?: string; confirm?: boolean }
+type Input = Partial<Metadata & DelistInput> & { source?: string; path?: string; files?: unknown; ticket?: string; confirm?: boolean }
 
 export function submissions(ctx: Context, installer: PluginInstaller, dataDir: string, updates: MarketUpdates, lifetime: AbortSignal) {
   const dev = join(dataDir, 'plugin-dev')
@@ -80,22 +81,31 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         row.detail = '上次提交中断，请重新检查后继续'
       }
     }
-    return { enabled: !!github, account: gh?.login, error, sources: [...sources().dirs.keys()], drafts, records }
+    const catalog = gh && updates.revision(defaultRepository.id)
+      ? await updates.getCatalog(defaultRepository.id).catch(() => undefined) : undefined
+    const owned = catalog?.plugins.filter(item => submissionAuthor(item) === gh?.id && item.version && item.dir === item.name)
+      .map(({ name, title, version }) => ({ name, title: title || name, version })) ?? []
+    return { owned, categories, enabled: !!github, account: gh?.login, error, sources: [...sources().dirs.keys()], drafts, records }
   })
 
   async function refresh(gh: GitHubSession) {
     let sync = false
     for (const row of history(gh.id)) {
       const key = lock(row.author, row.name)
-      if ((!row.number && !row.head && !row.pendingHead) || busy.has(key) || ['published', 'closed'].includes(row.status)) continue
+      if ((!row.number && !row.head && !row.pendingHead) || busy.has(key) || ['published', 'delisted', 'closed'].includes(row.status)) continue
       const before = [row.status, row.detail, row.number].join()
       busy.add(key)
       try {
         if (row.status !== 'merged') await review(gh, row)
         if (row.status === 'merged') {
           const catalog = await updates.getCatalog(defaultRepository.id).catch(() => undefined)
-          const listed = catalog?.source === 'git' && catalog.plugins.find(p => p.name === row.name)
-          if (listed && submissionAuthor(listed) !== row.author) {
+          const listed = catalog?.plugins.find(p => p.name === row.name)
+          if (row.delist) {
+            if (catalog && !listed) {
+              row.status = 'delisted'
+              row.detail = '默认市场已下架，已安装的副本不受影响'
+            } else sync = true
+          } else if (listed && submissionAuthor(listed) !== row.author) {
             row.detail = '市场登记的原投稿人不匹配，请在 GitHub 核对'
             sync = true
           } else if (listed && (listed.version === row.version || isNewer(listed.version, row.version))) {
@@ -110,7 +120,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
     return { ok: true }
   }
 
-  for (const action of ['inspect', 'draft', 'discard', 'preview', 'file', 'submit', 'refresh']) {
+  for (const action of ['inspect', 'draft', 'discard', 'preview', 'file', 'submit', 'delist-preview', 'delist-submit', 'refresh']) {
     ctx.server.route('POST', base + '/' + action, async req => {
       if (!ctx.apps) invalid('请启用 Apps')
       ctx.apps.checkRequest(req)
@@ -123,18 +133,18 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         notify()
         return { ok: true }
       }
-      const snapshot = inspect(data)
-      const { files, ...info } = snapshot
-      const { name, version } = info
-      const source = data.source!
-      if (action === 'inspect') {
+      const removing = action === 'delist-preview' || action === 'delist-submit'
+      const snapshot = removing ? undefined : inspect(data)
+      const name = snapshot?.name ?? data.name
+      if (!name || typeof name !== 'string' || !pluginNamePattern.test(name)) invalid('请选择要下架的插件')
+      if (snapshot && action === 'inspect') {
+        const { files: _, ...info } = snapshot
         const catalog = await updates.getCatalog(defaultRepository.id).catch(() => undefined)
         const old = catalog?.plugins.find(p => p.name === name)
         return { ...info, title: old?.title || name, types: old?.types || [] }
       }
-      const fields = metadata(data)
-      if (action === 'draft') {
-        ctx.storage.set('draft:' + name, { name, version, source, fields, updated: Date.now() })
+      if (snapshot && action === 'draft') {
+        ctx.storage.set('draft:' + name, { name, version: snapshot.version, source: data.source!, fields: metadata(data), updated: Date.now() })
         notify()
         return { ok: true }
       }
@@ -144,15 +154,23 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
       busy.add(key)
       try {
         const active = history(gh.id).find(row => row.name === name && !terminal(row))
-        if (action !== 'file') await syntaxCheck(snapshot)
-        const proposal = await prepare(gh, snapshot, fields, active)
-        if (action === 'preview') {
+        if (snapshot && action !== 'file') await syntaxCheck(snapshot)
+        const values = snapshot ? metadata(data) : undefined
+        const proposal = snapshot && values ? await prepare(gh, snapshot, values, active)
+          : await prepareDelist(gh, { name, version: data.version ?? '', category: data.category ?? '', reason: data.reason ?? '' }, active)
+        const version = proposal.entry.version
+        const fields = 'delist' in proposal ? { title: proposal.entry.title, description: proposal.entry.description,
+          types: proposal.entry.types ?? [], image: '', notes: '' } : values!
+        if (action === 'preview' || action === 'delist-preview') {
           for (const [key, value] of tickets) if (value.until <= Date.now()) tickets.delete(key)
           const ticket = randomUUID()
           tickets.set(ticket, { fingerprint: proposal.fingerprint, until: Date.now() + 15 * 60_000 })
+          const shared = { ticket, account: gh.login, number: active?.number, previous: proposal.previous,
+            entry: proposal.entry, changes: proposal.changes, title: proposal.title, body: proposal.body }
+          if ('delist' in proposal) return { ...shared, archive: proposal.archive.path, delist: proposal.delist }
+          const { files, ...info } = snapshot!
           const icon = files.find(f => f.path === fields.image)
-          return { ...info, filesCount: files.length, ticket, account: gh.login, number: active?.number, previous: proposal.previous,
-            entry: proposal.entry, changes: proposal.changes, title: proposal.title, body: proposal.body,
+          return { ...shared, ...info, filesCount: files.length,
             icon: icon && 'data:' + imageTypes.get(extname(icon.path).toLowerCase()) + ';base64,' + icon.data.toString('base64') }
         }
         const ticket = tickets.get(data.ticket || '')
@@ -160,18 +178,20 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
           throw new HttpError(409, 'SUBMISSION_CHANGED', '请重新检查插件并确认公开提交')
         }
         if (action === 'file') {
+          if (!snapshot || 'delist' in proposal) invalid('该申请不能预览文件')
           req.response.setHeader('cache-control', 'no-store')
           return filePreview(gh, snapshot, proposal, data.path)
         }
         tickets.delete(data.ticket || '')
-        if (data.confirm !== true) invalid('请明确确认公开发布')
+        if (data.confirm !== true) invalid(removing ? '请明确确认公开提交下架申请' : '请明确确认公开发布')
         const id = active?.id || randomUUID()
-        const row: Submission = { ...active, id, author: gh.id, source, name, version, fields, status: 'submitting',
+        const row: Submission = { ...active, id, author: gh.id, name, version, fields, status: 'submitting',
+          ...('delist' in proposal ? { delist: proposal.delist, source: 'market' } : { source: data.source! }),
           created: active?.created || Date.now(), updated: Date.now(), detail: '正在准备投稿', branch: active?.branch || 'marketplace/' + name.replace(/\.+/g, '-') + '-' + id }
         save(row)
         try {
           await publish(gh, row, proposal, snapshot, () => save(row), signal)
-          ctx.storage.delete('draft:' + name)
+          if (!row.delist) ctx.storage.delete('draft:' + name)
           return row
         } catch (e) {
           row.status = 'failed'

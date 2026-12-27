@@ -139,7 +139,7 @@
 
 ### 默认市场投稿
 
-`GET /api/marketplace/submissions` 返回可选源码、草稿、当前连接账号及其投稿记录。下列 POST 均以 `/api/marketplace/submissions` 为前缀，使用 JSON 和 `X-Flowx-Apps: 1`。主机检查请求来源。收到 `invalidate` 的 `submissions` 通知后重新读取本机状态。
+`GET /api/marketplace/submissions` 返回可选源码、草稿、当前连接账号及其投稿记录。`owned` 列出默认市场归该账号所有的插件名称、标题与版本，`categories` 为下架原因选项。下列 POST 均以 `/api/marketplace/submissions` 为前缀，使用 JSON 和 `X-Flowx-Apps: 1`。主机检查请求来源。收到 `invalidate` 的 `submissions` 通知后重新读取本机状态。
 
 | 路径 | 用法 |
 | --- | --- |
@@ -148,9 +148,11 @@
 | `/preview` | 提交来源和文案，返回文件差异、索引项、PR 标题及正文、账号和一次性 `ticket`。`previous` 为空表示首次投稿，升级时为原版本 |
 | `/file` | 带上原输入、`ticket` 和列表中的 `path`，核对后可查看不超过 512 KiB 的文本文件，修改项同时展示原版 |
 | `/submit` | 重新提交原输入，增加 `ticket` 和 `confirm: true`。只有取得用户明确授权后才可调用。重复、过期或内容变化须重新确认 |
+| `/delist-preview` | 提交 `{ name, version, category, reason }`，返回公开说明、删除文件列表、下架记录路径及一次性 `ticket` |
+| `/delist-submit` | 原样提交上一步的申请字段，附 `ticket` 和 `confirm: true`，创建或更新下架 PR |
 | `/refresh` | 同步当前账号的 PR、检查、审核意见及合并状态，按需触发默认市场刷新 |
 
-预览和提交均以 GitHub 当前账号及 `wwog/flowx-marketplace:main` 为准。首次投稿只能新增目录并追加一行索引。升级仅限原投稿人，须提高版本并保留已有文件。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
+预览和提交均以 GitHub 当前账号及 `wwog/flowx-marketplace:main` 为准。首次投稿只能新增目录并追加一行索引。升级仅限原投稿人，须提高版本并保留已有文件。下架仅限原投稿人，申请不接受客户端指定删除路径。返回记录的 `delist` 字段包含类别和说明。合并后从 `merged` 同步到 `delisted`，关闭未合并则为 `closed`。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
 
 ## 市场插件的接口
 

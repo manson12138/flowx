@@ -113,8 +113,9 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
   const key = chat?.id || project?.id
   const draft = state.drafts.get(key) ?? chat ?? {}
   const selectedMode = chat?.channel ? chat.mode : draft.mode ?? chat?.mode ?? provider?.defaultChatMode
-  const mode = provider?.modes.find(m => m.id === selectedMode) ?? provider?.modes.find(m => m.id === provider.defaultChatMode)
-    ?? provider?.modes[0]
+  // A provider may withdraw a mode. Never replace an existing choice with broader permissions.
+  const mode = provider && (provider.modes.find(m => m.id === selectedMode)
+    ?? (selectedMode ? { name: '选择权限' } : provider.modes[0]))
   const { history, offline } = useChatStream(chat?.id, refresh, fail, visit)
   const turns = chat && history?.id === chat.id ? history.turns : []
   const latest = turns.at(-1)
@@ -181,6 +182,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
 
   async function submit(payload, question) {
     if (busy) return
+    if (!steerable && !mode?.id) return fail('请在输入框下方重新选择权限模式')
     const initial = state.selection
     wait(true)
     fail('')

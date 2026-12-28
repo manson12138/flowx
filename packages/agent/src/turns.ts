@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { blockedCommand, blockedToolCommand } from '@flowx/sdk/commands'
+import { safeText } from '@flowx/discovery/privacy'
 import type { BlobStore } from '@flowx/blobs'
 import { HttpError, type eventStream } from '@flowx/server'
 import type { agentStore, Chat, Turn, TurnInput } from './store.ts'
@@ -105,10 +106,11 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       const first = job.pending.values().next().value
       if (origin && options.workflowApproval) {
         // Never forward model questions, conversation content, or the final reply.
-        const workflow = (origin.workflowTitle || origin.definitionId || '工作流').replace(/[\r\n]/g, ' ').slice(0, 100)
+        const workflow = safeText(origin.workflowTitle || origin.definitionId || '工作流').replace(/[\r\n]/g, ' ').slice(0, 100)
+        const node = safeText(origin.nodeId || '步骤 ' + origin.callIndex).replace(/[\r\n]/g, ' ')
         options.workflowApproval(turn.id, running() && first && !first.request.questions ? {
           turn: turn.id, ...first, autoReview,
-          workflow: '工作流 · ' + workflow + ' · ' + (origin.nodeId || '步骤 ' + origin.callIndex) + ' · ' + origin.runId.slice(0, 8),
+          workflow: '工作流 · ' + workflow + ' · ' + node + ' · ' + origin.runId.slice(0, 8),
         } : undefined)
       }
       if (!options.dialog) return

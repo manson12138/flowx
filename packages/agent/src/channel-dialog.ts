@@ -23,19 +23,21 @@ function describe({ request, autoReview, workflow }: ChannelPrompt, index: numbe
     const q = questions[index]
     const options = q.options?.map((option, i) => (i + 1) + '. ' + option +
       (q.descriptions?.[i] ? ' — ' + q.descriptions[i] : '')) ?? []
-    return [questions.length > 1 && '问题 ' + (index + 1) + '/' + questions.length, q.text, ...options,
-      options.length ? '回复选项编号、选项文字，或直接输入答案。' : '请直接回复你的答案。'].filter(Boolean).join('\n')
+    return safeText([questions.length > 1 && '问题 ' + (index + 1) + '/' + questions.length, q.text, ...options,
+      options.length ? '回复选项编号、选项文字，或直接输入答案。' : '请直接回复你的答案。'].filter(Boolean).join('\n'))
   }
   const actions = [
     request.once !== false && '「' + once + '」',
     '「' + reject + '」',
-    sessionHint && '「' + session + '」' + sessionHint,
+    sessionHint && '「' + session + '」' + safeText(sessionHint),
     autoReview && '「' + auto + '」' + (workflow ? '仅本次节点调用的后续操作' : '') + '交由当前 Agent 审核。当前请求仍需单独允许或拒绝',
   ].filter(Boolean)
   // Unstructured tool payloads stay local. Prefer the provider's readable permission summary.
   const command = request.kind === 'command' || request.kind === 'network'
   const info = safeText(request.channelDetail ?? summary ?? (command ? detail : ''))
-  return [workflow, '需要确认 · ' + title, reason, info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
+  // Redaction in a provider-supplied field must never consume the following operation or decisions.
+  return [workflow && safeText(workflow), '需要确认 · ' + safeText(title), reason && safeText(reason),
+    info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
     '请单独回复\n' + actions.join('\n')].filter(Boolean).join('\n')
 }
 
@@ -60,7 +62,7 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
     const controller = delivery = new AbortController()
     shownAt = 0
     messageIds = []
-    void send(safeText(describe(prompt, answers.length)), AbortSignal.any([signal, controller.signal])).then(ids => {
+    void send(describe(prompt, answers.length), AbortSignal.any([signal, controller.signal])).then(ids => {
       if (controller.signal.aborted) return
       messageIds = ids || []
       shownAt = performance.timeOrigin + performance.now()

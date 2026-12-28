@@ -595,6 +595,15 @@ test('private approval notifications leave MCP parameters and file diffs on the 
   assert.doesNotMatch(sent.join('\n'), /private document|private patch/)
 })
 
+test('private approvals keep the requested operation and decisions visible when redacting the reason', () => {
+  const sent: string[] = []
+  const dialog = channelDialog(async text => { sent.push(text) }, new AbortController().signal, () => {}, () => {})
+  dialog.update({ turn: 'one', request: { id: 'cmd', kind: 'command', title: '执行命令',
+    reason: '-----BEGIN PRIVATE KEY-----hidden-reason', detail: 'printenv github_pat_1234567890abcdef' } })
+  assert.match(sent[0], /执行命令.*printenv.*允许此次.*拒绝此次/s)
+  assert.doesNotMatch(sent[0], /hidden-reason|1234567890abcdef/)
+})
+
 test('a delayed approval from the same second cannot authorize a newer prompt', async t => {
   const second = 1700000000000
   t.mock.method(performance, 'now', () => second + 750 - performance.timeOrigin)
@@ -1276,6 +1285,26 @@ test('Codex keeps the final turn diff out of message text and scopes previews to
   await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
   const next = await until(host, chat, s => s.turns[1]?.status === 'completed')
   assert.doesNotMatch(JSON.stringify(next.turns[1]), /src\/main|const x/)
+})
+
+test('Codex redacts complete keys and credentials before clipping previews and edit details', () => {
+  const items: Item[] = []
+  const { changes, record } = transcript({ signal: new AbortController().signal, item(item) { items.push(item) },
+    session() {}, async ask() { assert.fail() } })
+  const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nprivate-body\n-----END OPENSSH PRIVATE KEY-----\n'
+  const file = { path: 'a', kind: { type: 'add' }, diff: pem + ' '.repeat(1991) + 'sk-abcdef1234567890\nok\n' }
+  record({ method: 'item/completed', params: { item: { type: 'fileChange', id: 'a', changes: [file] } } })
+  const [raw] = changes('/work')
+  assert.equal(raw.added, 5)
+  assert.deepEqual(raw.preview.lines.at(-1), ['+', 5, 'ok'])
+  assert.doesNotMatch(JSON.stringify(raw), /private-body|sk-abc/)
+  assert.doesNotMatch(JSON.stringify(items), /private-body|sk-abc/)
+  const diff = '--- a/b\n+++ b/b\n@@ -1,3 +1,4 @@\n -----BEGIN PRIVATE KEY-----\n-old-body\n+new-body\n -----END PRIVATE KEY-----\n+ok'
+  record({ method: 'turn/diff/updated', params: { diff } })
+  const [edited] = changes('/work')
+  assert.deepEqual([edited.added, edited.removed], [2, 1])
+  assert.deepEqual(edited.preview.lines.at(-1), ['+', 4, 'ok'])
+  assert.doesNotMatch(JSON.stringify(edited), /old-body|new-body/)
 })
 
 test('Codex file events without an aggregate diff count completed edits once and limit preview size', () => {

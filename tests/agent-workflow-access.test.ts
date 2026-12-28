@@ -99,7 +99,8 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
   const channel = attach(connection)
   const input = { provider: 'worker', strategy: 'reuse' as const, text: 'workflow prompt', taskKey: 'key', approvalChat: id }
   const run = (runId: string, abort = signal()) =>
-    agents.call(input, { runId, definitionId: 'morning', workflowTitle: '早报', nodeId: 'weather', callIndex: 1 }, abort)
+    agents.call(input, { runId, definitionId: 'morning', workflowTitle: '早报 -----BEGIN PRIVATE KEY-----hidden-title',
+      nodeId: 'weather', callIndex: 1 }, abort)
   const ordinary = channel.receive({ id: 'private', text: 'native' })
   await waitFor(() => sent[0])
   const first = run('run1')
@@ -109,8 +110,8 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
   await ordinary
   assert.ok(sent.includes('rejected'))
   const workflow = sent.findIndex(text => text.includes('早报'))
-  assert.match(sent[workflow], /工作流.*早报.*weather.*run1.*允许此次.*拒绝此次.*帮我审批/s)
-  assert.doesNotMatch(sent.join('\n'), /private-secret|hidden payload|workflow prompt/)
+  assert.match(sent[workflow], /工作流.*早报.*weather.*run1.*读取文件.*允许此次.*拒绝此次.*帮我审批/s)
+  assert.doesNotMatch(sent.join('\n'), /private-secret|hidden payload|workflow prompt|hidden-title/)
   await channel.receive({ id: 'stale', text: '允许此次', replyTo: '1' })
   assert.match(sent.at(-1)!, /没有可匹配/)
   await channel.receive({ id: 'switch', text: '帮我审批', replyTo: String(workflow + 1) })

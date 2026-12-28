@@ -1,6 +1,6 @@
 import { isAbsolute, relative } from 'node:path'
 import type { FileChange } from '@flowx/agent'
-import { safeText } from '@flowx/discovery/privacy'
+import { hidden, safeText } from '@flowx/discovery/privacy'
 import type { Payload } from './rpc.ts'
 
 // Git quotes non-ASCII paths with octal UTF-8 bytes.
@@ -15,6 +15,35 @@ function gitPath(header: string) {
   return path.replace(/^[ab]\//, '')
 }
 
+// Preserve line numbers and diff markers. The old and new file can enter
+// and leave a multiline key on different rows of the same patch.
+function patchRedactor() {
+  let oldKey = false, newKey = false
+  return (sign: string, source: string) => {
+    const inside = (sign !== '+' && oldKey) || (sign !== '-' && newKey)
+    if (!inside && !source.includes('-----BEGIN ')) return safeText(source)
+    let open = inside, mask = inside
+    for (const [, marker] of source.matchAll(/-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g)) {
+      open = marker === 'BEGIN'
+      mask ||= open
+    }
+    if (!mask) return safeText(source)
+    if (sign !== '+') oldKey = open
+    if (sign !== '-') newKey = open
+    return hidden
+  }
+}
+
+export function editDetail(patch: string, kind?: string) {
+  if (!patch.includes('-----BEGIN ')) return safeText(patch)
+  const redact = patchRedactor()
+  return patch.split('\n').map(row => {
+    if (kind === 'add' || kind === 'delete') return redact(' ', row)
+    if (/^[+ -]/.test(row)) return row[0] + redact(row[0], row.slice(1))
+    return safeText(row)
+  }).join('\n')
+}
+
 function append(file: FileChange, patch: string, kind?: string) {
   const preview = file.preview
   const lines = preview.lines
@@ -22,6 +51,7 @@ function append(file: FileChange, patch: string, kind?: string) {
   let context: [number, string] | undefined
   let inHunk = false
   const raw = kind === 'add' || kind === 'delete'
+  const redact = patchRedactor()
   const rows = patch.split(/\r?\n/)
   if (rows.at(-1) === '') rows.pop()
   for (const row of rows) {
@@ -43,8 +73,8 @@ function append(file: FileChange, patch: string, kind?: string) {
       preview.truncated = true
       continue
     }
-    const source = raw ? row : row.slice(1)
-    const text = safeText(source.length > 2000 ? source.slice(0, 2000) + '…' : source)
+    const source = redact(sign, raw ? row : row.slice(1))
+    const text = source.length > 2000 ? source.slice(0, 1999) + '…' : source
     const start = context?.[0] ?? after
     const number = sign === '-' ? before : after
     if (sign !== '+') before++
@@ -95,7 +125,8 @@ export function fileChanges(cwd: string, diff: string | undefined, edits: Iterab
   for (const changes of edits) {
     for (const { path, kind, diff } of changes) {
       if (typeof path !== 'string' || typeof diff !== 'string') continue
-      append(file(kind?.move_path || path), diff, kind?.type)
+      const moved = kind?.move_path
+      append(file(typeof moved === 'string' && moved || path), diff, kind?.type)
     }
   }
   return [...files.values()]

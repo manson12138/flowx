@@ -61,9 +61,13 @@ async function filesFor(gh: GitHubSession, pr: any) {
 
 async function statusFor(gh: GitHubSession, pr: any) {
   const runs = await gh.request(repo + '/actions/workflows/marketplace.yml/runs?event=pull_request&head_sha=' + pr.head.sha + '&per_page=100')
+  // Fork runs can omit PR links. Bind those to the exact source branch as well as the repo and head.
   const run = runs.workflow_runs.find((r: any) => r.head_sha === pr.head.sha && r.event === 'pull_request' &&
-    r.head_repository?.id === pr.head.repo?.id && (!r.pull_requests?.length || r.pull_requests.some((p: any) => p.number === pr.number)))
-  const check = run?.status === 'completed' ? run.conclusion : 'pending'
+    r.head_repository?.id === pr.head.repo?.id && r.head_branch === pr.head.ref &&
+    (!r.pull_requests?.length || r.pull_requests.some((p: any) => p.number === pr.number)))
+  const linked = run?.pull_requests?.find((p: any) => p.number === pr.number)
+  // Do not fall back to an older success if the latest run tested a different base.
+  const check = run?.status === 'completed' && (!linked || linked.base?.sha === pr.base.sha) ? run.conclusion : 'pending'
   return { check, ...await ownerReviews(gh, pr) }
 }
 

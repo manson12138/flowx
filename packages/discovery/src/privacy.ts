@@ -11,7 +11,7 @@ export function readMetadata<T>(read: () => T): T {
 export function safeText(text: string) {
   return text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, hidden)
     .replace(/\b(?:Basic|Bearer)\s+[^\s"',;]+/gi, hidden)
-    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, hidden)
+    .replace(/\b(?:sk-[\w-]{12,}|(?:gh[pousr]_|github_pat_)[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, hidden)
     .replace(/(https?:\/\/)[^\s/]+:[^\s/]+@/gi, '$1' + hidden + '@')
     .replace(/((?:password|passwd|authorization|cookie|secret|token|api[-_]?key|credential|private[-_]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi, '$1' + hidden)
 }

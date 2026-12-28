@@ -4,6 +4,43 @@ import assert from 'node:assert/strict'
 import { boot, clientPlugin, installDom } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
+test('a removed permission never silently selects the default or prevents choosing it', async t => {
+  const restore = installDom()
+  Object.assign(window, { EventSource: class extends window.EventTarget { close() {} } })
+  const project = { id: 'p', name: 'flowx', bindings: {} }
+  const chat = { id: 'c', project: 'p', title: '微信', channel: '微信', connected: true, provider: 'fixture', mode: 'missing' }
+  const provider = { id: 'fixture', name: 'Fixture', defaultChatMode: 'auto', modes: [
+    { id: 'ask', name: '由我批准' }, { id: 'auto', name: '帮我批准' }] }
+  const requests: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [], channels: [chat], providers: [provider] })
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [], requests: [] })
+    if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
+    requests.push([url, JSON.parse(String(init.body))])
+    chat.mode = 'auto'
+    return Response.json({ ok: true })
+  })
+  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
+  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  kernel.get('shell').navigate('agent', { project: 'p', chat: 'c' })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const mode = await waitFor(() => find('.ag-mode button'))
+  assert.equal(mode.textContent, '选择权限')
+  const input = find('.ag-box textarea') as HTMLTextAreaElement
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '草稿')
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await waitFor(() => find('.ag-send:enabled'))
+  find('.ag-send').click()
+  await waitFor(() => find('.ag-error')?.textContent?.includes('重新选择权限'))
+  mode.click()
+  const select = await waitFor(() => find('.ag-mode [aria-label="帮我批准"]'))
+  assert.equal(find('.ag-mode [aria-pressed=true]'), null)
+  select.click()
+  await waitFor(() => mode.textContent === '帮我批准')
+  assert.deepEqual(requests, [['/api/agent/chats/c/mode', { previous: 'missing', mode: 'auto' }]])
+  assert.equal(input.value, '草稿')
+})
+
 test('workflow receipts merge with a loading channel, preserve approval and draft, and link to each run', async t => {
   const restore = installDom()
   Object.assign(window.HTMLDialogElement.prototype, {

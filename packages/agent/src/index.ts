@@ -745,7 +745,7 @@ export function apply(ctx: Context, raw: unknown) {
     const mode = data.mode === undefined ? defaultMode : string(data.mode)
     if (existing?.channel && mode !== existing.mode) invalid('请先在通讯会话的权限菜单中切换模式')
     const permission = agent.modes.find(m => m.id === mode)
-    if (!permission) invalid('无效的权限模式')
+    if (!permission) invalid('无效的权限模式，请在 Flowx 的 Agent 会话中重新选择权限')
     if (origin && permission.confirmation) {
       if (permission.policy !== 'full-access' || !authorized(origin, owner, agent.id, projectId, mode, data.accessGrant)) {
         invalid(needsApproval)

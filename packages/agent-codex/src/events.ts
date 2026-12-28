@@ -1,7 +1,7 @@
 import type { Approval, RuntimeMcp, Item, Question, TurnSink } from '@flowx/agent'
 import { safeText } from '@flowx/discovery/privacy'
 import type { Event, Payload } from './rpc.ts'
-import { fileChanges } from './changes.ts'
+import { editDetail, fileChanges } from './changes.ts'
 import { toolDetails } from './tool-details.ts'
 
 function tail(text?: string) {
@@ -85,7 +85,7 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
     case 'fileChange': {
       const paths = item.changes.map((c: Payload) => c.kind?.move_path ? c.path + ' → ' + c.kind.move_path : c.path)
       const diff = item.changes.map((c: Payload, i: number) =>
-        (paths.length > 1 ? paths[i] + '\n' : '') + c.diff).join('\n')
+        (paths.length > 1 ? paths[i] + '\n' : '') + editDetail(typeof c.diff === 'string' ? c.diff : '', c.kind?.type)).join('\n')
       return tool(paths.join('、'), diff, { type: 'edit' })
     }
     case 'webSearch': {
@@ -126,6 +126,7 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
       // Never forward hook input or tool arguments to the transcript.
       put({ id: 'hook/' + p.run.id, type: 'activity', status: 'failed', text: '执行前检查已阻止操作' })
     } else if (method === 'turn/diff/updated') {
+      if (typeof p.diff !== 'string') return
       diff = p.diff
       edits.clear()
     } else if (method === 'item/started' || method === 'item/completed' || method === 'item/fileChange/patchUpdated') {

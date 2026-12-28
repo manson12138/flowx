@@ -197,10 +197,10 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     for (const request of approvals.values()) request.abort()
     if (unlisten) {
       unlisten()
-      sink.changes?.(changes(input.cwd))
       // Never resume a loaded thread with the previous turn's MCP credentials.
       const result = await rpc.call('thread/unsubscribe', { threadId }, 2500).catch(() => undefined)
       if (result?.status !== 'unsubscribed') rpc.retire(new Error('Codex 未释放线程，请重试'))
+      sink.changes?.(changes(input.cwd))
     }
   }
 }

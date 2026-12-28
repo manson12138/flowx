@@ -16,6 +16,8 @@ node_modules/
 /src-tauri/gen/
 .pnpm-store/
 /dist/release/
+# Local macOS release credentials
+/signing-local/
 *.key
 *.key.pub
 *.p12

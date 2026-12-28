@@ -1,4 +1,4 @@
-"""Build and verify the macOS installer for ad-hoc signed releases."""
+"""Build and verify the macOS installer after stapling the application."""
 
 from pathlib import Path
 from subprocess import run
@@ -9,11 +9,9 @@ from dmgbuild import build_dmg
 from ds_store import DSStore
 
 here = Path(__file__).resolve().parent
-guide = here / "安装说明.txt"
 positions = {
     "Flowx.app": (175, 134),
     "Applications": (505, 134),
-    guide.name: (572, 307),
     # Keep resources clear of the instructions when Finder shows hidden files.
     ".background.tiff": (175, 550),
     ".VolumeIcon.icns": (505, 550),
@@ -26,8 +24,6 @@ def verify(image, mount):
         run(["codesign", "--verify", "--deep", "--strict", mount / "Flowx.app"], check=True)
         if (mount / "Applications").readlink() != Path("/Applications"):
             raise ValueError("Missing Applications shortcut")
-        if (mount / guide.name).read_bytes() != guide.read_bytes():
-            raise ValueError("Installation guide mismatch")
         with DSStore.open(str(mount / ".DS_Store"), "r") as store:
             if not (mount / ".background.tiff").is_file() or store["."]["icvp"]["backgroundType"] != 2:
                 raise ValueError("Missing installation background")
@@ -46,12 +42,12 @@ def build(app, image):
         run(["swift", here / "background.swift", work], check=True)
         build_dmg(str(image), "Flowx", settings={
             "format": "UDZO",
-            "files": [str(app), str(guide)],
+            "files": [str(app)],
             "symlinks": {"Applications": "/Applications"},
             "icon": str(here.parent.parent / "assets/flowx.icns"),
             "background": str(Path(work) / "install.png"),
             # Finder includes the title bar in the window height.
-            "window_rect": ((200, 150), (680, 430 + 32)),
+            "window_rect": ((200, 150), (680, 244 + 32)),
             "icon_size": 88,
             "text_size": 14,
             "icon_locations": positions,

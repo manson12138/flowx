@@ -19,16 +19,14 @@ export function validateRelease(tag: string, version: string, notes: string) {
   }
 }
 
-export function updaterConfig(publicKey: string, identity?: string) {
+export function updaterConfig(publicKey: string) {
   const header = Buffer.from(publicKey, 'base64').toString().split('\n', 1)[0]
   if (!header.startsWith('untrusted comment: minisign public key:')) {
     throw new Error('Set TAURI_UPDATER_PUBLIC_KEY to the content of the .pub file')
   }
   return {
-    bundle: {
-      createUpdaterArtifacts: true,
-      ...(identity ? { macOS: { signingIdentity: identity } } : {}),
-    },
+    // The final archive must include Apple's stapled ticket before signing.
+    bundle: { createUpdaterArtifacts: false },
     plugins: { updater: {
       pubkey: publicKey.trim(),
       requireSignedVersion: true,
@@ -37,7 +35,7 @@ export function updaterConfig(publicKey: string, identity?: string) {
   }
 }
 
-interface Release { tag_name: string, body: string | null, draft: boolean, prerelease: boolean }
+export interface Release { tag_name: string, body: string | null, draft: boolean, prerelease: boolean }
 
 function compare(a: string, b: string) {
   const left = a.slice(1).split('.').map(BigInt)
@@ -48,11 +46,7 @@ function compare(a: string, b: string) {
   return 0
 }
 
-export function releaseManifest(tag: string, notes: string, signatures: { arm64: string; x64: string }, history: Release[]) {
-  const version = tag.slice(1)
-  validateRelease(tag, version, notes)
-  const arm64 = signatures.arm64.trim(), x64 = signatures.x64.trim()
-  if (!arm64 || !x64 || arm64 === x64) throw new Error('Expected distinct updater signatures for arm64 and x64')
+export function minimumVersion(tag: string, notes: string, history: Release[]) {
   let minimum: string | undefined
   const isForced = (body: string | null) => body?.split(/\r?\n/).some(line => line.trim() === marker)
   for (const release of history) {
@@ -62,8 +56,16 @@ export function releaseManifest(tag: string, notes: string, signatures: { arm64:
     if (isForced(release.body) && (!minimum || compare(previous, minimum) > 0)) minimum = previous
   }
   if (isForced(notes)) minimum = tag
+  return minimum?.slice(1)
+}
+
+export function releaseManifest(tag: string, notes: string, signatures: { arm64: string; x64: string }, history: Release[]) {
+  const version = tag.slice(1)
+  validateRelease(tag, version, notes)
+  const arm64 = signatures.arm64.trim(), x64 = signatures.x64.trim()
+  if (!arm64 || !x64 || arm64 === x64) throw new Error('Expected distinct updater signatures for arm64 and x64')
   return {
-    version, notes, pub_date: new Date().toISOString(), minimumVersion: minimum?.slice(1),
+    version, notes, pub_date: new Date().toISOString(), minimumVersion: minimumVersion(tag, notes, history),
     platforms: {
       'darwin-aarch64': {
         signature: arm64,
@@ -84,13 +86,5 @@ if (import.meta.main) {
   validateRelease(tag, manifest.version, notes)
   if (operation === 'title') {
     console.log(releaseTitle(tag, notes))
-  } else if (operation === 'config') {
-    const { TAURI_UPDATER_PUBLIC_KEY, APPLE_SIGNING_IDENTITY } = process.env
-    console.log(JSON.stringify(updaterConfig(TAURI_UPDATER_PUBLIC_KEY || '', APPLE_SIGNING_IDENTITY)))
-  } else if (operation === 'manifest') {
-    const pages: Release[][] = JSON.parse(readFileSync(0, 'utf8'))
-    const arm64 = readFileSync('dist/release/Flowx.app.tar.gz.sig', 'utf8')
-    const x64 = readFileSync('dist/release/Flowx-x64.app.tar.gz.sig', 'utf8')
-    console.log(JSON.stringify(releaseManifest(tag, notes, { arm64, x64 }, pages.flat()), null, 2))
-  } else if (operation !== 'check') throw new Error('Expected check, title, config or manifest')
+  } else if (operation !== 'check') throw new Error('Expected check or title')
 }

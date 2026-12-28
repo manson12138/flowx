@@ -1,21 +1,30 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { makeTempDir } from './helpers.ts'
+import { assets, checksums, digest, history, publish } from '../scripts/github-release.ts'
 import test from 'node:test'
 import { marker, releaseManifest, releaseTitle, repo, updaterConfig, validateRelease } from '../scripts/release.ts'
 
-test('the numeric release job keeps its signing keychain alive through Tauri bundling', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
-  const signing = workflow.split('      - name: Sign and bundle desktop downloads and updates')[1]?.split('      - name:')[0]
-  assert.ok(signing)
-  assert.match(signing, /exec 3>&1\s+source scripts\/sign-macos-cli\.sh >\/dev\/null 2>&1/)
-  assert.ok(signing.indexOf('pnpm tauri bundle') > signing.indexOf('source scripts/sign-macos-cli.sh'))
-  assert.match(workflow, /gh release create "\$GITHUB_REF_NAME" --verify-tag --latest/)
-  const script = readFileSync(new URL('../scripts/sign-macos-cli.sh', import.meta.url), 'utf8')
-  assert.match(script, /trap cleanup EXIT/)
-  assert.match(script, /security delete-keychain "\$keychain"/)
+const script = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
+
+test('local releases never push tags or dispatch a GitHub runner', () => {
+  assert.ok(!existsSync(new URL('../.github/workflows/release.yml', import.meta.url)))
+  assert.match(script('.github/workflows/ci.yml'), /push:\s+branches: \[main\]/)
+  const local = script('scripts/release-local.ts')
+  assert.doesNotMatch(local + script('scripts/github-release.ts'), /git (tag|push)|'git', '(tag|push)'|actions\/workflows/)
+  assert.ok(local.indexOf('notarize(stage)') < local.indexOf("'signer', 'sign'"))
+  assert.match(local, /'--app-version', version/)
+  assert.match(local, /scripts\/verify-macos.sh/)
+  const sign = script('scripts/sign-macos-cli.sh')
+  assert.match(sign, /trap cleanup EXIT/)
+  assert.match(sign, /security delete-keychain "\$keychain"/)
+  assert.doesNotMatch(sign, /list-keychains/)
+  assert.match(sign, /sign --entitlements "\$plist" "\$binary"[\s\S]+?process.arch[\s\S]+?sign "\$app"/)
+  assert.ok(sign.includes('if [[ "$arch" == x64 ]]; then plist=scripts/node-x64.entitlements.plist; fi'))
 })
 
-test('only Intel Node gets executable memory for V8 and both signed runtimes start before bundling', () => {
+test('only Intel Node gets executable memory for V8', () => {
   const keys = (suffix: string) => {
     const plist = readFileSync(new URL(`../scripts/node${suffix}.entitlements.plist`, import.meta.url), 'utf8')
     return Array.from(plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g), match => match[1])
@@ -23,26 +32,14 @@ test('only Intel Node gets executable memory for V8 and both signed runtimes sta
   const jit = 'com.apple.security.cs.allow-jit'
   assert.deepEqual(keys(''), [jit])
   assert.deepEqual(keys('-x64'), [jit, 'com.apple.security.cs.allow-unsigned-executable-memory'])
-  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
-  assert.ok(workflow.includes('if [[ $arch == x64 ]]; then entitlements=scripts/node-x64.entitlements.plist; fi'))
-  const sign = workflow.indexOf('sign Node dist/cli/bin/node --entitlements "$entitlements"')
-  const start = workflow.indexOf('dist/cli/bin/node -p process.arch')
-  assert.ok(sign >= 0 && sign < start && start < workflow.indexOf('pnpm tauri bundle'))
 })
 
-test('README downloads follow Latest and use the published desktop and CLI filenames', () => {
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
-  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
-  const publish = workflow.slice(workflow.indexOf('gh release create'))
-  for (const pattern of ['Flowx-darwin-{arm64,x64}.dmg', 'flowx-cli-darwin-{arm64,x64}.tar.gz']) {
-    assert.ok(publish.includes('dist/release/' + pattern))
-    for (const arch of ['arm64', 'x64']) {
-      const file = pattern.replace('{arm64,x64}', arch)
-      assert.ok(readme.includes('https://github.com/' + repo + '/releases/latest/download/' + file))
-    }
-  }
-  assert.ok(publish.includes('dist/release/Flowx{,-x64}.app.tar.gz{,.sig}'))
-  assert.ok(workflow.includes('bash scripts/verify-macos.sh'))
+test('README download links match the local release allowlist', () => {
+  const readme = script('README.md')
+  assert.equal(new Set(assets).size, 10)
+  const downloads = assets.filter(file => file.startsWith('flowx-cli') || file.endsWith('.dmg'))
+  assert.equal(downloads.length, 4)
+  for (const file of downloads) assert.ok(readme.includes('https://github.com/' + repo + '/releases/latest/download/' + file))
 })
 
 const signatures = { arm64: 'abc\n', x64: 'xyz\n' }
@@ -111,6 +108,101 @@ test('release builds require a public key, signed versions and the stable feed',
   const config = updaterConfig(key)
   assert.equal(config.plugins.updater.pubkey, key)
   assert.equal(config.plugins.updater.requireSignedVersion, true)
-  assert.equal(config.bundle.createUpdaterArtifacts, true)
+  assert.equal(config.bundle.createUpdaterArtifacts, false)
   assert.deepEqual(config.plugins.updater.endpoints, ['https://github.com/wwog/flowx/releases/latest/download/latest.json'])
+})
+
+test('release history paginates through older mandatory releases', async () => {
+  const all = await history(async path => Response.json(path.endsWith('page=1')
+    ? Array(100).fill(release('v1.0.1')) : [release('v1.0.0', marker)]))
+  assert.equal(all.length, 101)
+  assert.equal(releaseManifest('v1.1.0', 'notes', signatures, all).minimumVersion, '1.0.0')
+})
+
+function fakeGitHub() {
+  const candidate = { tag: 'v1.2.3', sha: 'a'.repeat(40), notes: '## Flowx 1.2.3 RC' }
+  const dir = makeTempDir()
+  for (const name of assets) writeFileSync(join(dir, name), name)
+  writeFileSync(join(dir, 'private.p12'), 'must never be uploaded')
+  writeFileSync(join(dir, 'latest.json'), JSON.stringify(releaseManifest(candidate.tag, candidate.notes, signatures, [])))
+  const remote = {
+    head: candidate.sha, tagExists: false, failures: 0, creates: 0, published: false,
+    uploaded: [] as { name: string; digest: string; state: string }[],
+  }
+  let draft: Record<string, unknown> | undefined
+  async function request(path: string, method = 'GET', body?: object) {
+    if (method === 'GET') {
+      if (path === '/commits/main') return Response.json({ sha: remote.head })
+      if (path === '/git/ref/tags/v1.2.3') return new Response(null, { status: remote.tagExists ? 200 : 404 })
+      if (path.startsWith('/releases?')) return Response.json(draft ? [draft] : [])
+      if (path === '/releases/latest') return Response.json(draft)
+      if (path === '/commits/v1.2.3') return Response.json({ sha: candidate.sha })
+    }
+    if (path === '/releases' && method === 'POST') {
+      assert.deepEqual(body, { tag_name: candidate.tag, target_commitish: candidate.sha, name: 'Flowx v1.2.3 RC',
+        body: candidate.notes, draft: true, prerelease: false })
+      remote.creates++
+      draft = { ...body, assets: remote.uploaded, id: 32 }
+      return Response.json(draft)
+    }
+    if (path.startsWith('/releases/32/assets?name=') && method === 'POST') {
+      assert.ok(Buffer.isBuffer(body))
+      if (remote.failures && remote.uploaded.length === 2) {
+        remote.failures--
+        throw new Error('upload interrupted')
+      }
+      const file = { name: path.split('=')[1], state: 'uploaded', digest: 'sha256:' + digest(body) }
+      remote.uploaded.push(file)
+      return Response.json(file)
+    }
+    if (path === '/releases/32' && method === 'PATCH') {
+      assert.deepEqual(remote.uploaded.map(file => file.name), assets)
+      assert.deepEqual(body, { tag_name: candidate.tag, target_commitish: candidate.sha,
+        draft: false, prerelease: false, make_latest: 'true' })
+      remote.published = true
+      draft = { ...draft, ...body }
+      return Response.json(draft)
+    }
+    throw Error('Unexpected request ' + method + ' ' + path)
+  }
+  const hashes = checksums(dir)
+  return { remote, dir, run: () => publish(request, candidate, dir, hashes) }
+}
+
+test('publication stops when local bytes change after verification', async () => {
+  const { remote, dir, run } = fakeGitHub()
+  writeFileSync(join(dir, assets[0]), 'changed')
+  await assert.rejects(run(), /Changed during upload/)
+  assert.equal(remote.uploaded.length, 0)
+  assert.equal(remote.published, false)
+})
+
+test('a failed upload stays private and resumes the exact draft before publishing Latest', async () => {
+  const { remote, run } = fakeGitHub()
+  remote.failures = 1
+  await assert.rejects(run(), /interrupted/)
+  assert.equal(remote.published, false)
+  assert.equal(remote.uploaded.length, 2)
+  await run()
+  assert.equal(remote.published, true)
+  assert.equal(remote.creates, 1)
+  await assert.rejects(run(), /newer/)
+})
+
+test('publication refuses existing tags, mismatched commits and conflicting draft assets', async () => {
+  const { remote, run } = fakeGitHub()
+  const original = remote.head
+  remote.head = 'b'.repeat(40)
+  await assert.rejects(run(), /HEAD/)
+  remote.head = original
+  remote.tagExists = true
+  await assert.rejects(run(), /tag already exists/)
+  assert.equal(remote.creates, 0)
+  remote.tagExists = false
+  remote.failures = 1
+  await assert.rejects(run(), /interrupted/)
+  remote.uploaded[0].digest = 'sha256:wrong'
+  await assert.rejects(run(), /mismatched/)
+  assert.equal(remote.published, false)
+  assert.equal(remote.uploaded.length, 2)
 })

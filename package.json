@@ -13,6 +13,7 @@
     "build:cli": "node scripts/build-cli.ts",
     "tauri": "tauri",
     "build:mac": "tauri build --bundles app",
+    "release:local": "node scripts/release-local.ts",
     "bundle:apps": "node scripts/bundle-apps.ts",
     "build:react-vendor": "node scripts/build-react-vendor.ts",
     "build:agent-markdown": "node scripts/build-agent-markdown.ts",

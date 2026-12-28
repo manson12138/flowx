@@ -14,8 +14,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(target_os = "macos") {
         return Err("Run the release check on macOS".into());
     }
+    let directory =
+        std::path::PathBuf::from(env::args_os().nth(2).ok_or("Pass the release directory")?);
     let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read("dist/release/latest.json")?)?;
+        serde_json::from_slice(&fs::read(directory.join("latest.json"))?)?;
     for (target, arch, archive) in [
         ("darwin-aarch64", "arm64", "Flowx.app.tar.gz"),
         ("darwin-x86_64", "x86_64", "Flowx-x64.app.tar.gz"),
@@ -28,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .target(target)
             .executable_path(bundle.join("Contents/MacOS/flowx"))
             .build()?;
-        let bytes = fs::read(format!("dist/release/{archive}"))?;
+        let bytes = fs::read(directory.join(archive))?;
         let mut mismatch = manifest.clone();
         mismatch["version"] = "0.0.0-test.1".into();
         let wrong = updater

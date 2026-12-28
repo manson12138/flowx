@@ -3,11 +3,11 @@
 set -euo pipefail
 test "$(uname -m)" = arm64
 test "$(node -p process.arch)" = arm64
-work="${RUNNER_TEMP:?}"
+work="${1:?Pass the staging directory}"
 version="$(node -p process.version)"
 name="node-$version-darwin-x64"
 url="https://nodejs.org/dist/$version"
-mkdir -p "$work/node-x64" dist/release
+mkdir -p "$work/node-x64" "$work/output"
 (
   cd "$work/node-x64"
   curl --fail --silent --show-error --retry 3 "$url/SHASUMS256.txt" -o SHASUMS256.txt
@@ -15,19 +15,21 @@ mkdir -p "$work/node-x64" dist/release
   awk -v name="$name.tar.gz" '$2 == name { print }' SHASUMS256.txt | shasum -a 256 -c -
   tar -xzf "$name.tar.gz" "$name/bin/node" "$name/LICENSE"
 )
-node scripts/release.ts config > "$work/release.json"
-for arch in arm64 x64; do
+for arch in x64 arm64; do
   if [[ $arch == arm64 ]]; then
+    mach=arm64
     target=aarch64-apple-darwin
     runtime="$(node -p process.execPath)"
   else
+    mach=x86_64
     target=x86_64-apple-darwin
     runtime="$work/node-x64/$name/bin/node"
   fi
-  FLOWX_NODE_BINARY="$runtime" pnpm tauri build --target "$target" --no-bundle --config "$work/release.json"
+  FLOWX_NODE_BINARY="$runtime" pnpm tauri build --target "$target" --bundles app --config "$work/release.json"
   test "$(dist/cli/bin/node -p 'process.arch + " " + process.version')" = "$arch $version"
   test "$(dist/cli/flowx --version)" = "flowx $(node -p 'require("./package.json").version')"
-  COPYFILE_DISABLE=1 tar -czf "dist/release/flowx-cli-darwin-$arch.tar.gz" -C dist cli
-  test ! -e "$work/cli-$arch"
-  mv dist/cli "$work/cli-$arch"
+  COPYFILE_DISABLE=1 tar -czf "$work/output/flowx-cli-darwin-$arch.tar.gz" -C dist cli
+  mkdir "$work/$arch"
+  ditto "src-tauri/target/$target/release/bundle/macos/Flowx.app" "$work/$arch/Flowx.app"
+  test "$(lipo -archs "$work/$arch/Flowx.app/Contents/MacOS/flowx")" = "$mach"
 done

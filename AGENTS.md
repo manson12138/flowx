@@ -19,6 +19,14 @@
 - rc版本也不会影响这个策略，仅剔除rc后才会考虑数据的迁移，兼容等
 - 发布版本简要明确，写明功能新增变更删减，bug修复，优化性能，重要的部分即可
 
+## 本地发版
+
+- 用户说“发版”“本地发版”或“本地发下一个 RC”时，默认在本机完成双架构打包、桌面签名、Apple 公证和验证，直接发布到 [wwog/flowx Releases](https://github.com/wwog/flowx/releases) 的 Latest。只有明确要求仅构建时才停在本地。详见[发布手册](docs/release.md)。
+- 先运行 `pnpm release:local --check`。提升根 `package.json` 的数字版本并写 `releases/v<版本>.md`，RC 首行写 `## Flowx <版本> RC`，仍发布到 Latest。默认普通更新，按需明确启用强制更新。
+- 发版提交包含 `[skip ci]`，只用 `git push --no-follow-tags origin HEAD:refs/heads/main` 同步发布提交。不要创建或推送 Git 标签，不要启动 GitHub Actions。GitHub 在发布 Release 时按目标提交自动生成必需的远端标签。
+- 工作区干净且 HEAD 与远端 main 一致后执行 `pnpm release:local`。仅构建用 `--build-only`。已验证产物续传用 `--resume`，已公开的 Latest 复核用 `--verify`。禁止覆盖已有版本。完成后报告发布链接和校验结果。
+- 签名证书仅放在已忽略的 `signing-local/Flowx.p12`，更新密钥保存在 `~/.config/flowx/`，密码和 `Flowx-Notary` 配置保存在本机钥匙串。禁止提交或输出凭据。签名或公证失败时停止发布，不降级到临时签名。
+
 ## 插件存储
 
 - 插件的业务数据、配置、偏好、草稿及持久缓存统一由运行时保存。禁止使用 localStorage、sessionStorage、IndexedDB、Cookie、Cache API 等浏览器持久化机制，禁止按浏览器、窗口或端口分库存储。

@@ -166,6 +166,8 @@ MCP 工具的完整参数和文件修改差异只在本机审批面板展示。�
 
 如果直链暂不可用，请从[最新发布页](https://github.com/wwog/flowx/releases/latest)的 **Assets** 里选择桌面版（`.dmg`）或服务版（`flowx-cli-*.tar.gz`）。两版共用本机数据。
 
+维护者使用 `pnpm release:local` 在 Mac 上打包两个架构、签名并公证桌面应用，验证通过后直接发布到 GitHub Releases。详见[本地发版手册](docs/release.md)。
+
 | 版本 | 下载文件 | 启动方式 |
 | --- | --- | --- |
 | **桌面版** · 日常使用 | `Flowx-darwin-arm64.dmg` 或 `Flowx-darwin-x64.dmg` | 打开镜像，把 Flowx 拖入「应用程序」后打开。若附带「安装说明.txt」，请先阅读。 |

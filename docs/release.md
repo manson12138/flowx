@@ -2,81 +2,51 @@
 
 桌面版和独立 CLI 支持 macOS 14 及以上的 Apple Silicon 和 Intel Mac。桌面版使用 [GitHub Releases](https://github.com/wwog/flowx/releases) 的 Latest 发布。RC 与后续版本共用这一更新渠道。独立 CLI 以单独的压缩包交付，需手动替换程序目录。两种程序的数据目录均在安装目录以外。
 
-## 首次发版前
+## 本地发版
 
-1. 在受信任的 Mac 上安装依赖后生成一对专用于更新的签名密钥。按提示设置密码，离线备份私钥和密码。不要提交密钥文件。
+在 Apple Silicon Mac 上运行 [`pnpm release:local`](../scripts/release-local.ts)。命令会在验证完成后**直接公开发布**。本地发版不需要 GitHub Runner。
 
-   ```sh
-   mkdir -p ~/.config/flowx
-   pnpm tauri signer generate -w ~/.config/flowx/updater.key
-   ```
+### 发布机准备
 
-2. 在 GitHub 仓库设置里创建 `release` 环境，按下表配置。建议限制环境仅允许受保护的 `v*` 标签，并为发版设置审核人。公钥会写入应用，每次发版都要使用同一对密钥。丢失私钥后，已安装的客户端无法验证新密钥签出的版本。
-
-| GitHub 类型 | 名称 | 内容 |
-| --- | --- | --- |
-| Variable | `TAURI_UPDATER_PUBLIC_KEY` | `updater.key.pub` 的完整内容 |
-| Secret | `TAURI_SIGNING_PRIVATE_KEY` | `updater.key` 的完整内容 |
-| Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成密钥时设置的密码 |
-
-3. 如需 Developer ID 签名和 Apple 公证，在同一环境配置 `APPLE_CERTIFICATE`（Base64 编码的 Developer ID Application 证书及私钥的 P12 文件）、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`（完整身份名称）、`APPLE_ID`、`APPLE_PASSWORD`（应用专用密码）和 `APPLE_TEAM_ID`。未配置 Apple 凭据时，CI 会明确警告并使用本地临时签名，macOS 可能阻止用户首次打开。更新包签名始终必需。对外分发前应完成 Apple 签名和公证，并在另一台 Mac 上验证首次启动。
-
-详见[官方更新器说明](https://v2.tauri.app/plugin/updater/)和 [macOS 签名说明](https://v2.tauri.app/distribute/sign/macos/)。
-
-P12 应保存在仓库外，密码单独存入钥匙串。Base64 只能编码，不能保密。通过 GitHub 的 `release` 环境 Secrets 传递凭据，不要写入仓库变量、构建日志或发布附件。公开发行包的签名中可以查看开发者名称和团队 ID。如果私钥和密码曾一起进入版本历史，重新导出 P12 不能使旧副本失效，应更换证书和相关凭据。
-
-## 临时签名版首次安装
-
-未配置 Apple 凭据时，发布任务用 [独立打包脚本](../scripts/dmg/build.py) 生成带中文指引的 DMG。脚本会只读挂载成品，检查应用签名、应用程序快捷方式、安装说明、背景和图标位置。配置齐全时，发布任务沿用签名和公证流程，安装窗口不显示临时签名提示。
-
-将 Flowx 拖入「应用程序」，复制完成后从「应用程序」打开。若提示「Apple 无法验证」，点「完成」。仅在确认 DMG 来自官方发布页、SHA-256 与对应版本的 `SHA256SUMS` 一致后，才从镜像中的「安装说明.txt」复制以下命令到终端执行。命令先检查签名完整性，再移除这份应用的下载隔离标记并启动 Flowx。临时签名无法证明开发者身份。
+- 安装 Xcode 工具、Rosetta、arm64 Node.js ≥26、仓库指定的 pnpm、Rust、OpenSSL 和 uv。运行 `rustup target add aarch64-apple-darwin x86_64-apple-darwin` 和 `pnpm install --frozen-lockfile`。
+- 将包含 Developer ID Application 证书与私钥的 P12 保存在 `signing-local/Flowx.p12`，文件权限设为 `600`。目录已被 Git 忽略。使用「钥匙串访问」将 P12 密码保存为通用密码，服务名为 `Flowx-Developer-ID-P12`。
+- 沿用现有的 `~/.config/flowx/updater.key` 和 `updater.key.pub`，私钥密码对应钥匙串服务 `app.flowx.desktop.updater`。离线备份密钥和密码。公钥内嵌在已安装的客户端中，更换密钥会中断更新。
+- Apple 公证使用登录钥匙串中的 `Flowx-Notary`。新机器用下方命令交互配置。GitHub API 从 Git 的 HTTPS 凭据助手获取对 `wwog/flowx` 有 Contents 写权限的凭据。不要把任何密码、私钥或令牌写入仓库、日志或附件。
 
 ```sh
-codesign --verify --deep --strict /Applications/Flowx.app && xattr -d com.apple.quarantine /Applications/Flowx.app && open /Applications/Flowx.app
+xcrun notarytool store-credentials Flowx-Notary --keychain "$HOME/Library/Keychains/login.keychain-db"
 ```
 
-若签名校验失败，或系统提示应用已损坏或会损坏电脑，请停止安装。也可使用[系统提供的单个应用授权入口](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)，该入口在尝试打开后的一小时内可用。
+### 发布步骤
 
-## 准备发布
-
-1. 更新根目录 `package.json` 的 `version`。桌面应用和 CLI 都使用这个版本。稳定版标签采用 `v主版本.次版本.修订号`，必须高于已发布的稳定版。修复问题提升修订号，兼容的新功能提升次版本，破坏兼容性的变化提升主版本。版本号本身不触发强制更新。
-2. 新建对应的发布说明，例如 [releases/v0.1.0.md](../releases/v0.1.0.md)，写明变化、兼容性、数据备份和必要的操作。普通发布无需添加标记。候选版将说明首行写成 `## Flowx 0.1.0 RC`（版本号与标签一致），CI 生成标题 `Flowx v0.1.0 RC`。RC 仅作展示，发布到 Latest，不勾选 GitHub 的 Pre-release。标签仍是 `v0.1.0`，应用和清单版本仍是 `0.1.0`。下一次发布须提升版本号，例如 `v0.1.1`。候选阶段不保证数据兼容，更新前请备份。
-3. 只在旧版无法继续安全运行时启用强制更新，例如严重数据损坏风险或服务端已停止支持旧协议。在说明末尾空一行，单独放置下方注释。不要带缩进或 Markdown 代码围栏。
-
-```html
-<!-- flowx:force-update:v1:73b91c4e -->
-```
-
-标记来自[固定标记文件](../releases/force-marker.txt)。GitHub 渲染说明时会[隐藏 HTML 注释](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#hiding-content-with-comments)，桌面弹窗也会移除它。原始 Markdown 和 API 返回值中仍可读取，标记不含秘密。
-
-4. 运行检查，提交变更，等待主分支 CI 通过。
+1. 运行 `pnpm release:local --check`，检查本机工具、凭据、公证访问和仓库权限，并对照本地版本与 GitHub Latest。这个命令不会打包或发布。
+2. 提升根目录 `package.json` 的数字版本号，须高于已公开的所有正式渠道版本。新建 `releases/v<版本>.md`，简述重要变更、修复和必要操作。例如候选版 `0.1.16` 的首行写 `## Flowx 0.1.16 RC`，发布标题为 `Flowx v0.1.16 RC`。RC 仍设为 Latest，关闭 Pre-release。候选阶段更新前请备份数据。
+3. 默认普通更新。仅在旧版无法继续安全运行时，将 [force-marker.txt](../releases/force-marker.txt) 的原文单独放在说明末尾一行。脚本分页读取历史发布说明，在清单中保留最高强制版本。
+4. 核对待提交的代码、版本和说明，完成本地测试。发版提交消息带 [`[skip ci]`](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)。只同步主分支，确保工作区干净且 HEAD 与远端 main 相同。已同步时跳过 push。
 
 ```sh
-node scripts/release.ts check
-pnpm typecheck
-pnpm test
-cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+git push --no-follow-tags origin HEAD:refs/heads/main
+pnpm release:local
 ```
 
-5. 确认当前提交就是待发布提交，再创建并推送版本标签。以下命令会触发正式发布。
+脚本不执行 Git 提交、推送或打标签操作。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases#create-a-release) 要求提供 `tag_name`，发布时由 GitHub 针对已验证的提交 SHA 自动生成远端 `v<版本>` 标签。仓库没有标签触发的发布工作流。[普通 CI](../.github/workflows/ci.yml) 仍用于日常主分支、PR 和手动检查。
 
-```sh
-tag="v$(node --print "require('./package.json').version")"
-git tag -a "$tag" -m "Flowx $tag"
-git push origin "$tag"
-```
+### 分步执行与恢复
 
-## CI 与交付
+| 命令 | 效果 |
+| --- | --- |
+| `pnpm release:local --build-only` | 按相同的待发版提交和版本要求检查、构建、签名、提交 Apple 公证并验证。保留本地产物，不创建 GitHub 草稿 |
+| `pnpm release:local --resume` | 使用已验证产物创建或继续同一份草稿，跳过哈希一致的附件，补齐后公开发布 |
+| `pnpm release:local --verify` | 复核当前版本的本地文件、远端 Latest、发布提交和公开下载，不修改远端 |
 
-[Flowx Tests](../.github/workflows/ci.yml) 在主分支推送、PR 和手动运行时使用 Ubuntu 做类型检查、Node 测试和 Rust 格式检查。此流程没有桌面构建、签名或发布步骤。两个流程均使用 Node 26、仓库指定的 pnpm 和冻结的依赖锁文件。
+验证通过的产物放在 `dist/release/v<版本>/`，旁边的 `v<版本>.verified.json` 记录提交和各附件的 SHA-256。上传中断时保留两者。提交、草稿说明或附件不匹配时停止发布并排查，禁止覆盖。若在公开阶段断线，先检查发布页，已公开就用 `--verify`。若尚未生成验证记录，修复构建或公证错误后重新运行发版命令。开发自测可运行 `pnpm build:mac`，该命令只做临时签名。
 
-只有向原仓库推送 `v主版本.次版本.修订号` 标签才触发 [Flowx Desktop and CLI Release](../.github/workflows/release.yml)。标签不会再触发 Flowx Tests。发布任务在同一台 macOS arm64 运行器上校验版本、运行完整测试（含 macOS CLI 和桌面测试）、打包并发布两个架构。先推主分支再推标签时，Actions 列表会分别显示测试和发布两条记录。
+## 验证与交付
 
-[双架构构建脚本](../scripts/build-macos.sh) 在 Apple Silicon 上使用 Rust 的 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 两个目标。安装 Intel 目标需运行 `rustup target add x86_64-apple-darwin`。脚本下载与本机相同版本的官方 x64 Node，核验 SHA-256 并按目标分别嵌入运行时及其许可证。编译后暂存两份 CLI，签名和封装时各取对应目录。运行 Intel 测试需要 Rosetta。CI 从历次已发布的稳定版说明中查找最高强制版本，生成更新清单。发布前用相同公钥对两套签名分别确认错误版本会被拒绝，再将两个真实更新包安装到不同临时目录，检查应用签名及应用和内置 Node 的架构。
-
-配置 Apple 凭据时，发布任务先编译桌面程序，再在临时钥匙串中核对 Developer ID 和团队，签署待嵌入的 Node 并为其启用 JIT 权限。仅 Intel 版内置 Node 额外启用 `allow-unsigned-executable-memory`，供 V8 初始化代码区。每次签名后都先启动 Node 并核对架构，再由 `tauri bundle` 使用同一个钥匙串签署应用并公证，避免重新构建 CLI 覆盖已签名的文件。签名步骤退出时删除临时钥匙串，失败时只报告所在阶段。CI 会检查 Gatekeeper，并在 DMG 和更新包中分别验证应用公证票据、应用与 Node 的签名团队、时间戳和强化运行时。独立 CLI 压缩包不在这次桌面公证范围内。
-
-[发行包测试](../tests/cli-build.test.ts) 分别启动独立 CLI、从 DMG 复制的应用和从更新包解压的应用所带的主机。每份使用独立的空数据目录，不提供 OAuth 环境变量，并检查包内没有私有 OAuth 凭据。测试通过本机 HTTPS 服务模拟 Jira，验证默认令牌入口、绑定和重启后恢复的账户，同时检查版本、插件预检、工作台、JS 工作线程和运行记录。任一产物未通过，发布流程就会在创建公开 Release 前停止。
+1. 脚本依次运行类型检查、Node 全量测试、Rust 格式检查和全目标测试。[双架构构建脚本](../scripts/build-macos.sh) 核对 Intel Node 的版本和 SHA-256，按架构分别封装 CLI 和应用，Intel 测试使用 Rosetta。
+2. [签名脚本](../scripts/sign-macos-cli.sh) 将 P12 导入临时钥匙串，先签内置 Node 再签应用。仅 Node 启用 JIT，Intel Node 额外启用 `allow-unsigned-executable-memory`。两份应用通过 Apple 公证、附加票据并通过 Gatekeeper 后才制作 DMG 与更新包。独立 CLI 压缩包不在桌面公证范围内。
+3. 对最终更新包签名并绑定版本，生成 `latest.json` 和 `SHA256SUMS`。[更新验证器](../src-tauri/examples/verify-release.rs) 确认错误版本会被拒绝，并在临时目录安装两份真实更新包。[发行包测试](../tests/cli-build.test.ts) 检查两个架构的独立 CLI、DMG 和更新包，覆盖公证票据、签名、首次启动、Jira 令牌绑定和重启恢复。
+4. [发布脚本](../scripts/github-release.ts) 只上传下表中的 10 个文件。所有附件的远端 SHA-256、草稿信息和目标提交一致后才公开。发布后再次核对 Latest、提交和全部附件摘要，匿名下载 `latest.json` 和 `SHA256SUMS` 并与本地逐字节比较。
 
 桌面安装包和独立 CLI 使用固定文件名。README 通过 [GitHub 最新发布附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)跟随 Latest。版本由发布标签区分，下载后请对照同一版本的 `SHA256SUMS` 校验。
 

@@ -1805,6 +1805,14 @@ test('branching keeps only the selected prefix and starts a separate native conv
   const inherited = (await json(host, nestedPath)).turns[1]
   assert.equal((await api(host, nestedPath + '/tool-image', { turn: inherited.id, item: 'paint', index: 0 })).status, 200)
   assert.equal((await json(host, path)).turns.length, 3)
+  // Reverting the original native thread would remove the only copy of "ref".
+  const originalEdit = await json(host, path + '/edit-message', { turn: photo.id, after: later.id, text: 'show-history' })
+  const original = await until(host, chat, s => s.turns.at(-1)?.id === originalEdit.turn && s.turns.at(-1)?.status === 'completed')
+  assert.deepEqual(JSON.parse(original.turns.at(-1).items.at(-1).text), context.slice(0, 2))
+  assert.equal((await api(host, path + '/tool-image', { turn: photo.id, item: 'ref', index: 0 })).status, 404)
+  const retained = await api(host, nestedPath + '/tool-image', { turn: inherited.id, item: 'ref', index: 0 })
+  assert.equal(retained.status, 200)
+  assert.equal(Buffer.from(await retained.arrayBuffer()).toString('base64'), png)
 })
 
 test('branches follow the registered Agent and its history capability without copying grants or full access', async t => {

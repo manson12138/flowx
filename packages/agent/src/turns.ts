@@ -28,6 +28,7 @@ interface Active {
 }
 
 export interface TurnOptions {
+  manualMode?: string
   edit?: { turn: string; session?: string }
   recordPosition?: boolean
   files?: Attachment[]
@@ -84,7 +85,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     for (const project of projects) dispatch(project, limit)
   }
 
-  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; manualMode?: string; clearSession?: boolean },
+  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; clearSession?: boolean },
     execute: (turn: Turn, sink: TurnSink) => Promise<void>) {
     const { origin } = options
     const done = Promise.withResolvers<void>()

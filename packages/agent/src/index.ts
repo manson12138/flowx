@@ -696,9 +696,7 @@ export function apply(ctx: Context, raw: unknown) {
     return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
       recordPosition: input.projectChat && agent.projectEdits,
       clearSession: !!origin && agent.projectSessions,
-      workflowApproval: remote ? (turn, prompt) => routeApproval(remote, turn, prompt) : undefined,
-      // A node grant must never elevate a manual follow-up in the same chat.
-      manualMode: origin && input.policy === 'full-access' ? agent.modes[0].id : undefined }, execute)
+      workflowApproval: remote ? (turn, prompt) => routeApproval(remote, turn, prompt) : undefined }, execute)
 
     async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
@@ -874,7 +872,11 @@ export function apply(ctx: Context, raw: unknown) {
     if (!value) mkdirSync(cwd, { recursive: true })
     if (directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
     if (options.edit || existing?.mode !== mode) grants.delete(entry.id)
-    return run(entry, agent, { ...options, origin }, {
+    // A workflow's reviewer or full-access grant must not elevate manual follow-ups.
+    const previousMode = options.origin && existing && agent.modes.find(m => m.id === existing.mode)
+    const manualMode = previousMode?.policy === 'ask' && permission.policy !== 'ask' ? previousMode.id
+      : origin && permission.policy === 'full-access' ? agent.modes[0].id : undefined
+    return run(entry, agent, { ...options, origin, manualMode }, {
       projectChat: projectChat || undefined,
       editSession: options.edit?.session,
       session: resume ? existing?.session ?? undefined : undefined,

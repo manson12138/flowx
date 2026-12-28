@@ -167,6 +167,13 @@ test('the Codex reviewer can be switched for one workflow invocation without cha
   const resumed = await agents.call(input, { ...origin, runId: 'resume' }, signal())
   assert.equal(resumed.chat, manual.chat)
   assert.equal(resumed.text, 'auto_review')
+  assert.equal((await read(h)).chats.find((c: { id: string }) => c.id === manual.chat).mode, 'ask')
+  const followup = await read(h, '/turns', { chat: manual.chat, provider: 'codex', text: 'reviewer', model: 'test', effort: 'high' })
+  const answer = await waitFor(async () => {
+    const last = (await read(h, '/chats/' + manual.chat)).turns.at(-1)
+    return last.id === followup.turn && last.status === 'completed' && last
+  })
+  assert.equal(answer.items.at(-1).text, 'user')
   definitions.saveGraph({ id: 'weather', nodes: [{ id: 'step', type: 'agent.call', config: {
     text: 'weather-approval', mode: 'ask', model: 'test', effort: 'high', approvalChat: id,
   } }], edges: [] })

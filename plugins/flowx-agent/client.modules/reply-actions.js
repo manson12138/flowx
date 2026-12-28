@@ -23,6 +23,7 @@ function* chunks(text) {
 
 // Speech synthesis has a single queue per window, shared by all providers.
 let playback
+const noVoice = '未找到匹配的本地语音，请检查系统语音设置后重试'
 
 function ReadAloud({ visit, fail }) {
   const [status, setStatus] = useState('idle')
@@ -45,7 +46,7 @@ function ReadAloud({ visit, fail }) {
     const speech = window.speechSynthesis
     const text = spokenText(e.currentTarget)
     if (!text) return fail('未能朗读此回复')
-    fail(previous => previous === '未能朗读此回复' ? '' : previous)
+    fail(previous => previous === '未能朗读此回复' || previous === noVoice ? '' : previous)
     const parts = chunks(text)
     const language = /\p{Script=Han}/u.test(text) ? 'zh-CN' : document.documentElement.lang || window.navigator.language
     function finish() {
@@ -66,10 +67,18 @@ function ReadAloud({ visit, fail }) {
       const part = parts.next()
       if (part.done) return finish()
       try {
+        // The browser's default voice can send the reply to a remote service.
+        const locale = language.replace('_', '-').toLowerCase()
+        const voices = speech.getVoices?.().filter(v => v.localService) ?? []
+        const local = voices.find(v => v.lang.replace('_', '-').toLowerCase() === locale)
+          ?? voices.find(v => v.lang.toLowerCase().split(/[-_]/)[0] === locale.split('-')[0])
+        if (!local) {
+          finish()
+          return fail(noVoice)
+        }
         const utterance = new window.SpeechSynthesisUtterance(part.value)
-        utterance.lang = language
-        const local = speech.getVoices?.().find(v => v.localService && v.lang.replace('_', '-') === language)
-        if (local) utterance.voice = local
+        utterance.lang = local.lang.replace('_', '-')
+        utterance.voice = local
         utterance.onstart = () => { if (playback === stop) setStatus('playing') }
         utterance.onend = next
         utterance.onerror = error

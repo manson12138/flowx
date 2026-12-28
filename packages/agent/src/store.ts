@@ -119,6 +119,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     CREATE TABLE IF NOT EXISTS agent_branch_turns (
       turn TEXT PRIMARY KEY REFERENCES agent_turns(id), source TEXT NOT NULL REFERENCES agent_turns(id)
     );
+    CREATE INDEX IF NOT EXISTS agent_branch_source ON agent_branch_turns(source);
     CREATE TEMP VIEW IF NOT EXISTS agent_current_turns AS
       SELECT t.rowid AS position,t.*,coalesce(b.source,t.id) AS source_turn
       FROM agent_turns t LEFT JOIN agent_branch_turns b ON b.turn=t.id
@@ -340,7 +341,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     editInput(chat: string, turn: string) {
       // A workflow step and its run link must never disappear through a chat edit.
-      const row = db.prepare(`SELECT input, (SELECT session FROM agent_turn_sessions WHERE turn=t.id) AS session
+      // Branches share a prefix. Reverting any shared turn would also erase
+      // provider-only images needed by its descendants. Replay text instead.
+      const row = db.prepare(`SELECT input, (SELECT session FROM agent_turn_sessions WHERE turn=t.id
+          AND NOT EXISTS (SELECT 1 FROM agent_branch_turns WHERE source=t.id)) AS session
         FROM agent_current_turns t WHERE chat=? AND id=?
         AND NOT EXISTS (SELECT 1 FROM agent_workflow_turns w JOIN agent_turns a ON a.id=w.turn
           WHERE a.chat=t.chat AND a.rowid>=t.position)`).get(chat, turn)

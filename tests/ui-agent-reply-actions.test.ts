@@ -76,8 +76,14 @@ test('reply actions read only the answer, stop across chats and branch from the 
   const feed = find('.ag-messages')!
   feed.scrollTop = 96
   const play = first.querySelector<HTMLButtonElement>(label('朗读'))!
+  voice.localService = false
+  play.click()
+  assert.equal(spoken.length, 0, 'Do not send reply text to a network voice')
+  assert.match((await wait('.ag-error')).textContent!, /本地语音/)
+  voice.localService = true
   play.click()
   await wait(label('正在加载音频…'))
+  assert.equal(find('.ag-error'), null)
   assert.equal(spoken[0].text, '夏天。 院子。')
   assert.equal(spoken[0].voice, voice)
   spoken[0].onstart()

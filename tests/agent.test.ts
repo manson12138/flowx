@@ -5,7 +5,7 @@ import test, { type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { channelDialog } from '../packages/agent/src/channel-dialog.ts'
-import { reverse } from '../packages/agent-codex/src/events.ts'
+import { transcript, reverse } from '../packages/agent-codex/src/events.ts'
 import { storeDetails } from '../packages/agent/src/tool-images.ts'
 import { LocalBlobStore } from '../packages/blobs/src/index.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
@@ -1162,6 +1162,56 @@ test('Codex discovers and calls read-only runtime MCP tools on new and resumed t
     assert.equal(turns[i].status, 'completed', JSON.stringify(turns[i]))
     assert.match(JSON.stringify(turns[i].items), /读取 Flowx 资料/)
   }
+})
+
+test('Codex keeps the final turn diff out of message text and scopes previews to the stored turn', async t => {
+  const config = options()
+  let host = await startExampleHost(config)
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'file changes' })
+  const path = '/chats/' + chat + '/file-preview'
+  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  assert.deepEqual(turns[0].changes, [
+    { path: 'src/main.ts', added: 2, removed: 2 }, { path: 'old file.txt', added: 0, removed: 1 },
+  ])
+  assert.doesNotMatch(JSON.stringify(turns[0]), /const x|temporary/)
+  const preview = await json(host, path, { turn, index: 0 })
+  assert.deepEqual(preview.lines, [
+    ['gap', 135], [' ', 136, 'three'], ['+', 137, 'const x = 42'], [' ', 138, 'four'],
+    ['gap', 10], [' ', 149, 'start'], ['-', 149, 'first'], ['-', 150, 'second'], ['+', 150, 'last'],
+  ])
+  assert.deepEqual((await json(host, path, { turn, index: 1 })).lines, [['-', 1, 'removed']])
+  assert.equal((await api(host, path, { turn, index: 2 })).status, 404)
+  assert.equal((await api(host, path, { turn, index: '../file' })).status, 400)
+  const other = await json(host, '/turns', { ...prompt, project, text: 'reverted' })
+  const reverted = await until(host, other.chat, s => s.turns[0].status === 'completed')
+  assert.equal(reverted.turns[0].changes, undefined)
+  assert.equal((await api(host, '/chats/' + other.chat + '/file-preview', { turn, index: 0 })).status, 404)
+  await host.host.stop()
+  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  assert.deepEqual(await json(host, path, { turn, index: 0 }), preview)
+  await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
+  const next = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.doesNotMatch(JSON.stringify(next.turns[1]), /src\/main|const x/)
+})
+
+test('Codex file events without an aggregate diff count completed edits once and limit preview size', () => {
+  const { changes, record } = transcript({ signal: new AbortController().signal, item() {}, session() {}, async ask() { assert.fail() } })
+  const edits = [
+    { path: '/work/new.ts', kind: { type: 'add' }, diff: '+one\n\nthree\n' },
+    { path: 'old.ts', kind: { type: 'update', move_path: '/work/moved.ts' }, diff: '@@ -1 +1 @@\n-a\n+b' },
+    { path: 'file.txt', kind: { type: 'delete' }, diff: 'gone\n'.repeat(500) },
+  ]
+  const item = { type: 'fileChange', id: 'edits', changes: edits }
+  record({ method: 'item/fileChange/patchUpdated', params: { itemId: 'edits', changes: edits } })
+  record({ method: 'item/completed', params: { item: { ...item, id: 'declined', status: 'declined' } } })
+  assert.deepEqual(changes('/work'), [])
+  for (let i = 0; i < 2; i++) record({ method: 'item/completed', params: { item } })
+  const files = changes('/work')
+  assert.deepEqual(files.map(f => [f.path, f.added, f.removed]), [['new.ts', 3, 0], ['moved.ts', 1, 1], ['file.txt', 0, 500]])
+  assert.equal(files[2].preview.truncated, true)
+  assert.equal(files[2].preview.lines.length, 400)
 })
 
 test('Codex tool details stay out of chat snapshots and can be read by chat, turn and call after restart', async t => {

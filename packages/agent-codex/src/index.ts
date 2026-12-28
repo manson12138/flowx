@@ -53,7 +53,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
   const { signal } = sink
   const done = Promise.withResolvers<Payload | Error>()
   const approvals = new Map<string | number, AbortController>()
-  const { record, items } = transcript(sink, input.mcp)
+  const { record, items, changes } = transcript(sink, input.mcp)
   let threadId: string | undefined
   let turnId: string | undefined
   let timeout: NodeJS.Timeout | undefined
@@ -197,6 +197,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     for (const request of approvals.values()) request.abort()
     if (unlisten) {
       unlisten()
+      sink.changes?.(changes(input.cwd))
       // Never resume a loaded thread with the previous turn's MCP credentials.
       const result = await rpc.call('thread/unsubscribe', { threadId }, 2500).catch(() => undefined)
       if (result?.status !== 'unsubscribed') rpc.retire(new Error('Codex 未释放线程，请重试'))

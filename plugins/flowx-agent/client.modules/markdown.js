@@ -116,16 +116,16 @@ function numberedCode(nodes) {
   return [marker(), spans(nodes)]
 }
 
-function highlight(text, info) {
+export function codeTokens(text, info) {
   const name = info?.split(/\s+/, 1)[0].toLowerCase()
   // The shell grammar expects terminal prompts. Most shell fences contain scripts.
   const language = name === 'shell' && !/^\s*\$ /m.test(text) ? 'bash' : name
   if (language && syntax.registered(language)) {
     try {
-      return numberedCode(syntax.highlight(language, text).children)
-    } catch { /* Fall back to numbered plain text. */ }
+      return syntax.highlight(language, text).children
+    } catch { /* Fall back to plain text. */ }
   }
-  return numberedCode([{ type: 'text', value: text }])
+  return [{ type: 'text', value: text }]
 }
 
 const previewLines = 12
@@ -167,7 +167,7 @@ const CodeBlock = memo(function CodeBlock({ text, lang }) {
 
 function CodeContent({ id, text, language, count, cutoff, end, folded }) {
   const visible = text.slice(0, folded ? cutoff : end)
-  const content = useMemo(() => highlight(visible, language), [visible, language])
+  const content = useMemo(() => numberedCode(codeTokens(visible, language)), [visible, language])
   const digits = Math.max(2, String(folded ? previewLines : count).length)
   return h('pre', { id, className: count > previewLines && !folded ? 'ag-code-expanded' : undefined },
       h('code', { style: { '--ag-digits': digits } }, content, !folded && text.slice(end)))

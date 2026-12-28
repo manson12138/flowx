@@ -2,6 +2,8 @@ import { themePalette } from '@flowx/client-modules/ui'
 
 export const css = `
 ${themePalette({
+  'agent-added': ['#009538', 'var(--fx-green)'],
+  'agent-removed': ['#cf2722', 'var(--fx-red)'],
   'agent-effort': ['#bdbec2', '#848795'],
   'agent-user': ['#f4f4f4', 'var(--fx-panel-2)'],
   'agent-step-hover': ['#000', 'var(--fx-ink)'],
@@ -195,6 +197,41 @@ ${themePalette({
 .ag-workflow-message .fx-media-grid button.fx-media-thumb { width:min(144px,100%); aspect-ratio:1; flex:none }
 .ag-workflow-message .fx-media-thumb img { object-fit:cover }
 .ag-workflow-file { display:flex; align-items:center; gap:5px }
+.ag-changes { margin-top:14px; border:1px solid var(--ag-line); border-radius:11px; font-size:14px; line-height:21px; font-weight:400 }
+.ag-changes-head,.ag-diff-head { display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--ag-line) }
+.ag-changes-head { padding:12px; font-weight:500 }
+.ag-changes-head svg { box-sizing:content-box; padding:9px; border-radius:10px; background:var(--fx-agent-panel); color:var(--fx-muted) }
+.ag-change-stats { display:flex; flex:none; gap:5px; font-weight:400; font-variant-numeric:tabular-nums }
+.ag-changes-head .ag-change-stats { font-size:13px }
+.ag-change-stats span:first-child,.ag-diff-line[data-sign="+"] { --change:var(--fx-agent-added) }
+.ag-change-stats span:last-child,.ag-diff-line[data-sign="-"] { --change:var(--fx-agent-removed) }
+.ag-change-stats span { color:var(--change) }
+.fx-agent :is(.ag-change-row,.ag-change-more) { display:flex; width:100%; height:36px; padding:0 12px; font-size:inherit; justify-content:start }
+.fx-agent .ag-change-row { justify-content:space-between; border-radius:6px }
+.fx-agent button.ag-change-row:not(:disabled):hover { background:transparent }
+.ag-change-path { min-width:0; display:flex }
+.ag-change-path span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.ag-change-path span:first-child { color:var(--fx-muted) }
+.ag-change-path span:last-child { flex:none; max-width:100% }
+.ag-diff-head > span:first-child { overflow-wrap:anywhere; max-height:4.5em; overflow:auto }
+.ag-change-more[aria-expanded=true] svg { transform:rotate(-90deg) }
+.ag-diff {
+  display:flex; flex-direction:column; position:fixed; inset:auto; margin:0; padding:0; overflow:hidden;
+  border:1px solid var(--ag-line); border-radius:13px; background:var(--fx-card); color:var(--ag-ink);
+  box-shadow:0 8px 18px var(--fx-shadow),0 2px 5px var(--fx-shadow); font-size:14px; user-select:text;
+}
+.ag-diff-head { justify-content:space-between; flex:none; padding:7px 16px }
+.ag-diff-body { overflow:auto; overscroll-behavior:contain; tab-size:4; font:12px/22px var(--fx-mono); color:var(--ag-label) }
+.ag-diff-gap,.ag-diff-note { position:sticky; left:8px; margin-inline:8px; padding:6px 8px; font:12px/20px var(--fx-sans); color:var(--ag-label) }
+.ag-diff-gap { background:var(--fx-agent-panel); border-radius:6px }
+.ag-diff-line { display:flex; min-width:100%; width:max-content; background:var(--line-bg); --line-bg:var(--fx-card) }
+.ag-diff-line:not([data-sign=" "]) { --line-bg:color-mix(in srgb,var(--change) 10%,var(--fx-card)) }
+.ag-diff-num {
+  position:sticky; left:0; flex:none; min-width:52px; padding:0 8px; text-align:right; user-select:none;
+  border-left:4px solid var(--change,transparent); border-right:2px solid var(--fx-card); background:var(--line-bg); color:var(--change,inherit);
+}
+.ag-diff-line code { font:inherit; white-space:pre; padding-inline:8px 14px }
+.ag-diff-line mark { background:color-mix(in srgb,var(--change) 14%,transparent); color:inherit; border-radius:2px }
 .ag-message { margin:14px 0 }
 .ag-message:last-child { margin-bottom:0 }
 /* Reserve the space used by the streaming status when the reply finishes. */
@@ -237,12 +274,12 @@ ${themePalette({
   padding-inline-end:1.5ch; text-align:end; color:var(--fx-muted); pointer-events:none;
 }
 .ag-md pre [data-line]::before { content:attr(data-line); user-select:none }
-.ag-md pre :is(.hljs-comment,.hljs-quote,.hljs-meta) { color:var(--fx-muted) }
-.ag-md pre :is(.hljs-keyword,.hljs-name,.hljs-selector-tag,.hljs-deletion) { color:var(--fx-red) }
-.ag-md pre :is(.hljs-title,.hljs-built_in,.hljs-type,.hljs-section,.hljs-selector-class) { color:var(--fx-purple) }
-.ag-md pre :is(.hljs-string,.hljs-regexp,.hljs-link,.hljs-addition,.hljs-bullet) { color:var(--fx-green) }
-.ag-md pre :is(.hljs-number,.hljs-literal,.hljs-symbol,.hljs-variable,.hljs-template-variable) { color:var(--fx-amber) }
-.ag-md pre :is(.hljs-attr,.hljs-attribute,.hljs-property,.hljs-selector-id,.hljs-doctag) { color:var(--fx-blue) }
+:is(.ag-md pre,.ag-diff-line) :is(.hljs-comment,.hljs-quote,.hljs-meta) { color:var(--fx-muted) }
+:is(.ag-md pre,.ag-diff-line) :is(.hljs-keyword,.hljs-name,.hljs-selector-tag,.hljs-deletion) { color:var(--fx-red) }
+:is(.ag-md pre,.ag-diff-line) :is(.hljs-title,.hljs-built_in,.hljs-type,.hljs-section,.hljs-selector-class) { color:var(--fx-purple) }
+:is(.ag-md pre,.ag-diff-line) :is(.hljs-string,.hljs-regexp,.hljs-link,.hljs-addition,.hljs-bullet) { color:var(--fx-green) }
+:is(.ag-md pre,.ag-diff-line) :is(.hljs-number,.hljs-literal,.hljs-symbol,.hljs-variable,.hljs-template-variable) { color:var(--fx-amber) }
+:is(.ag-md pre,.ag-diff-line) :is(.hljs-attr,.hljs-attribute,.hljs-property,.hljs-selector-id,.hljs-doctag) { color:var(--fx-blue) }
 .ag-md .ag-md-image button { padding:1px 6px; color:var(--fx-blue); background:var(--fx-panel-2); white-space:normal; max-width:100% }
 .ag-md-image a { display:block; margin-block:6px }
 .ag-md-image img { display:block; width:min(100%,480px); height:auto; aspect-ratio:16/9; object-fit:contain; border-radius:8px; background:var(--fx-panel-2) }
@@ -284,7 +321,7 @@ ${themePalette({
 @media(prefers-reduced-motion:no-preference) {
   .ag-messages { --ag-motion:200ms cubic-bezier(.2,.7,.25,1) }
   .ag-reveal { transition:grid-template-rows var(--ag-motion), opacity var(--ag-motion) }
-  :is(.ag-steps,.ag-group-toggle,.ag-code-toggle) > svg:last-child,.ag-chevron {
+  :is(.ag-steps,.ag-group-toggle,.ag-code-toggle,.ag-change-more) > svg:last-child,.ag-chevron {
     transition:transform var(--ag-motion), opacity var(--ag-motion)
   }
 }

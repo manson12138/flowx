@@ -424,6 +424,13 @@ export function apply(ctx: Context, raw: unknown) {
     if (!saved && !update) throw new HttpError(404, 'UNKNOWN_TOOL_CALL', '找不到这次工具调用的详情')
     return { ...saved, ...update }
   }
+  post('/chats/:id/file-preview', (data, id) => {
+    const { index } = data
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) invalid('请检查文件序号')
+    const preview = store.filePreview(chat(id).id, string(data.turn), index)
+    if (!preview) throw new HttpError(404, 'UNKNOWN_FILE_CHANGE', '找不到这次文件变更')
+    return preview
+  })
   post('/chats/:id/tool-details', (data, id) => {
     const { images, ...text } = toolDetails(data, id)
     return { ...text, imageCount: images?.files.length, omittedImages: images?.omitted || undefined }

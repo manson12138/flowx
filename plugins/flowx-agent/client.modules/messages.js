@@ -2,6 +2,7 @@ import { createElement as h, memo, useContext, useLayoutEffect, useMemo, useRef,
 import { button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { openRun, Origin } from './tasks.js'
 import { Activity, ActivityGroup } from './activity.js'
+import { FileChanges } from './changes.js'
 import { RichText } from './markdown.js'
 
 // Keep each run of tools anchored to its first item as the stream grows.
@@ -27,6 +28,7 @@ function Message({ turn, pending, task, shell, connected, restoreText, cardView,
   const running = turn.status === 'running'
   const last = turn.items.at(-1)
   const final = turn.status === 'completed' && last?.type === 'message' && last.phase !== 'commentary' && last.text
+  const changes = !running && turn.changes?.length ? h(FileChanges, { turn }) : null
   const count = turn.items.filter(item => item.type === 'activity').length
   const grouped = final && count > 0
   const current = running && turn.items.findLast(item => item.type === 'activity' &&
@@ -44,6 +46,7 @@ function Message({ turn, pending, task, shell, connected, restoreText, cardView,
     if (!item.text) return null
     if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
     return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text }),
+      final && item === last && changes,
       final && item === last && h(Copy, { text: item.text }))
   }
   return h('article', null,
@@ -60,6 +63,7 @@ function Message({ turn, pending, task, shell, connected, restoreText, cardView,
     // Keep the reply in the same keyed list when tools collapse so wide tables retain scrollLeft.
     grouped ? turn.items.filter(i => i.type === 'card' || i.type === 'user' || i === last).map(render)
       : groupActivities(turn, current, pending, running, render),
+    !final && changes,
     running && !current && h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && h('small', null, '已停止'),
@@ -117,7 +121,8 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
       // The first frame still has the old height. Pause following until the
       // track settles, then respect the reader's latest scroll position.
       const { button } = following
-      const region = button.closest('header')?.nextElementSibling ?? button.querySelector('.ag-reveal') ?? button.nextElementSibling
+      const region = button.closest('header')?.nextElementSibling ?? button.querySelector('.ag-reveal')
+        ?? (button.matches('.ag-change-more') ? button.previousElementSibling : button.nextElementSibling)
       const motion = region?.getAnimations?.().find(a => a.transitionProperty === 'grid-template-rows')
       if (!motion) return follow(gap <= 1)
       let active = true
@@ -146,7 +151,7 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
   return h('div', { className: 'ag-thread' },
     h('div', { className: 'ag-messages fx-scroll', ref: list, onClick: e => {
       const button = e.target.closest('button[aria-expanded]')
-      if (button) follow({ button })
+      if (button && !button.matches('.ag-change-row')) follow({ button })
     }, onScroll: e => {
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)

@@ -43,6 +43,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   let sent: any
   const replies: unknown[] = []
   const turn = { id: 'one', chat: 'c', status: 'running', input: { text: '测试', images: [] }, items: [] }
+  const previews: number[] = []
+  const firstPreview = Promise.withResolvers<Response>()
   const toolRequests: string[] = []
   const imageRequests: number[] = []
   const toolResult = Promise.withResolvers<Response>()
@@ -76,6 +78,13 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     }
     if (url === '/api/agent/chats/c/summary') return Response.json({ startedAt: 100000, messageCount: 17, lastMessageAt: 200000 })
     if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    if (url === '/api/agent/chats/c/file-preview') {
+      const { turn, index } = JSON.parse(String(init.body))
+      assert.equal(turn, 'one')
+      previews.push(index)
+      if (index === 0) return firstPreview.promise
+      return Response.json({ lines: [['gap', 135], [' ', 136, '<img src=x>'], ['-', 137, 'const n = 1'], ['+', 137, 'const n = 2']] })
+    }
     if (url === '/api/agent/chats/c/tool-details') {
       assert.equal(new Headers(init.headers).get('x-flowx-agent'), '1')
       const data = JSON.parse(String(init.body))
@@ -649,6 +658,53 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('.ag-message > button')!.click()
   assert.equal((await wait('dialog.fx-modal textarea[readonly]') as HTMLTextAreaElement).value, text)
   find('dialog.fx-modal button')!.click()
+  const changes = ['one', 'two', 'three', 'four', 'five'].map((name, i) =>
+    ({ path: 'src/' + name + '.ts', added: i, removed: 1 }))
+  const completed = { ...turn, changes, status: 'completed', items: [...updates, { ...answer, text }] }
+  const refreshFiles = () => stream.send('turn', { turn: completed, requests: [] })
+  refreshFiles()
+  assert.equal((await wait('.ag-changes-head')).textContent, '已编辑 5 个文件+10-5')
+  assert.equal(document.querySelectorAll('.ag-change-row').length, 3)
+  assert.equal(find('.ag-change-more')!.textContent, '再显示 2 个文件')
+  assert.deepEqual(previews, [])
+  const thread = find('.ag-messages')!
+  thread.scrollTop = 72
+  const [first, second] = document.querySelectorAll<HTMLElement>('.ag-change-row')
+  first.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+  await wait('.ag-diff-note')
+  await sleep(20)
+  assert.deepEqual(previews, [0])
+  second.click()
+  assert.equal((await wait('.ag-diff-gap')).textContent, '135 行未更改')
+  firstPreview.resolve(Response.json({ lines: [['+', 1, 'late']] }))
+  refreshFiles()
+  await sleep(20)
+  assert.match(find('.ag-diff-head')!.textContent!, /^src\/two.ts/)
+  assert.equal(find('.ag-diff img'), null)
+  assert.equal(find('.ag-diff-line code')!.textContent, '<img src=x>')
+  assert.equal(find('.ag-diff-line[data-sign="+"] .hljs-keyword')!.textContent, 'const')
+  assert.equal(find('.ag-diff-line[data-sign="-"] mark')!.textContent, '1')
+  assert.equal(find('.ag-diff-line[data-sign="+"] .ag-diff-num')!.textContent, '137')
+  assert.equal(second.getAttribute('aria-expanded'), 'true')
+  assert.equal(thread.scrollTop, 72)
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await wait('.ag-change-row:nth-child(1)[aria-expanded=false]')
+  await sleep(10)
+  assert.equal(find('.ag-diff'), null)
+  await click('.ag-change-more')
+  await wait('.ag-change-more[aria-expanded=true]')
+  assert.equal(document.querySelectorAll('.ag-change-row').length, 5)
+  const fifth = document.querySelectorAll<HTMLElement>('.ag-change-row')[4]
+  fifth.focus()
+  await wait('.ag-diff-body')
+  assert.deepEqual(previews, [0, 1, 4])
+  thread.dispatchEvent(new window.Event('scroll'))
+  await sleep(10)
+  assert.equal(find('.ag-diff'), null)
+  await click('.ag-change-more')
+  await wait('.ag-change-more[aria-expanded=false]')
+  assert.equal(find('.ag-change-row'), first)
+  assert.equal(thread.scrollTop, 72)
   const arrow = steps.querySelector('svg')!
   const path = arrow.querySelector('path')!.getAttribute('d')
   steps.click()

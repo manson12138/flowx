@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { BlobStore } from '@flowx/blobs'
 import { HttpError, type eventStream } from '@flowx/server'
 import type { agentStore, Chat, Turn, TurnInput } from './store.ts'
-import type { ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
+import type { FileChange, ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
 import type { channelDialog, Request } from './channel-dialog.ts'
 import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
@@ -80,6 +80,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const done = Promise.withResolvers<void>()
     // Provider deltas replace an item by id without disturbing transcript order.
     const items = new Map<string, Item>()
+    let changes: FileChange[] | undefined
     const pendingDetails = new Map<string, StoredDetails>()
     const turn: Turn = {
       id: randomUUID(), chat: entry.id, status: origin ? 'queued' : 'running',
@@ -112,7 +113,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     function flush(refresh = false) {
       clearTimeout(timer)
       timer = undefined
-      store.save(turn, messageAt, pendingDetails)
+      store.save(turn, messageAt, pendingDetails, changes)
       pendingDetails.clear()
       messageAt = undefined
       send('turn', { turn, requests: requests(job) })
@@ -142,6 +143,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       finish(error) {
         if (turn.status !== 'running' && turn.status !== 'queued') return
         options.progress?.stop()
+        if (changes?.length) turn.changes = changes.map(({ path, added, removed }) => ({ path, added, removed }))
         turn.status = signal.aborted ? 'interrupted' : error ? 'failed' : 'completed'
         if (turn.status === 'failed') turn.error = error
         job.steer = undefined
@@ -200,6 +202,9 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           flush(true)
         })
         if (send) flush()
+      },
+      changes(files) {
+        if (turn.status === 'running') changes = files
       },
       session(id) {
         if (running()) store.session(entry.id, id)

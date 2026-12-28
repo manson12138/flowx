@@ -299,6 +299,10 @@ Agent 以首轮来源确定会话的默认标题和工作流标识。「置顶�
 
 [Codex 事件适配器](../packages/agent-codex/src/events.ts)按调用 ID 合并工具事件。`Item.text` 显示操作标题，`Item.tool` 保存工具名及可选的目标、结果摘要、耗时和详情版本。电脑操作取 `cua_repl` 的 `arguments.title`，结束事件缺少标题时保留开始时的值。
 
+[文件改动](../packages/agent-codex/src/changes.ts)取最后一次 `turn/diff/updated` 的累计差异。空差异清除本轮改动。未收到累计差异时，按调用 ID 去重并汇总已完成的 `fileChange`。适配器按文件统计完整增删行数，预览保留改动前后各一行上下文，每文件最多 400 行，每行最多 2,000 个 UTF-16 代码单元。提供者通过 `TurnSink.changes` 提交快照，主机在轮次结束时将其与终态一起写入 SQLite 的 `agent_file_changes`。
+
+会话快照和 SSE 的 `turn.changes` 只包含路径及增删行数。[消息卡片](../plugins/flowx-agent/client.modules/changes.js)按会话、轮次和文件序号读取预览，复用 Markdown 的语法高亮。预览不接受磁盘路径，不进入续聊上下文，也不转发到通讯渠道。
+
 [工具详情](../packages/agent-codex/src/tool-details.ts)从 MCP、动态工具和协作调用中提取参数和返回内容，遮盖文本中的常见凭据，略去私有元数据，将返回图片与文字分开。提供者通过 `sink.item(item, details)` 分开提交摘要和详情。主机按轮次和调用 ID 合并分批到达的参数与结果，在同一事务中更新 `agent_turns`、`agent_tool_details` 和 `agent_tool_images`。详情正文和图片不随会话快照、SSE 或续聊历史发送。[活动列表](../plugins/flowx-agent/client.modules/activity.js)仅在展开时按会话、轮次和调用 ID 读取详情，`detailsVersion` 变化时刷新。参数与返回文字可分别滚动和复制。
 
 [工具图片](../packages/agent/src/tool-images.ts)校验内联图片格式、文件头和大小，调用 `ctx.blobs.put` 按内容保存原图。缺少 blob 服务或图片不可用时保留文字和未保存张数。客户端按会话、轮次、调用和序号请求图片，无法指定 blob ID 或主机路径。Agent 通过可选的 [媒体预览服务](extensions.md#媒体预览)展示图片，收起详情或停用插件时中止请求并释放临时地址。

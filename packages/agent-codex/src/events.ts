@@ -1,6 +1,7 @@
 import type { Approval, RuntimeMcp, Item, Question, TurnSink } from '@flowx/agent'
 import { safeText } from '@flowx/discovery/privacy'
 import type { Event, Payload } from './rpc.ts'
+import { fileChanges } from './changes.ts'
 import { toolDetails } from './tool-details.ts'
 
 function tail(text?: string) {
@@ -113,12 +114,17 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
 
 export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
   const items = new Map<string, Item>()
+  const edits = new Map<string, Payload[]>()
+  let diff: string | undefined
   function put(item: Item, source?: Payload) {
     items.set(item.id, item)
     sink.item(item, item.tool && source ? toolDetails(source) : undefined)
   }
   function record({ method, params: p }: Event) {
-    if (method === 'item/started' || method === 'item/completed' || method === 'item/fileChange/patchUpdated') {
+    if (method === 'turn/diff/updated') {
+      diff = p.diff
+      edits.clear()
+    } else if (method === 'item/started' || method === 'item/completed' || method === 'item/fileChange/patchUpdated') {
       const source = method === 'item/fileChange/patchUpdated'
         ? { type: 'fileChange', id: p.itemId, changes: p.changes } : p.item
       const previous = items.get(source.id)
@@ -126,6 +132,10 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
       if (!item) return
       if (item.type === 'activity') {
         item.status ??= method === 'item/completed' ? 'completed' : 'inProgress'
+        if (source.type === 'fileChange' && diff === undefined) {
+          if (item.status === 'completed' && source.changes.length) edits.set(item.id, source.changes)
+          else if (item.status !== 'completed') edits.delete(item.id)
+        }
         if (source.type === 'commandExecution') {
           if (!item.detail) item.detail = previous?.detail
           if (!source.commandActions?.length && previous?.action) item.action = previous.action
@@ -153,7 +163,7 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
       put({ id: 'retry', type: 'activity', text: '正在重新连接', detail: p.error?.message })
     }
   }
-  return { record, items }
+  return { record, items, changes: (cwd: string) => fileChanges(cwd, diff, edits.values()) }
 }
 
 function permissionSummary(profile: Payload) {

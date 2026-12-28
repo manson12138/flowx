@@ -194,6 +194,7 @@
 | POST | `/api/agent/chats/:id/mode` | 需 `X-Flowx-Agent: 1`。仅已连接的通讯会话可提交 `{ previous, mode, confirmed? }`。模式须来自所属提供者。带 `confirmation` 的模式要求额外确认并传 `confirmed: true`。当前值与 `previous` 不符时返回 409。修改后清空会话授权，从下一轮起使用新权限。`GET /api/agent` 中的 `channels[].runningMode` 表示在途轮次的模式，`mode` 表示下一轮模式。不能通过发消息切换权限 |
 | POST | `/api/agent/chats/:id/steer` | 提交 `{ turn, text, request? }`，`request` 指定异步提问 ID。提供者确认收到后写入本轮 `user` 消息。请求失效、发送冲突或无法确认送达时返回 409，不会自动重发或另开轮次。若提问已成为上一轮的最终消息，可用 `/api/agent/turns` 发送答案并传 `after` 指定上一轮 ID，期间若已有新轮次则返回 409 |
 | GET | `/api/agent/chats/:id/summary` | 会话开始时间 `startedAt`、消息条数 `messageCount` 和最后消息时间 `lastMessageAt`。时间为 Unix 毫秒，未记录时为 `null`。不返回消息正文 |
+| POST | `/api/agent/chats/:id/file-preview` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和 `turn.changes` 中从零开始的序号 `index`。该列表每项包含 `path`、`added`、`removed`。预览返回 `lines`，每行为 `[符号, 行号, 文本]`（符号为加号、减号或空格），省略段为 `["gap", 行数]`。超过行数上限时有 `truncated: true`。序号格式无效返回 400，记录不存在或不属于该会话时返回 404 |
 | POST | `/api/agent/chats/:id/tool-details` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和调用 ID `item`，返回该调用已有的 `arguments` 和 `result` 文本。有图片时附上已存张数 `imageCount`，有未保存的图片时附上 `omittedImages`。会话、轮次、调用不匹配或未记录详情时返回 404。展开的操作收到新的 `tool.detailsVersion` 后重新读取 |
 | POST | `/api/agent/chats/:id/workflow-image` | 需 `X-Flowx-Agent: 1`。传入工作流消息的数字 ID `message` 和从零开始的图片序号 `index`。只返回当前会话中该条消息的本机图片，找不到返回 404 |
 | POST | `/api/agent/chats/:id/tool-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和已保存图片的从零开始的序号 `index`，按原图格式返回二进制，带 `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。序号格式无效返回 400，图片不存在或不属于该会话及调用时返回 404 |

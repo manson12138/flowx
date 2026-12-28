@@ -5,7 +5,7 @@ import { toUSVString } from 'node:util'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
-import type { HistoryMessage, Item, SessionQuery } from './provider.ts'
+import type { FileChange, HistoryMessage, Item, SessionQuery } from './provider.ts'
 import type { StoredDetails } from './tool-images.ts'
 import { taskStore, type TaskOrigin } from './tasks.ts'
 import { channelHistory } from './channel-history.ts'
@@ -45,6 +45,7 @@ export interface Turn {
   chat: string
   status: 'queued' | 'running' | 'completed' | 'interrupted' | 'failed'
   items: Item[]
+  changes?: Omit<FileChange, 'preview'>[]
   steerable?: boolean
   error?: string
 }
@@ -88,6 +89,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     CREATE TABLE IF NOT EXISTS agent_turns (
       id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
       status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
+    );
+    CREATE TABLE IF NOT EXISTS agent_file_changes (
+      turn TEXT NOT NULL REFERENCES agent_turns(id), idx INTEGER NOT NULL, path TEXT NOT NULL,
+      added INTEGER NOT NULL, removed INTEGER NOT NULL, preview TEXT NOT NULL, PRIMARY KEY(turn,idx)
     );
     CREATE TABLE IF NOT EXISTS agent_tool_details (
       turn TEXT NOT NULL REFERENCES agent_turns(id), item TEXT NOT NULL,
@@ -280,7 +285,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       if (row) return { arguments: row.arguments as string ?? undefined, result: row.result as string ?? undefined,
         images: row.images ? JSON.parse(String(row.images)) : undefined }
     },
-    save(turn: Turn, messageAt?: number, details?: ReadonlyMap<string, StoredDetails>) {
+    filePreview(chat: string, turn: string, index: number) {
+      const row = db.prepare(`SELECT f.preview FROM agent_file_changes f JOIN agent_turns t ON t.id=f.turn
+        WHERE t.chat=? AND f.turn=? AND f.idx=?`).get(chat, turn, index)
+      if (row) return JSON.parse(String(row.preview))
+    },
+    save(turn: Turn, messageAt?: number, details?: ReadonlyMap<string, StoredDetails>, changes?: FileChange[]) {
       withTransaction(db, () => {
         const saved = db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status IN ('queued','running')")
           .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
@@ -291,6 +301,11 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         }
         if (messageAt !== undefined) messageTime.run(turn.chat, messageAt)
         if (turn.status !== 'running' && turn.status !== 'queued') {
+          if (changes?.length) {
+            const insert = db.prepare('INSERT INTO agent_file_changes(turn,idx,path,added,removed,preview) VALUES (?,?,?,?,?,?)')
+            changes.forEach(({ path, added, removed, preview }, index) =>
+              insert.run(turn.id, index, path, added, removed, JSON.stringify(preview)))
+          }
           db.prepare('UPDATE agent_chats SET updated=? WHERE id=?').run(Date.now(), turn.chat)
         }
       })
@@ -332,9 +347,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       return db.prepare('SELECT id FROM agent_turns WHERE chat=? ORDER BY rowid DESC LIMIT 1').get(id)?.id
     },
     history(id: string) {
-      return db.prepare(`SELECT t.*, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey
+      return db.prepare(`SELECT t.*, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
+        (SELECT json_group_array(json_object('path',path,'added',added,'removed',removed) ORDER BY idx)
+         FROM agent_file_changes WHERE turn=t.id) AS changes
         FROM agent_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id WHERE t.chat=? ORDER BY t.rowid`).all(id)
-        .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)), items: JSON.parse(String(row.items)) }))
+        .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)),
+          items: JSON.parse(String(row.items)), changes: row.changes === '[]' ? undefined : JSON.parse(String(row.changes)) }))
     },
   }
 }

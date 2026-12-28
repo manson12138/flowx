@@ -41,6 +41,7 @@ export function previewImages(chat, resource, fields, label, count) {
 }
 
 const paths = {
+  changes: 'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM9 10h6m-3-3v6m-3 4h6',
   reset: 'M3 4v6h6M3.8 9A9 9 0 1 1 4 16',
   right: 'm9 5 7 7-7 7', left: 'm15 5-7 7 7 7',
   down: 'm5 9 7 7 7-7', bottom: 'M12 4v16m-7-7 7 7 7-7',

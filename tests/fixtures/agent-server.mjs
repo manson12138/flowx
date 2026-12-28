@@ -303,6 +303,20 @@ for await (const line of createInterface({ input: process.stdin })) {
         command, cwd, kind: 'command', itemId: 'weather',
         availableDecisions: ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['curl'] } }, 'decline', 'cancel'],
       }, 125)
+    } else if (text === 'file changes' || text === 'reverted') {
+      const edit = { type: 'fileChange', id: 'patch', status: 'completed',
+        changes: [{ path: 'src/main.ts', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-a\n+b' }] }
+      send('item/completed', { item: edit })
+      send('turn/diff/updated', { diff: 'diff --git a/temp b/temp\n@@ -0,0 +1 @@\n+temporary' })
+      send('turn/diff/updated', { diff: text === 'reverted' ? '' : [
+        'diff --git a/src/main.ts b/src/main.ts', '--- a/src/main.ts', '+++ b/src/main.ts',
+        '@@ -134,5 +134,6 @@', ' one', ' two', ' three', '+const x = 42', ' four', ' five',
+        '@@ -148,3 +149,2 @@', ' start', '-first', '-second', '+last',
+        'diff --git a/old file.txt b/old file.txt', '--- a/old file.txt', '+++ /dev/null',
+        '@@ -1 +0,0 @@', '-removed', '\\ No newline at end of file',
+      ].join('\n') })
+      send('item/completed', { item: { id: 'final', type: 'agentMessage', phase: 'final_answer', text: 'done' } })
+      send('turn/completed', { turn: { status: 'completed', id: session.turnId, items: [edit] } })
     } else if (text === 'stream') {
       const cmd = { id: 'cmd', type: 'commandExecution', command: '/bin/zsh -lc "cat package.json"' }
       send('item/started', { item: { ...cmd, commandActions: [{ type: 'read', name: 'package.json', path: '/repo/package.json' }] } })

@@ -61,6 +61,16 @@ export interface ToolDetails {
   images?: (string | null)[]
 }
 
+export interface FileChange {
+  path: string
+  added: number
+  removed: number
+  preview: {
+    lines: (['+' | '-' | ' ', number, string] | ['gap', number])[]
+    truncated?: boolean
+  }
+}
+
 export interface Item {
   id: string
   type: 'message' | 'user' | 'activity' | 'plan' | 'card'
@@ -124,6 +134,8 @@ export interface TurnSink {
   setSteer?(send?: (text: string) => Promise<void>): void
   /** Switch the reviewer for subsequent steps of this turn, leaving open requests intact. */
   setAutoReview?(enable: () => Promise<void>): void
+  /** Display-only changes for this turn. A new snapshot replaces the previous one. */
+  changes?(files: FileChange[]): void
   session(id: string): void
   item(item: Item, details?: ToolDetails): void
   ask(request: Approval, signal: AbortSignal): Promise<Answer>

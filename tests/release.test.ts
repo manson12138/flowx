@@ -15,6 +15,21 @@ test('the numeric release job keeps its signing keychain alive through Tauri bun
   assert.match(script, /security delete-keychain "\$keychain"/)
 })
 
+test('only Intel Node gets executable memory for V8 and both signed runtimes start before bundling', () => {
+  const keys = (suffix: string) => {
+    const plist = readFileSync(new URL(`../scripts/node${suffix}.entitlements.plist`, import.meta.url), 'utf8')
+    return Array.from(plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g), match => match[1])
+  }
+  const jit = 'com.apple.security.cs.allow-jit'
+  assert.deepEqual(keys(''), [jit])
+  assert.deepEqual(keys('-x64'), [jit, 'com.apple.security.cs.allow-unsigned-executable-memory'])
+  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  assert.ok(workflow.includes('if [[ $arch == x64 ]]; then entitlements=scripts/node-x64.entitlements.plist; fi'))
+  const sign = workflow.indexOf('sign Node dist/cli/bin/node --entitlements "$entitlements"')
+  const start = workflow.indexOf('dist/cli/bin/node -p process.arch')
+  assert.ok(sign >= 0 && sign < start && start < workflow.indexOf('pnpm tauri bundle'))
+})
+
 test('README downloads follow Latest and use the published desktop and CLI filenames', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')

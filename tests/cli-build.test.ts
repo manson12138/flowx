@@ -63,7 +63,7 @@ async function jiraFixture(t: TestContext, dir: string) {
 
 test('macOS distribution offers Jira binding and runs the workbench, probes and JS workers', {
   skip: !desktop && !archive && process.platform !== 'darwin',
-  timeout: 30000,
+  timeout: process.env.FLOWX_EXPECT_ARCH === 'x64' ? 90000 : 30000,
 }, async t => {
   const dir = makeTempDir('cli-build-')
   const bundle = desktop ? join(desktop, 'Contents/Resources/cli') : join(dir, 'Flowx CLI')

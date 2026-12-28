@@ -74,7 +74,7 @@ git push origin "$tag"
 
 [双架构构建脚本](../scripts/build-macos.sh) 在 Apple Silicon 上使用 Rust 的 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 两个目标。安装 Intel 目标需运行 `rustup target add x86_64-apple-darwin`。脚本下载与本机相同版本的官方 x64 Node，核验 SHA-256 并按目标分别嵌入运行时及其许可证。编译后暂存两份 CLI，签名和封装时各取对应目录。运行 Intel 测试需要 Rosetta。CI 从历次已发布的稳定版说明中查找最高强制版本，生成更新清单。发布前用相同公钥对两套签名分别确认错误版本会被拒绝，再将两个真实更新包安装到不同临时目录，检查应用签名及应用和内置 Node 的架构。
 
-配置 Apple 凭据时，发布任务先编译桌面程序，再在临时钥匙串中核对 Developer ID 和团队，签署待嵌入的 Node 并为其启用 JIT 权限。随后 `tauri bundle` 使用同一个钥匙串签署应用并公证，避免重新构建 CLI 覆盖已签名的文件。签名步骤退出时删除临时钥匙串，失败时只报告所在阶段。CI 会检查 Gatekeeper，并在 DMG 和更新包中分别验证应用公证票据、应用与 Node 的签名团队、时间戳和强化运行时。独立 CLI 压缩包不在这次桌面公证范围内。
+配置 Apple 凭据时，发布任务先编译桌面程序，再在临时钥匙串中核对 Developer ID 和团队，签署待嵌入的 Node 并为其启用 JIT 权限。仅 Intel 版内置 Node 额外启用 `allow-unsigned-executable-memory`，供 V8 初始化代码区。每次签名后都先启动 Node 并核对架构，再由 `tauri bundle` 使用同一个钥匙串签署应用并公证，避免重新构建 CLI 覆盖已签名的文件。签名步骤退出时删除临时钥匙串，失败时只报告所在阶段。CI 会检查 Gatekeeper，并在 DMG 和更新包中分别验证应用公证票据、应用与 Node 的签名团队、时间戳和强化运行时。独立 CLI 压缩包不在这次桌面公证范围内。
 
 [发行包测试](../tests/cli-build.test.ts) 分别启动独立 CLI、从 DMG 复制的应用和从更新包解压的应用所带的主机。每份使用独立的空数据目录，不提供 OAuth 环境变量，并检查包内没有私有 OAuth 凭据。测试通过本机 HTTPS 服务模拟 Jira，验证默认令牌入口、绑定和重启后恢复的账户，同时检查版本、插件预检、工作台、JS 工作线程和运行记录。任一产物未通过，发布流程就会在创建公开 Release 前停止。
 

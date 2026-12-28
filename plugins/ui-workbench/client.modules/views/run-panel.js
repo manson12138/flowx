@@ -99,15 +99,15 @@ export function renderRunPanel(state) {
   if (!state.runPanelOpen) return null
   const latest = state.latest?.run
   const runs = latest ? [latest, ...state.runs.filter((run) => run.runId !== latest.runId)].slice(0, RECENT_RUNS) : []
-  return h('section', { class: 'fx-runpanel', 'data-run-panel': '', 'aria-label': '执行历史' },
+  return h('section', { class: 'fx-runpanel', 'data-run-panel': '', 'aria-label': '历史' },
     h('div', { class: 'fx-run-head' },
-      h('strong', { text: '执行历史' }),
+      h('strong', { text: '历史' }),
       h('div', { class: 'fx-run-head-spacer' }),
       h('button', {
         class: 'fx-btn fx-btn-sm', 'data-action': 'browse-runs', 'aria-haspopup': 'dialog',
       }, '查看全部', icon('next', 13)),
       h('button', {
-        class: 'fx-icon-btn', 'data-action': 'toggle-runpanel', 'aria-label': '关闭执行历史',
+        class: 'fx-icon-btn', 'data-action': 'toggle-runpanel', 'aria-label': '关闭历史',
       }, icon('close'))),
     latest ? [
       h('div', { class: 'fx-run-list' }, runs.map((run) =>

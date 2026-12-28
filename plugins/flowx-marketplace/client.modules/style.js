@@ -80,8 +80,9 @@ export const styles = `
 .fx-market-banner .fx-market-slide { width: 100%; height: 166px; display: block; text-align: left; }
 .fx-market-copy { display: grid; width: 67%; gap: 4px; align-content: start; }
 .fx-market-kicker { font-size: 11px; letter-spacing: .13em; font-weight: 550; }
-.fx-market-copy strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 25px; line-height: 1.4; }
-.fx-market-copy strong span { opacity: .75; font-weight: 400; }
+.fx-market-copy strong { display: flex; align-items: center; min-width: 0; gap: 6px; font-size: 25px; line-height: 1.4; }
+.fx-market-copy strong span:last-child { opacity: .75; font-weight: 400; }
+.fx-market-copy .fx-plugin-official-icon { flex: none; width: 18px; height: 18px; color: #245da9; background: white; border-radius: 50%; }
 .fx-market-blurb { font-size: 13px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .fx-market-art {
   position: absolute; z-index: -1; top: 50%; left: 81%; transform: translate(-50%, -50%);
@@ -148,7 +149,8 @@ export const styles = `
 }
 .fx-market-icon img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
 .fx-market-name, .fx-market-version { display: flex; align-items: center; gap: 5px; max-width: 100%; font-size: 13px; font-weight: 500; margin-top: 9px; }
-.fx-market-name > span:last-child, .fx-market-version { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fx-market-title, .fx-market-version { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fx-market-name .fx-plugin-official-icon { flex: none; color: var(--fx-blue); }
 .fx-market-dot { width: 7px; height: 7px; flex: none; background: #0a84ff; border-radius: 50%; }
 .fx-market-version { color: var(--fx-muted); font-size: 11px; font-weight: 400; height: 17px; margin-top: 1px; }
 .fx-market-panel {

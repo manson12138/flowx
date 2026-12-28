@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createRequire, registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { setupClient } from './dom.ts'
 // @ts-expect-error browser JS
 import { boot } from '../packages/client-kernel/src/kernel.js'
 import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
@@ -390,11 +391,7 @@ test('TMM receives new messages with optional filters, quoted replies and cancel
 })
 
 test('Apps QR dialog refreshes on environment change and cancels its ticket on close', async t => {
-  // @ts-expect-error browser JS
-  const { apply } = await import('../plugins/flowx-apps/client.js')
-  const { window } = new JSDOM('<body></body>', { url: 'http://localhost/' })
-  const { document } = window
-  Object.assign(globalThis, { window, document, Node: window.Node })
+  const start = setupClient(t)
   Object.assign(window.HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true },
     close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new window.Event('close')) },
@@ -407,18 +404,7 @@ test('Apps QR dialog refreshes on environment change and cancels its ticket on c
     requests.push(JSON.parse(String(init.body)))
     return Response.json({ ticket: String(requests.length), image: 'data:image/gif;base64,AA==', expires: Date.now() + 30000 })
   })
-  type Page = { node: HTMLElement; dispose(): void }
-  let page!: Page
-  apply({ on() {}, effect: (setup: () => () => void) => t.after(setup()), get: (key: string) => key === 'apps.view.tmm' ? () => {} : undefined,
-    shell: { registerPage(_: unknown, render: (props: { sidebar: HTMLElement }) => Page) {
-    page = render({ sidebar: document.createElement('div') })
-  } } })
-  t.after(() => {
-    page.dispose()
-    window.close()
-    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
-  })
-  document.body.append(page.node)
+  await start(['ui-shell', 'flowx-app-tmm', 'flowx-apps'], { startup: 'apps' })
   await delay(0)
   document.querySelector<HTMLButtonElement>('[aria-label="＋ 连接 TMM"]')!.click()
   await delay(0)

@@ -9,7 +9,7 @@ const labels = {
 const sources = { dev: '开发目录', external: '外部目录', installed: '安装副本' }
 const end = ['merged', 'published', 'delisted', 'closed']
 
-export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, desktop, showMarket }) {
+export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer, readFileBase64, desktop, showMarket }) {
   const button = (text, onClick, primary = false) => h('button', {
     class: 'fx-btn' + (primary ? ' fx-btn-primary' : ''), type: 'button', text, onClick,
   })
@@ -137,7 +137,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   }
   function schedule() {
     clearTimeout(timer)
-    if (stage !== 'history') return
+    if (!owner.active || stage !== 'history') return
     timer = setTimeout(async () => {
       try {
         if (!document.hidden && !pending && stage === 'history') await load(true)
@@ -378,5 +378,5 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       else { schedule(); return load(true) }
     }, '正在读取投稿…')
   }
-  return { panel, open, openReviews, close, changed }
+  return { panel, open, openReviews, close, changed, activate: schedule, deactivate: () => clearTimeout(timer) }
 }

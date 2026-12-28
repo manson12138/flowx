@@ -36,7 +36,7 @@ async function until(check: () => Promise<any>) {
 function register(h: TestHost, run: AgentProvider['run']) {
   h.host.ctx.plugin({ name: 'fixture', inject: ['agents'], apply(ctx) {
     ctx.agents.register({ id: 'fixture', name: 'Fixture', history: 'messages',
-      modes: [{ id: 'default', name: 'Default' }], async models() { return [] }, run })
+      modes: [{ id: 'default', policy: 'ask', name: 'Default' }], async models() { return [] }, run })
   } })
 }
 

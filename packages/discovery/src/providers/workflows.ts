@@ -1,3 +1,5 @@
+import type { WorkflowGraph } from '@flowx/sdk'
+import { blockedCommand } from '@flowx/sdk/commands'
 import type { Context } from '@flowx/kernel'
 import {
   checkWorkflow, commitGraphSave, externalTriggerIds, inspectCanvas, planGraphSave, setWorkflowTriggers,
@@ -29,23 +31,33 @@ function guard(ctx: Context, workflowId: string) {
   }
 }
 
-export async function start(ctx: Context, key: string, input: unknown, approve: Approve, expectedRevision?: string) {
+function checkCommands(graph?: WorkflowGraph) {
+  for (const node of graph?.nodes ?? []) {
+    const command = node.config?.command
+    if (node.type === 'bash' && typeof command === 'string' && blockedCommand(command)) {
+      throw new Error('Flowx blocked a high-risk command in a Bash node.')
+    }
+  }
+}
+
+export async function start(ctx: Context, key: string, input: unknown, approve: Approve, guardCommands: boolean, expectedRevision?: string) {
   const record = current(ctx, key)
   if (expectedRevision !== undefined && record.revision !== expectedRevision) throw new Error('Workflow changed. Read it again.')
   const { incompleteReason, graph } = ctx.definitions.load(record)
   if (incompleteReason) throw new Error(incompleteReason)
+  if (guardCommands) checkCommands(graph)
   const check = guard(ctx, key)
   const warning = key + ' 将实际执行，可能产生外部副作用。'
   await approve('运行工作流', warning + '\n' + JSON.stringify({ input, graph }, null, 2), warning)
   check()
-  return ctx.workflows.start(key, input, { trigger: { type: 'manual', source: 'agent' } })
+  return ctx.workflows.start(key, input, { trigger: { type: 'manual', source: 'agent' }, guardCommands })
 }
 
 // Stop waiting after a short interval. A started run belongs to the runtime.
-async function runSaved(ctx: Context, record: DefinitionRecord, input: unknown, approve: Approve, signal: AbortSignal) {
+async function runSaved(ctx: Context, record: DefinitionRecord, input: unknown, approve: Approve, signal: AbortSignal, guardCommands: boolean) {
   let runId: string | undefined
   try {
-    runId = (await start(ctx, record.id, input, approve, record.revision)).runId
+    runId = (await start(ctx, record.id, input, approve, guardCommands, record.revision)).runId
     const timeout = AbortSignal.timeout(1000)
     try {
       await ctx.workflows.waitForIdle(new Set([runId]), AbortSignal.any([signal, timeout]))
@@ -62,7 +74,7 @@ async function runSaved(ctx: Context, record: DefinitionRecord, input: unknown, 
   }
 }
 
-export async function workflow(ctx: Context, action: string, args: Args, approve: Approve, signal: AbortSignal) {
+export async function workflow(ctx: Context, action: string, args: Args, approve: Approve, signal: AbortSignal, guardCommands: boolean) {
   const definitions = ctx.definitions
   const key = id(args.id, 'id')
   if (action === 'get') {
@@ -86,6 +98,7 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
       return { deleted: key }
     }
     if (typeof args.enabled !== 'boolean') throw new Error('enabled must be boolean')
+    if (guardCommands && args.enabled && previous) checkCommands(definitions.load(previous).graph)
     await approve(args.enabled ? '开启自动触发' : '关闭自动触发', key + ' ' + (previous?.title ?? ''), key)
     check()
     setWorkflowTriggers(ctx, key, args.enabled)
@@ -115,6 +128,7 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
   const verify = args.verify || run !== undefined
   if (Buffer.byteLength(JSON.stringify(spec)) > 126 * 1024) throw new Error('Reduce workflow size to 126 KiB or less')
   const plan = await planGraphSave(ctx, spec)
+  if (guardCommands) checkCommands(plan.next.graph)
   const info = diagnostics(plan.next)
   if (verify && (info.issues.length || info.incompleteReason)) return { ok: false, saved: false, ...info }
   // A new timer must not start just because an agent saved its configuration.
@@ -142,7 +156,7 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
   const record = await commitGraphSave(ctx, spec, { ...latest, disableTriggers })
   const saved = { ...snapshot(ctx, record), ...info, stopped: plan.stop.length }
   if (!run) return saved
-  const result = await runSaved(ctx, record, (run as Args).input, approve, signal)
+  const result = await runSaved(ctx, record, (run as Args).input, approve, signal, guardCommands)
   const ok = ['completed', 'running', 'waiting', 'retry_wait'].includes(result.status)
   return { ...saved, saved: true, run: result, ok }
 }

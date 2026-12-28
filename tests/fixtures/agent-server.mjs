@@ -62,9 +62,10 @@ async function queryTools(mcp) {
 }
 async function manageWorkflow(mcp) {
   const { tools, invoke } = await runtimeClient(mcp)
-  assert.deepEqual(Object.keys(config.config), ['mcp_servers.flowx_runtime'])
-  assert.equal(config.approvalPolicy, 'on-request')
-  assert.equal(config.sandbox, 'workspace-write')
+  const full = config.permissions === ':danger-full-access'
+  if (!full) assert.deepEqual(Object.keys(config.config), ['mcp_servers.flowx_runtime'])
+  assert.equal(config.approvalPolicy, full ? 'never' : 'on-request')
+  assert.equal(config.permissions, full ? ':danger-full-access' : ':workspace')
   assert.equal(mcp.default_tools_approval_mode, undefined)
   const auto = config.approvalsReviewer === 'auto_review'
   assert.deepEqual(mcp.tools, Object.fromEntries(tools.map(t => [t.name, {
@@ -87,7 +88,7 @@ async function manageWorkflow(mcp) {
   const created = await workflow('save', { action: 'create', id: 'approval-demo',
     graph: { nodes: [{ id: 'ask', type: 'human.confirm', config: { question: 'proceed?' } }], edges: [] } })
   if (!created.isError) assert.equal(JSON.parse(created.content[0].text).id, 'approval-demo')
-  if (auto) {
+  if (auto || full) {
     const { id, revision } = JSON.parse(created.content[0].text)
     const update = await workflow('publish', { action: 'update', id, revision, title: '早报',
       graph: { nodes: [{ id: 'timer', type: 'trigger.schedule', config: { cron: '0 9 * * *' } },
@@ -167,15 +168,27 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal('serviceTier' in p, false)
     config = p
     loaded.set(session.threadId, { session, config, history })
-    const full = p.sandbox === 'danger-full-access'
+    const full = p.permissions === ':danger-full-access'
     assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
-    const type = full ? 'dangerFullAccess' : p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite'
+    assert.ok(!('sandbox' in p))
+    assert.ok([':read-only', ':workspace', ':danger-full-access'].includes(p.permissions))
     reply({ thread: { id: session.threadId, ephemeral: p.model !== 'persistent', path: null }, cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
-      approvalsReviewer: p.model === 'manual-review' ? 'user' : p.approvalsReviewer,
-      sandbox: { type: p.model === 'bad' ? 'dangerFullAccess' : p.model === 'restricted' ? 'workspaceWrite' : type } })
+      approvalsReviewer: p.model === 'no-reviewer' ? undefined : p.model === 'manual-review' ? 'user' : p.approvalsReviewer,
+      activePermissionProfile: p.model === 'no-profile' ? null : {
+        id: p.model === 'bad' ? ':danger-full-access' : p.model === 'restricted' ? ':workspace' : p.permissions,
+      } })
   }
   const target = p?.threadId ?? (!method && requests.get(id))
   if (target) ({ session, config, history } = loaded.get(target))
+  if (method === 'hooks/list') {
+    const { matcher, hooks: [handler] } = config.config['hooks.PreToolUse'][0]
+    assert.equal(handler.onFailure, 'block')
+    const trusted = config.config['hooks.state']?.guard?.trusted_hash === 'current'
+    assert.equal(trusted, config.permissions === ':danger-full-access')
+    reply({ data: [{ hooks: [{ matcher, command: handler.command, eventName: 'preToolUse', source: 'sessionFlags',
+      handlerType: 'command', key: 'guard', currentHash: 'current', enabled: !option('missing-hook'), async: false,
+      trustStatus: trusted && !option('modified-hook') ? 'trusted' : 'untrusted' }] }] })
+  }
   if (method === 'thread/unsubscribe') {
     assert.ok(loaded.delete(p.threadId))
     released++
@@ -196,7 +209,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'turn/settings/update') {
     assert.deepEqual(p, { ...session, approvalsReviewer: 'auto_review' })
-    assert.equal(config.sandbox, 'read-only')
+    assert.equal(config.permissions, ':workspace')
     reply({ status: option('review-failed') ? 'targetUnavailable' : 'applied' })
   }
   if (method === 'turn/steer') {
@@ -231,15 +244,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       send('item/started', { item: weatherQuestion })
       send('item/completed', { item: weatherQuestion })
       if (text === 'finished questions') complete('completed')
-    } else if (text === 'reviewer') {
-      assert.equal(config.sandbox, config.approvalsReviewer === 'auto_review' ? 'workspace-write' : 'read-only')
+    } else if (text === 'reviewer' || text === 'marketplace review') {
+      if (text === 'marketplace review') {
+        assert.equal(config.permissions, ':read-only')
+        assert.equal(config.config['features.shell_tool'], false)
+        assert.deepEqual(config.config.mcp_servers, {})
+        assert.equal(config.config['mcp_servers.flowx_runtime'], undefined)
+      } else assert.equal(config.permissions, ':workspace')
       send('item/completed', { item: { type: 'agentMessage', id: 'reviewer', text: config.approvalsReviewer } })
       complete('completed')
     } else if (text === 'process info') {
       if (threads === 1) process.once('exit', () => writeFileSync(process.argv[1] + '.closed-' + process.pid, ''))
       const mcp = config.config['mcp_servers.flowx_runtime']
       const { tools } = await runtimeClient(mcp)
-      const info = { pid: process.pid, threads, released, sandbox: config.sandbox,
+      const info = { pid: process.pid, threads, released, permissions: config.permissions,
         tools: tools.map(t => t.name), previous: history.filter(([role]) => role === 'user').map(([,text]) => text) }
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(info) } })
       complete('completed')
@@ -287,8 +305,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (text === 'full' || text === 'restricted again') {
       const full = text === 'full'
       assert.equal(config.approvalsReviewer, full ? 'user' : 'auto_review')
-      assert.equal(config.sandbox, full ? 'danger-full-access' : 'workspace-write')
+      assert.equal(config.permissions, full ? ':danger-full-access' : ':workspace')
       complete('completed')
+    } else if (text === 'full approvals') {
+      assert.equal(config.permissions, ':danger-full-access')
+      send('hook/completed', { run: { id: 'guard', eventName: 'preToolUse', source: 'sessionFlags',
+        status: 'blocked', entries: [{ kind: 'feedback', text: 'private hook feedback' }] } })
+      send('item/commandExecution/requestApproval', { command: 'echo ok' }, 'allowed')
     } else if (text === 'approve') {
       send('item/commandExecution/requestApproval', { command: 'echo ok' }, 111)
     } else if (text === 'session' || text === 'different' || text === 'restricted-command') {
@@ -332,6 +355,30 @@ for await (const line of createInterface({ input: process.stdin })) {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: (history.length ? 'continued ' : 'new ') + text } })
       complete('completed')
     }
+  }
+  if (id === 'allowed') {
+    assert.deepEqual(result, { decision: 'accept' })
+    send('item/commandExecution/requestApproval', { command: "/bin/zsh -lc 'sudo rm -fr ./example'" }, 'blocked')
+  }
+  if (id === 'blocked') {
+    assert.deepEqual(result, { decision: 'decline' })
+    send('item/commandExecution/requestApproval', { command: 'echo ok', availableDecisions: ['acceptForSession', 'cancel'] }, 'no-once')
+  }
+  if (id === 'no-once') {
+    assert.deepEqual(result, { decision: 'cancel' })
+    send('item/fileChange/requestApproval', { itemId: 'edit', grantRoot: config.cwd }, 'edit')
+  }
+  if (id === 'edit') {
+    assert.deepEqual(result, { decision: 'accept' })
+    send('item/permissions/requestApproval', { permissions: { network: { enabled: true } } }, 'internet')
+  }
+  if (id === 'internet') {
+    assert.deepEqual(result, { permissions: { network: { enabled: true } }, scope: 'turn' })
+    send('mcpServer/elicitation/request', { ...mcpApproval, serverName: 'other' }, 'mcp-full')
+  }
+  if (id === 'mcp-full') {
+    assert.deepEqual(result, { action: 'accept', content: {}, _meta: null })
+    send('item/tool/requestUserInput', { questions: [{ id: 'q', question: 'Choose' }] }, 113)
   }
   if (id === 'review') {
     if (result.action === 'accept') {

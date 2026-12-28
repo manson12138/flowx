@@ -5,7 +5,8 @@ import { showPendingReminders } from './reminders.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { closeHistory, openHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
-import { updateRunControls } from '../views/topbar.js'
+import { editTitle } from './title.js'
+import { updateRunControls } from '../views/workflow-actions.js'
 import { nodeDisplayTitle, triggerMetaFor, uniqueNodeId } from '../model/graph.js'
 import { defaultConfigFromSchema } from '../model/values.js'
 import { applyWorkflow, isPendingEnable, viewWorkflow } from '../model/workflow.js'
@@ -291,7 +292,7 @@ function openNewWorkflow(app, saved) {
   applyWorkflow(state, workflow)
   renderEditor(app)
   app.tree.scrollTop = 0
-  app.rootEl.querySelector('[data-workflow-title]')?.focus()
+  editTitle(app, workflow.id)
 }
 
 export async function copyWorkflowId(app, id) {

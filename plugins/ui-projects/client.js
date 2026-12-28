@@ -82,7 +82,7 @@ export function explorer({ app, space, el, button, icon, post, authorize, issue,
   node.append(crumb, search, status, list)
   const limit = 30
   let current, rows = [], offset = 0, generation = 0, timer, detail, disposed = false
-  let lastRender, disposeTasks
+  let lastRender, disposeTasks, active = true, syncing = false
   function exactMatch() {
     const key = input.value.trim().toUpperCase()
     const matches = rows.filter(row => (row.key || row.id).toUpperCase() === key)
@@ -166,7 +166,8 @@ export function explorer({ app, space, el, button, icon, post, authorize, issue,
       ].filter(Boolean).join(' · ')
       render(result)
       // Only follow an active sync. Idle pages never schedule a remote check.
-      if (result.syncing) timer = setTimeout(() => load('local'), 1000)
+      syncing = result.syncing
+      if (active && syncing) timer = setTimeout(() => load('local'), 1000)
     } catch (error) {
       if (version !== generation) return
       refresh.disabled = full.disabled = false
@@ -257,9 +258,18 @@ export function explorer({ app, space, el, button, icon, post, authorize, issue,
   }
   if (issue) {
     open({ key: issue.project })
-    queueMicrotask(() => { if (!disposed) showIssue(issue) })
+    queueMicrotask(() => { if (!disposed && active) showIssue(issue) })
   } else open()
-  return { node, dispose() {
+  function deactivate() {
+    active = false
+    if (syncing) clearTimeout(timer)
+    detail?.close()
+  }
+  function activate() {
+    active = true
+    if (syncing) load('local')
+  }
+  return { node, activate, deactivate, dispose() {
     disposed = true
     generation++
     clearTimeout(timer)

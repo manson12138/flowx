@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { Context } from '@flowx/kernel'
 import { FlowxError, defineNode, z } from '@flowx/sdk'
+import { blockedCommand } from '@flowx/sdk/commands'
 
 export const inject = ['nodes']
 
@@ -80,6 +81,9 @@ export function apply(ctx: Context): void {
       execute(input, exec) {
         if (exec.signal.aborted) {
           throw new FlowxError('ABORTED', 'bash command was aborted before it started')
+        }
+        if (exec.guardCommands && blockedCommand(input.command)) {
+          throw new FlowxError('COMMAND_BLOCKED', 'Flowx 已阻止高风险命令')
         }
         const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
         const startedAt = Date.now()

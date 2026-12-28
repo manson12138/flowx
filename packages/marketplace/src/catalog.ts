@@ -29,6 +29,12 @@ export interface Listing {
   maintainers?: number[]
 }
 
+// Custom indexes can claim any login. Reserve the official attribution for the default market.
+export function marketOwner(repository: Repository, owner?: string) {
+  if (repository.id !== defaultRepository.id && owner?.toLowerCase() === 'wwog') return
+  return owner
+}
+
 function relativePath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 512 && !/[\x00-\x1f\\:]/.test(value) &&
     value.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')

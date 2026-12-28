@@ -149,5 +149,5 @@ test('marketplace advisor uses an ephemeral read-only Codex thread with manual a
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent', 'flowx-agent-codex'],
     plugins: { 'flowx-agent-codex': { binary } } })
   const review = h.host.ctx.get<(text: string, signal: AbortSignal) => Promise<string>>('marketplaceReviewAI')!
-  assert.equal(await review('reviewer', AbortSignal.timeout(8000)), 'user')
+  assert.equal(await review('marketplace review', AbortSignal.timeout(8000)), 'user')
 })

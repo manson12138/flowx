@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { blockedCommand, blockedToolCommand } from '@flowx/sdk/commands'
 import type { BlobStore } from '@flowx/blobs'
 import { HttpError, type eventStream } from '@flowx/server'
 import type { agentStore, Chat, Turn, TurnInput } from './store.ts'
-import type { FileChange, ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
+import type { AgentPolicy, FileChange, ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
 import type { channelDialog, Request } from './channel-dialog.ts'
 import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
@@ -74,7 +75,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     for (const project of projects) dispatch(project, limit)
   }
 
-  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions,
+  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string },
     execute: (turn: Turn, sink: TurnSink) => Promise<void>) {
     const { origin } = options
     const done = Promise.withResolvers<void>()
@@ -165,13 +166,15 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const sink: TurnSink = {
       signal,
       setAutoReview(enable) {
-        if (!options.dialog || !running() || permissionsChanged || entry.mode === 'auto') return
+        const { autoMode } = options
+        if (!options.dialog || !running() || permissionsChanged || !autoMode ||
+            options.policy === 'auto' || options.policy === 'full-access') return
         autoReview = async () => {
           if (permissionsChanged || !running()) throw new Error('权限已变化')
           await enable()
           if (!running() || permissionsChanged) throw new Error('轮次或权限已变化')
           // The reviewer changed live. Keep this turn's original sandbox and discovery scope.
-          store.channelMode(entry.id, 'auto')
+          store.channelMode(entry.id, autoMode)
           grants.delete(entry.id)
           job.revokeChannelPermissions()
         }
@@ -234,8 +237,16 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         }
         timer ??= setTimeout(flush, 80)
       },
-      ask({ session, ...value }, requestSignal) {
+      ask({ session, command, toolInput, ...value }, requestSignal) {
         const cancelled = AbortSignal.any([signal, requestSignal])
+        // Answer only the single operation. Never synthesize input, a reusable
+        // grant or an approval that the provider does not support.
+        if (options.policy === 'full-access' && !value.questions) {
+          const accept = running() && !cancelled.aborted && value.once !== false &&
+            (value.kind !== 'command' || !!command) && (command === undefined || !blockedCommand(command)) &&
+            !blockedToolCommand(toolInput)
+          return Promise.resolve({ accept, answers: {} })
+        }
         return new Promise(resolve => {
           const id = randomUUID()
           const grant = !permissionsChanged && !value.questions && session?.key && session.hint ? session : undefined

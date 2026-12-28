@@ -89,7 +89,7 @@ test('real plugin install and removal refresh nodes, manifests and registered ac
       } })
     }`)
   const approvals: string[] = []
-  const d = open(ctx, { reviewed: true, async approve(title) { approvals.push(title); return true } })
+  const d = open(ctx, { approval: 'provider', async approve(title) { approvals.push(title); return true } })
   const key = name + '/upper'
   await d.read('node:fixture.upper', false)
   const probe = await d.call('plugin.test', { name, node: 'fixture.upper', input: { text: 'hi' } })
@@ -107,6 +107,9 @@ test('real plugin install and removal refresh nodes, manifests and registered ac
   assert.doesNotMatch(JSON.stringify(result), /private-value/)
   assert.equal(approvals.length, 2)
   await open(ctx, { scope: 'read' }).call(key, {}, false)
+  const full = open(ctx, { approval: 'full-access' })
+  assert.equal((await full.call(key, { text: 'hello' })).text, 'HELLO')
+  assert.equal((await full.call('plugin.reload', { name, verify: true })).tested, true)
   const response = await url('/api/plugins/remove', { method: 'POST', body: { name } })
   assert.equal(response.status, 200, await response.text())
   for (const id of ['node:fixture.upper', 'plugin:' + name, 'capability:' + key, 'action:' + key]) await d.read(id, false)
@@ -157,6 +160,12 @@ test('plugin development reads exactly the requested live plugin and template wi
   const d = open(ctx, { scope: 'read' })
   const key = 'skill:plugin-development'
   const basic = await d.read(key)
+  assert.match(basic.content, /cache 'default'.*8 views.*'disposable'.*'pinned'/)
+  assert.match(basic.content, /7 permanent pins.*4 are reserved.*share 3.*default LRU/)
+  const client = await d.read('reference:client')
+  for (const term of ['LRU', 'activate(', 'deactivate()', 'dispose()', 'page.pin()', 'page.setCache']) {
+    assert.ok(client.content.includes(term), term)
+  }
   assert.equal(basic.files, undefined)
   assert.equal(basic.existing, undefined)
   assert.equal(dev.mock.callCount(), 0)
@@ -164,6 +173,8 @@ test('plugin development reads exactly the requested live plugin and template wi
     const guide = await d.read(key, true, { name: 'new-plugin', type })
     assert.equal(guide.existing, null)
     assert.deepEqual(guide.files, (await d.read('template:' + type + '-plugin')).files)
+    if (type !== 'node') assert.match(guide.files['client.js'], /cache: 'default'/)
+    if (type === 'page') assert.match(guide.files['client.js'], /page\.pin\(\)[\s\S]+finally.*release\(\)/)
     assert.deepEqual(guide.operations, [])
   }
   const system = await d.read(key, true, { name: 'flowx-runtime' })
@@ -291,7 +302,7 @@ test('a saved graph survives refused execution, a revision race or a suspended r
 test('node publication compares the probe output before approval and reports the live owner', async t => {
   const { host: { ctx }, dataDir } = await hostFor(t, { enabledPlugins: null })
   const approvals: string[] = []
-  const d = open(ctx, { reviewed: true, async approve(title) { approvals.push(title); return true } })
+  const d = open(ctx, { approval: 'provider', async approve(title) { approvals.push(title); return true } })
   const name = 'my-upper'
   const node = 'my.upper'
   const guide = () => d.read('skill:plugin-development', true, { name, node, type: 'node' })
@@ -334,7 +345,7 @@ test('verified page publication reviews the same snapshot twice and returns live
   writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', client: './client.js' }))
   const approvals: string[] = []
   let reject = ''
-  const d = open(ctx, { reviewed: true, async approve(title) {
+  const d = open(ctx, { approval: 'provider', async approve(title) {
     approvals.push(title)
     if (title === '测试插件') writeFileSync(client, 'export function changed(')
     return title !== reject
@@ -414,7 +425,7 @@ test('an MCP-capable provider can still chat with discovery disabled', async t =
   assert.equal(h.host.ctx.discovery, undefined)
   let received = false
   h.host.ctx.plugin({ name: 'plain-provider', inject: ['agents'], apply(ctx) {
-    ctx.agents.register({ id: 'plain', name: 'plain', supportsMcp: true, modes: [{ id: 'ask', name: 'Ask' }],
+    ctx.agents.register({ id: 'plain', name: 'plain', supportsMcp: true, modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(input) {
         assert.equal(input.mcp, undefined)
@@ -436,7 +447,7 @@ test('a non-MCP provider consumes the same tools in process, with no access afte
   let session: DiscoverySession | undefined
   let result: string | undefined
   h.host.ctx.plugin({ name: 'native-provider', inject: ['agents'], apply(ctx) {
-    ctx.agents.register({ id: 'native', name: 'native', supportsTools: true, modes: [{ id: 'read-only', name: 'Read' }],
+    ctx.agents.register({ id: 'native', name: 'native', supportsTools: true, modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(input) {
         assert.equal(input.mcp, undefined)

@@ -245,8 +245,10 @@ test('manual retry survives a crash before dispatch and cannot authorize the nex
   const dir = makeTempDir()
   writeSteps(dir, 'two', ['probe'], ['probe'])
   const calls: [number, number][] = []
+  const guarded: boolean[] = []
   const start = () => createCoreHarness(dir, { workflowDir: dir, nodes: [fixture('external', exec => {
     calls.push([exec.callIndex, exec.attempt])
+    guarded.push(!!exec.guardCommands)
     if (exec.attempt === 1) throw new FlowxError('TIMEOUT', 'verify result', { kind: 'uncertain' })
     return 'ok'
   })] })
@@ -258,9 +260,9 @@ test('manual retry survives a crash before dispatch and cannot authorize the nex
   const off = h.ctx.on('flowx/run-event', ({ event }) => {
     if (event.type === 'run/retried') h.runtime.shutdown()
   })
-  await w.retry(runId, first)
+  await w.retry(runId, first, { guardCommands: true })
   off()
-  assert.deepEqual(h.store.read(runId).at(-1)!.data, { callIndex: 1, attempt: 1 })
+  assert.deepEqual(h.store.read(runId).at(-1)!.data, { callIndex: 1, attempt: 1, guardCommands: true })
   h.cleanup()
   const next = start()
   t.after(() => next.cleanup())
@@ -270,4 +272,5 @@ test('manual retry survives a crash before dispatch and cannot authorize the nex
   assert.deepEqual(calls, [[1, 1], [1, 2], [2, 1]])
   await next.workflows.retry(runId, second)
   assert.equal((await settled(next, runId)).status, 'completed')
+  assert.deepEqual(guarded, [false, true, true, true])
 })

@@ -9,6 +9,7 @@ export interface StepInfo {
 }
 
 export interface RunFold extends RunView {
+  guardCommands?: boolean
   workflowTitle?: string
   events: readonly JournalEvent[]
   upstream?: Record<string, unknown>
@@ -48,9 +49,13 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
   const waits = new Map<string, WaitView>()
   let created: JournalEvent | undefined
   let terminalEvent: JournalEvent | undefined
+  let guardCommands = false
 
   for (const event of events) {
     const { type, data } = event
+    if (data.guardCommands === true && (type === 'run/created' || type === 'run/retried' || type === 'wait/resolved')) {
+      guardCommands = true
+    }
     if (type.startsWith('run/')) {
       if (type === 'run/created') created ??= event
       if (isTerminalStatus(statusFromTail(type))) terminalEvent ??= event
@@ -87,6 +92,7 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
     input: start?.input, createdAt: created?.ts, updatedAt: events.at(-1)?.ts,
   }
   if (start?.trigger !== undefined) fold.trigger = start.trigger
+  if (guardCommands) fold.guardCommands = true
   if (typeof start?.workflowTitle === 'string') fold.workflowTitle = start.workflowTitle
   if (start?.target !== undefined) fold.target = start.target as GraphRunTarget
   if (start?.upstream !== undefined) fold.upstream = start.upstream as Record<string, unknown>
@@ -115,7 +121,7 @@ export function interruptedStep(fold: RunFold) {
 }
 
 export function toRunView(fold: RunFold, nodes?: NodesService): RunView {
-  const { events, calls, waits, upstream, workflowTitle, cancellationReason, ...view } = fold
+  const { events, calls, waits, upstream, workflowTitle, cancellationReason, guardCommands, ...view } = fold
   const step = interruptedStep(fold)
   if (nodes && step) {
     const { callIndex, attempt, started } = step

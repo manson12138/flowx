@@ -73,7 +73,7 @@ export function configSummary(node) {
     if (typeof config.cron === 'string' && config.cron) {
       return node.type === 'trigger.schedule' ? scheduleSummary(config.cron) : `cron  ${config.cron}`
     }
-    if (node.type === 'trigger.manual') return '点击「手动运行」时跳过此入口'
+    if (node.type === 'trigger.manual') return '点击「触发」时跳过此入口'
     return node.type.replace('trigger.', '')
   }
   if (node.type === 'flow.if') {

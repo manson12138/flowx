@@ -16,7 +16,7 @@ const save = {
   ...edit,
   verify: { type: 'boolean', description: 'Validate first. Save only if valid.' },
   run: { type: 'object', properties: { input: {} }, additionalProperties: false,
-    description: 'Only when execution is requested. Validate, save, then request separate approval to run and return status and output.' },
+    description: 'Only when execution is requested. Validate, save, then run under the current approval policy and return status and output.' },
 }
 const version = { id: string, revision: string }
 const runId = { runId: string }
@@ -31,7 +31,7 @@ export type Action = {
   execute(args: Args, approve: Approve, signal: AbortSignal): Promise<unknown>
 }
 
-export function actions(ctx: Context, manage: boolean) {
+export function actions(ctx: Context, manage: boolean, guardCommands: boolean) {
   const result: Action[] = []
   function add(key: string, description: string, write: boolean, properties: Args, required = Object.keys(properties)) {
     if (write && !manage) return
@@ -43,8 +43,8 @@ export function actions(ctx: Context, manage: boolean) {
       async execute(args, approve, signal) {
         fields(args, ...Object.keys(properties))
         for (const key of required) if (args[key] === undefined) throw new Error('Missing argument ' + key)
-        if (domain === 'workflow') return workflow(ctx, op, args, approve, signal)
-        if (domain === 'run') return run(ctx, op, args, approve)
+        if (domain === 'workflow') return workflow(ctx, op, args, approve, signal, guardCommands)
+        if (domain === 'run') return run(ctx, op, args, approve, guardCommands)
         return plugin(ctx, op as 'check' | 'test' | 'install' | 'reload', args, approve, signal)
       },
     })
@@ -69,7 +69,7 @@ export function actions(ctx: Context, manage: boolean) {
     add('plugin.check', 'Statically check plugin source', true, name)
     add('plugin.test', 'Test in a separate process with optional node and input', true, { ...name, node: string, input: {} }, ['name'])
     const publish = { ...name,
-      verify: { type: 'boolean', description: 'Check and test the staged copy before publishing. Stop on failure. Test and publish require separate approvals.' },
+      verify: { type: 'boolean', description: 'Check and test the staged copy before publishing. Stop on failure. Test and publish can require separate approvals.' },
       node: { ...string, description: 'Node to test. Requires verify=true, input and expected.' },
       input: {}, expected: { description: 'Exact expected JSON output' },
     }

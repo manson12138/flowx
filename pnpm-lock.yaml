@@ -246,6 +246,9 @@ importers:
       '@flowx/projects':
         specifier: workspace:*
         version: link:../projects
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
       '@flowx/server':
         specifier: workspace:*
         version: link:../server
@@ -267,6 +270,9 @@ importers:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
 
   packages/api:
     dependencies:
@@ -398,6 +404,9 @@ importers:
       '@flowx/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
 
   packages/festivals:
     dependencies:

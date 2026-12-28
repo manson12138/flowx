@@ -11,7 +11,7 @@ async function fixture(t: TestContext) {
   const provider = 'progress-test'
   const jobs = new Map<string, { sink: TurnSink; input: Prompt; finish(): void; fail(): void }>()
   ctx.plugin({ name: provider, inject: ['agents'], apply(api) {
-    api.agents.register({ id: provider, name: 'Test', history: 'messages', modes: [{ id: 'ask', name: 'Ask' }],
+    api.agents.register({ id: provider, name: 'Test', history: 'messages', modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(input, sink) {
         const done = Promise.withResolvers<void>()

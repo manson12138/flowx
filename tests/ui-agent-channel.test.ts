@@ -6,6 +6,10 @@ import { sleep, waitFor } from './helpers.ts'
 
 test('workflow receipts merge with a loading channel, preserve approval and draft, and link to each run', async t => {
   const restore = installDom()
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
   let stream!: Stream
   class Stream extends window.EventTarget {
     constructor() { super(); stream = this }
@@ -22,7 +26,8 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   let loading = false
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/agent') return Response.json({ projects: [project], chats: [], channels: [chat],
-      providers: [{ id: 'fixture', name: 'Agent', modes: [{ id: 'ask', name: '只读' }, { id: 'auto', name: '帮我批准' }] }] })
+      providers: [{ id: 'fixture', name: 'Test Agent', modes: [{ id: 'ask', name: '由我批准' }, { id: 'auto', name: '帮我批准' },
+        { id: 'owner', policy: 'full-access', name: '完全访问', confirmation: '仅限可信任务。' }] }] })
     if (url === '/api/agent/chats/c/mode') {
       assert.deepEqual(JSON.parse(String(init.body)), { previous: 'ask', mode: 'auto' })
       chat.mode = 'auto'
@@ -67,7 +72,13 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   find('.ag-mode [aria-pressed=false]').click()
   await waitFor(() => mode.textContent === '下轮 · 帮我批准')
   mode.click()
-  await waitFor(() => find('.ag-mode-info')?.textContent?.includes('只读'))
+  await waitFor(() => find('.ag-mode-info')?.textContent?.includes('由我批准'))
+  find('.ag-mode [aria-label="完全访问"]').click()
+  const access = await waitFor(() => find('dialog.ag-access[open]'))
+  assert.match(access.textContent!, /Flowx.*下一轮生效.*微信私聊.*数据丢失或泄露/)
+  access.dispatchEvent(new window.Event('cancel'))
+  await waitFor(() => !find('dialog.ag-access'))
+  assert.equal(chat.mode, 'auto')
   assert.equal(thread.scrollTop, 142)
   assert.equal(find('.ag-request'), request)
   assert.equal(input.value, '草稿')

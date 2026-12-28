@@ -96,7 +96,11 @@ JS
 
 [浏览器内核](../packages/client-kernel/src/kernel.js)单独维护服务、插件上下文和视图插槽。启动时按模块的 `inject` 逐轮加载，允许等待客户端 `apply` 完成。若剩余模块都无法启动，页面会列出缺失的服务。主机侧同样的缺依赖情形可以保持 `pending`。
 
-`ui-shell` 定义页面布局和插槽，视图插件通过 `ctx.slots.register` 或 `ctx.shell.registerPage` 挂载。同一视图可以挂载到多个容器。容器移除时只执行本次挂载的清理函数，注销视图时清理所有剩余挂载。启动失败时按逆序释放已激活的插件。模块版本变化时，内核沿服务依赖和插槽所有权找出受影响的视图，按启动清单顺序导入新模块，再清理和重新挂载。卸载后的上下文不能再提供服务、添加清理函数或订阅事件，包括 `ctx.storage.onChange`。若新模块初始化失败，浏览器会尝试用内存中的旧模块恢复。该恢复仅作用于当前页面。
+`ui-shell` 定义页面布局和插槽，视图插件通过 `ctx.slots.register` 或 `ctx.shell.registerPage` 挂载。同一视图可以挂载到多个容器。普通 `renderInto` 替换容器内容时只清理本次挂载，注销视图时清理所有剩余挂载。启动失败时按逆序释放已激活的插件。模块版本变化时，内核沿服务依赖和插槽所有权找出受影响的视图，按启动清单顺序导入新模块，再清理和重新挂载。卸载后的上下文不能再提供服务、添加清理函数或订阅事件，包括 `ctx.storage.onChange`。若新模块初始化失败，浏览器会尝试用内存中的旧模块恢复。该恢复仅作用于当前页面。
+
+需要跨导航复用视图时，容器所有者可用 `ctx.slots.createViewCache(container, limit = 8, reserved = [])` 创建独立缓存，调用 `cache.show(slot, { cache, target, setup })` 显示插槽。首次挂载时 `setup(attach)` 返回附加的视图参数，并可调用 `attach(parent, node)` 将侧栏等节点纳入同一生命周期。插槽注册变化会使该插槽的缓存失效。容器所有者可调用 `cache.remove(slot)` 主动失效，卸载时调用 `cache.dispose()` 释放所有挂载和监听器。
+
+`reserved` 中的每一项是一个 `[插槽名, 定义该插槽的插件名]` 二元组。容器最多接受 `limit - 1` 个永久常驻视图，预留名额只供指定视图使用。调用 `cache.declare(slot, policy)` 可在访问前登记策略，返回的函数用于撤销登记和释放实例。已登记的策略优先于 `show` 参数。`ctx.shell.viewPolicies()` 提供按插件名分组的注册视图快照，记录插槽、声明策略、当前申请和实际基础策略。普通导航页使用 [Shell 的注册接口](extensions.md#一级页面的缓存与生命周期)即可。
 
 主机热更新由[版本控制器](../packages/host/src/hot-plugins.ts)协调，另有预检、运行状态检查和文件提交步骤。详见[插件开发与安装](extensions.md)。
 

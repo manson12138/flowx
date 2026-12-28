@@ -16,27 +16,262 @@ function disposeViews(disposers) {
   }
 }
 
-function appendView(container, value, entry, mounted) {
+function appendView(container, value, entry, mounted, hooks) {
   if (value == null || value === false) return
   if (Array.isArray(value)) {
-    for (const item of value) appendView(container, item, entry, mounted)
+    for (const item of value) appendView(container, item, entry, mounted, hooks)
   } else if (value instanceof Node) {
     container.appendChild(value)
   } else if (typeof value === 'object' && 'node' in value) {
     // A mount belongs to both the registration and the target container.
     // Unloading either releases just this instance, exactly once.
-    if (typeof value.dispose === 'function') {
+    const lifecycle = hooks && (value.activate || value.deactivate)
+    if (lifecycle) hooks.add(value)
+    if (lifecycle || typeof value.dispose === 'function') {
       const dispose = () => {
         if (!mounted.delete(dispose)) return
         entry.disposers.delete(dispose)
-        value.dispose()
+        hooks?.delete(value)
+        value.dispose?.()
       }
       mounted.add(dispose)
       entry.disposers.add(dispose)
     }
-    appendView(container, value.node, entry, mounted)
+    appendView(container, value.node, entry, mounted, hooks)
   } else {
     container.appendChild(document.createTextNode(String(value)))
+  }
+}
+
+function cachePolicy(value) {
+  return value === 'pinned' || value === 'disposable' ? value : 'default'
+}
+
+function notifyViews(entry, method, props) {
+  for (const view of entry.hooks) {
+    const failed = error => console.error(`[flowx client] slot "${entry.name}" ${method} failed:`, error)
+    try {
+      const result = view[method]?.(props)
+      if (result?.then) Promise.resolve(result).catch(failed)
+    } catch (error) {
+      failed(error)
+    }
+  }
+}
+
+// Detached scroll containers can lose their offsets in WebKit. Restore them
+// synchronously, before activation can request a different destination.
+function rememberScroll(roots) {
+  const positions = []
+  function remember(node) {
+    const { scrollTop, scrollLeft } = node
+    if (scrollTop || scrollLeft) positions.push([node, scrollTop, scrollLeft])
+  }
+  for (const root of roots) {
+    remember(root)
+    root.querySelectorAll('*').forEach(remember)
+  }
+  return () => {
+    for (const [node, top, left] of positions) {
+      if (!node.isConnected) continue
+      node.scrollTop = top
+      node.scrollLeft = left
+    }
+  }
+}
+
+// One cache owns a container. Slot registration still owns each individual
+// mount, including views currently parked outside the document.
+class ViewCache {
+  constructor(slots, container, limit, reserved) {
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Invalid view cache limit')
+    this.slots = slots
+    this.container = container
+    this.limit = limit
+    this.reserved = new Map(reserved)
+    this.pinLimit = limit - this.reserved.size - 1
+    if (this.pinLimit < 0) throw new RangeError('Reserve one slot for navigation')
+    this.entries = new Map()
+    this.declarations = new Map()
+    this.pinRequests = new Set()
+    this.off = slots.onChange(name => this.remove(name))
+  }
+
+  // A reservation is bound to both the slot and its defining plugin. Other
+  // permanent pins are granted in request order, even before the first visit.
+  effective(name, policy) {
+    if (policy !== 'pinned' || !this.pinRequests.has(name)) return policy
+    let granted = 0
+    for (const slot of this.pinRequests) {
+      if (granted === this.pinLimit) break
+      if (slot === name) return 'pinned'
+      granted++
+    }
+    return 'default'
+  }
+
+  syncPin(name, policy) {
+    if (policy !== 'pinned') {
+      this.pinRequests.delete(name)
+      return
+    }
+    if (this.pinRequests.has(name)) return
+    if (this.reserved.has(name) && this.reserved.get(name) === this.slots.records.get(name)?.owner) return
+    this.pinRequests.add(name)
+    if (this.pinRequests.size > this.pinLimit) {
+      console.warn(`[flowx client] slot "${name}" is using default LRU caching until a permanent pin is available`)
+    }
+  }
+
+  declare(name, value) {
+    const policy = cachePolicy(value)
+    this.declarations.set(name, policy)
+    this.syncPin(name, policy)
+    return () => {
+      this.declarations.delete(name)
+      this.pinRequests.delete(name)
+      this.remove(name)
+    }
+  }
+
+  describeViews() {
+    const plugins = new Map()
+    for (const { name, views } of this.slots.records.values()) {
+      const declared = this.declarations.get(name)
+      const requested = this.entries.get(name)?.policy ?? declared
+      for (const owner of new Set(views.map(view => view.owner))) {
+        if (!plugins.has(owner)) plugins.set(owner, [])
+        plugins.get(owner).push({ slot: name, declared, requested, cache: this.effective(name, requested) })
+      }
+    }
+    return plugins
+  }
+
+  remove(name) {
+    const entry = this.entries.get(name)
+    if (!entry) return
+    this.entries.delete(name)
+    const declared = this.declarations.get(name)
+    this.syncPin(name, declared)
+    if (this.current === entry) this.detach(entry, false)
+    disposeViews(entry.mounted)
+    // A late release function may still reference this entry after forced unload.
+    entry.fragment.replaceChildren()
+    entry.companions.length = 0
+    entry.props = entry.restore = undefined
+    if (declared && entry.policy !== declared) this.slots.kernel.emit('view-cache-changed')
+  }
+
+  // The instance table follows visit order. Only background default pages
+  // compete for eviction. Releasing a lock never counts as a visit.
+  collect() {
+    if (this.switching) return
+    for (const entry of this.entries.values()) {
+      if (entry !== this.current && entry.page.cache === 'disposable') this.remove(entry.name)
+    }
+    for (const candidate of this.entries.values()) {
+      if (this.entries.size <= this.limit) break
+      if (candidate !== this.current && candidate.page.cache === 'default') this.remove(candidate.name)
+    }
+  }
+
+  create(name, policy) {
+    const entry = {
+      name, policy: cachePolicy(policy), pins: 0, hooks: new Set(), mounted: new Set(),
+      fragment: this.container.ownerDocument.createDocumentFragment(), companions: [],
+    }
+    this.syncPin(name, entry.policy)
+    const cache = this
+    entry.page = {
+      get active() { return cache.current === entry },
+      get cache() { return entry.pins ? 'pinned' : cache.effective(name, entry.policy) },
+      setCache(value) {
+        if (cache.entries.get(name) !== entry) return
+        const next = cachePolicy(value)
+        if (entry.policy === next) return
+        entry.policy = next
+        cache.syncPin(name, next)
+        cache.collect()
+        if (cache.entries.get(name) === entry) cache.slots.kernel.emit('view-cache-changed')
+      },
+      pin() {
+        entry.pins++
+        let released = false
+        return () => {
+          if (released) return
+          released = true
+          entry.pins--
+          if (cache.entries.get(name) === entry) cache.collect()
+        }
+      },
+    }
+    return entry
+  }
+
+  activate(entry, target, initial) {
+    entry.visit?.abort()
+    entry.visit = new AbortController()
+    notifyViews(entry, 'activate', { target, initial, signal: entry.visit.signal })
+  }
+
+  detach(entry, keep) {
+    this.current = undefined
+    entry.visit?.abort()
+    entry.visit = undefined
+    notifyViews(entry, 'deactivate')
+    if (keep && entry.page.cache !== 'disposable') {
+      entry.restore = rememberScroll([this.container, ...entry.companions.map(item => item.node)])
+      while (this.container.firstChild) entry.fragment.appendChild(this.container.firstChild)
+    } else this.container.replaceChildren()
+    // This scrollport is shared by all views, unlike their detached children.
+    this.container.scrollTop = this.container.scrollLeft = 0
+    for (const { node } of entry.companions) node.remove()
+  }
+
+  show(name, { cache, target, setup } = {}) {
+    if (!this.off) throw new Error('View cache is disposed')
+    if (this.switching) throw new Error('Cannot switch views during deactivation')
+    const previous = this.current
+    if (previous?.name === name) {
+      if (target !== undefined) this.activate(previous, target, false)
+      return previous.props
+    }
+    // Deactivation may synchronously release a lock on the destination.
+    // Defer collection until the new foreground page is protected.
+    if (previous) {
+      this.switching = true
+      try { this.detach(previous, true) }
+      finally { this.switching = false }
+    }
+    const saved = this.entries.get(name)
+    const entry = this.current = saved || this.create(name, this.declarations.get(name) ?? cache)
+    this.entries.delete(name)
+    this.entries.set(name, entry)
+    this.collect()
+    if (saved) {
+      for (const { parent, node } of entry.companions) parent.append(node)
+      this.container.append(entry.fragment)
+      entry.restore()
+      entry.restore = undefined
+    } else {
+      // Extra roots (e.g. a navigation sidebar) share the primary view's lifetime.
+      const attach = (parent, node) => {
+        entry.companions.push({ parent, node })
+        parent.append(node)
+      }
+      entry.props = { ...setup?.(attach), page: entry.page }
+      this.slots.mount(this.container, name, { ...entry.props, target }, entry.mounted, entry.hooks)
+    }
+    this.activate(entry, target, !saved)
+    return entry.props
+  }
+
+  dispose() {
+    this.off?.()
+    this.off = undefined
+    this.declarations.clear()
+    this.pinRequests.clear()
+    for (const name of this.entries.keys()) this.remove(name)
   }
 }
 
@@ -148,12 +383,21 @@ class SlotRegistry {
       this.rendered.delete(container)
     }
     container.replaceChildren()
+    const rendered = new Set()
+    this.mount(container, name, props, rendered)
+    if (rendered.size > 0) this.rendered.set(container, rendered)
+  }
+
+  createViewCache(container, limit = 8, reserved = []) {
+    return new ViewCache(this, container, limit, reserved)
+  }
+
+  mount(container, name, props, rendered, hooks) {
     const record = this.records.get(name)
     if (!record) return
-    const rendered = new Set()
     for (const entry of [...record.views]) {
       try {
-        appendView(container, entry.view(props), entry, rendered)
+        appendView(container, entry.view(props), entry, rendered, hooks)
       } catch (error) {
         console.error(`[flowx client] slot "${name}" view failed:`, error)
         const message = document.createElement('pre')
@@ -162,7 +406,6 @@ class SlotRegistry {
         container.appendChild(message)
       }
     }
-    if (rendered.size > 0) this.rendered.set(container, rendered)
   }
 
   names() {

@@ -39,7 +39,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const available = [project]
   const provider = { name: 'Codex', id: 'codex', defaultChatMode: 'auto', modes: [
     { id: 'ask', name: '由我批准' }, { id: 'auto', name: '帮我批准' },
-    { id: 'full-access', name: '完全访问', confirmation: '确认访问' }] }
+    { id: 'full-access', policy: 'full-access', name: '完全访问', confirmation: 'Codex 将能执行操作' }] }
+  const providers = [provider]
   let sent: any
   const replies: unknown[] = []
   const turn = { id: 'one', chat: 'c', status: 'running', input: { text: '测试', images: [] }, items: [] }
@@ -65,9 +66,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
       available.push({ name: 'demo', cwd, id: 'demo', bindings: {}, self: false })
       return Response.json({ id: 'demo' })
     }
-    if (url === '/api/agent') return Response.json({ providers: [provider], sources: [{ id: 'jira', name: 'Jira' }], projects: available,
+    if (url === '/api/agent') return Response.json({ providers, sources: [{ id: 'jira', name: 'Jira' }], projects: available,
       channels: [], chats: sent ? [{ id: 'c', title: '测试', running: true, ...sent }] : [] })
     if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
+    if (url === '/api/agent/models/second') return Response.json([{ id: 'other', name: 'Other', efforts: [] }])
     if (url === '/api/agent/models/codex') return Response.json([
       { id: 'm', name: 'M', default: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'low' },
       { id: 'n', name: 'N', efforts: ['high'], defaultEffort: 'high' },
@@ -142,7 +144,22 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.ok(find('[aria-label="在 flowx 新建聊天"]'))
   assert.ok(find('[aria-label="flowx，切换项目"]'))
   assert.ok(find('[aria-label="flowx，选择项目"]'))
-  assert.ok(find('[aria-label="此计算机，选择 Agent"]'))
+  const projectButton = find('[aria-label="flowx，选择项目"]')
+  assert.equal(find('.ag-context button'), projectButton)
+  assert.equal(find('[aria-label$="选择 Agent"]'), null)
+  providers.push({ ...provider, id: 'second', name: 'Second' })
+  stream.send('refresh', {})
+  await click('[aria-label="Codex，选择 Agent"]')
+  assert.doesNotMatch(find('.ag-context')!.textContent!, /此计算机/)
+  await click('.ag-context [aria-label="Second"]')
+  await click('[aria-label="Second，选择 Agent"]')
+  assert.ok(calls.includes('/api/agent/models/second'))
+  await click('.ag-context [aria-label="Codex"]')
+  await wait('[aria-label="Codex，选择 Agent"]')
+  providers.pop()
+  stream.send('refresh', {})
+  await wait('.ag-context > .ag-menu:only-child')
+  assert.equal(find('.ag-context button'), projectButton)
   const search = await wait('.ag-side > input[type="search"]:first-child') as HTMLInputElement
   assert.equal(search.nextElementSibling, find('.ag-side > [aria-label="新聊天"]'))
   assert.equal(find('button[aria-label="搜索对话"]'), null)
@@ -267,7 +284,19 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('[aria-label$="模型与推理强度"]')!.click()
   find('[aria-label$="权限模式"]')!.click()
   ;(await wait('[aria-label="完全访问"]')).click()
-  ;(await wait('[aria-label="取消"]')).click()
+  const dialog = await wait('dialog.ag-access[open]')
+  assert.equal(dialog.querySelector('header')!.textContent, '要启用完全访问吗？')
+  assert.match(dialog.textContent!, /Flowx.*无需逐次确认.*数据丢失或泄露/)
+  assert.doesNotMatch(dialog.textContent!, /Codex|了解更多|收起说明/)
+  assert.deepEqual([...dialog.querySelectorAll('li strong')].map(el => el.textContent), ['文件和文件夹', '终端命令', '网络和应用'])
+  const confirmAccess = '[aria-label="确认启用完全访问"]'
+  assert.ok(find(confirmAccess + ':disabled'))
+  await click('.ag-access input[type=checkbox]')
+  await wait(confirmAccess + ':enabled')
+  await click('.ag-access [aria-label="取消"]')
+  await sleep(0)
+  assert.equal(find('.ag-access'), null)
+  assert.equal(document.activeElement, find('[aria-label$="权限模式"]'))
   assert.equal(find('[aria-label$="权限模式"]')!.textContent, '帮我批准')
   find('[aria-label$="权限模式"]')!.click()
   ;(await wait('[aria-label="由我批准"]')).click()
@@ -275,7 +304,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('[aria-label$="权限模式"]')!.textContent, '由我批准')
   find('[aria-label$="权限模式"]')!.click()
   ;(await wait('[aria-label="完全访问"]')).click()
-  ;(await wait('[aria-label="允许完全访问"]')).click()
+  await wait('.ag-access input:not(:checked)')
+  assert.ok(find(confirmAccess + ':disabled'))
+  await click('.ag-access label')
+  await click(confirmAccess + ':enabled')
   await wait('.ag-unrestricted')
   assert.match(find('.fx-page-sidebar')!.textContent!, /flowx/)
   assert.match(find('.ag-empty')!.textContent!, /flowx/)
@@ -292,7 +324,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   ;(await wait('[aria-label="发送"]:enabled')).click()
   await wait('[aria-label="停止"]')
   assert.equal(find('.ag-mascot'), null)
-  assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', images: [] })
+  assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', confirmed: true, images: [] })
   await wait('.ag-nested .ag-chat.selected')
   assert.equal(find('.ag-chat .ag-workflow'), null)
   for (const selector of ['.ag-group > .ag-row', '.ag-nested .ag-chat', '.ag-tree > .ag-chat']) {

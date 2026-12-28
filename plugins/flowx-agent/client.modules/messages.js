@@ -23,7 +23,7 @@ function groupActivities(turn, current, pending, running, render) {
   return rows
 }
 
-function Message({ turn, pending, task, shell, connected, restoreText, cardView, readOnly }) {
+function Message({ turn, pending, task, shell, connected, restoreText, cardView }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const last = turn.items.at(-1)
@@ -40,7 +40,7 @@ function Message({ turn, pending, task, shell, connected, restoreText, cardView,
     if (pending?.async && pending.itemId === item.id) return null
     if (item.type === 'card') {
       const View = cardView(item.card.kind)
-      return View ? h(View, { key: item.id, card: item.card, readOnly }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
+      return View ? h(View, { key: item.id, card: item.card, readOnly: connected === false }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
     }
     if (item.type === 'activity') return h(Activity, { key: item.id, item, turn, running, waiting: running && pending?.itemId === item.id })
     if (!item.text) return null
@@ -97,15 +97,15 @@ const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
       attachmentError && h('small', null, attachmentError)))
 })
 
-export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, readOnly, hasAttachments }) {
+export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, hasAttachments }) {
   const list = useRef(null)
-  const initial = useRef(target)
+  const visited = useRef(null)
   const [following, follow] = useState(true)
   const running = turns.at(-1)?.status === 'running'
   useLayoutEffect(() => {
-    if (initial.current && turns.length) {
-      const index = turns.findIndex(t => t.id === initial.current)
-      initial.current = null
+    if (target && target !== visited.current && turns.length) {
+      const index = turns.findIndex(t => t.id === target.turn)
+      visited.current = target
       if (index >= 0 && index < turns.length - 1) {
         follow(false)
         list.current.querySelectorAll(':scope > div > article:not(.ag-workflow-message)')[index]?.scrollIntoView?.({ block: 'start' })
@@ -133,7 +133,7 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
       return () => { active = false }
     }
     if (gap > 1) el.scrollTop = el.scrollHeight
-  }, [turns, workflowMessages, following, pending, hasAttachments])
+  }, [target, turns, workflowMessages, following, pending, hasAttachments])
   const rows = []
   let next = 0
   function appendMessages(afterTurn) {
@@ -144,7 +144,7 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
   }
   appendMessages(null)
   for (const turn of turns) {
-    rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView, readOnly,
+    rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView,
       task: tasks?.find(task => task.turn === turn.id) || turn.task }))
     appendMessages(turn.id)
   }

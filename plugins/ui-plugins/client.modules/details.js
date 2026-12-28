@@ -1,4 +1,4 @@
-import { h, apiRequest, githubProfile } from '@flowx/client-modules/ui'
+import { h, apiRequest, renderPluginOwner } from '@flowx/client-modules/ui'
 
 export function status(plugin) {
   if (plugin.host?.state === 'pending') return ['pending', '等待依赖']
@@ -14,6 +14,20 @@ function fact(label, value) {
 
 function names(values) {
   return values?.length ? values.join('、') : ''
+}
+
+export const policyLabels = { pinned: '常驻', default: '普通缓存（LRU）', disposable: '离开即释放' }
+
+export function viewFacts(views) {
+  if (!views?.length) return null
+  return fact('注册视图', h('ul', { class: 'fx-plugin-listing' }, views.map(({ slot, declared, requested, cache }) => {
+    const notes = []
+    if (requested !== declared) notes.push('声明为' + policyLabels[declared] + '，已动态调整')
+    if (requested !== cache) notes.push('申请常驻，名额已满，已降级为 LRU')
+    return h('li', { 'data-view-slot': slot, 'data-view-cache': cache },
+      h('code', { text: slot }), ' · ', policyLabels[cache] || '不参与页面缓存',
+      notes.length > 0 && h('small', { text: notes.join('。') }))
+  })))
 }
 
 function transitions(plugin) {
@@ -66,19 +80,23 @@ async function showUsage(plugin, features, impact, signal) {
   }
 }
 
+export function installedOwner(plugin, summary) {
+  if (plugin.owner !== undefined) return plugin.owner
+  if (summary?.installed?.[plugin.name] === plugin.version) return summary?.owners?.[plugin.name]
+}
+
 function ownerLine(plugin, ctx, signal) {
   const market = ctx.get('marketplaceUpdates')
   if (plugin.owner === null || (!plugin.owner && !market)) return
   const row = h('div', { class: 'fx-plugin-owner', text: '所有者 · 暂无信息' })
   let shown
   function sync(summary) {
-    const owner = plugin.owner ?? (summary.installed?.[plugin.name] === plugin.version ? summary.owners?.[plugin.name] : undefined)
+    const owner = installedOwner(plugin, summary)
     if (shown === owner) return
     const focused = row.contains(document.activeElement)
     shown = owner
     if (owner) {
-      const link = githubProfile(owner)
-      row.replaceChildren('所有者 · GitHub', link)
+      const link = renderPluginOwner(row, owner, plugin.name)
       if (focused) link.focus({ preventScroll: true })
     } else row.textContent = '所有者 · 暂无信息'
   }
@@ -99,7 +117,7 @@ export function details(plugin, client, busy, signal, ctx) {
     fact('依赖服务', names(host?.requires)),
     fact('客户端服务', names(client?.provides)),
     fact('客户端依赖', names(client?.requires)),
-    fact('注册视图', names(client?.views)),
+    h('div', { class: 'fx-plugin-views' }, viewFacts(ctx.shell.viewPolicies().get(plugin.name))),
     fact('定义插槽', names(client?.slots)),
     plugin.hasClient && !client && fact('浏览器', '此页面尚未加载该插件。'))
   const dependents = [...new Set([...(host?.dependents || []), ...(client?.dependents || [])])]

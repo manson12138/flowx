@@ -18,7 +18,7 @@ import { originBadge } from './origin.js'
 import { renderPaletteSidebar } from './palette.js'
 import { renderLatestRunContext } from './run-context.js'
 import { syncTerminals } from './terminal.js'
-import { renderZoomBar } from './world.js'
+import { renderNodeTools } from './world.js'
 import { retryFields } from './retry.js'
 import { restoreJsonErrors } from './field-errors.js'
 import { nodeControls } from './node-controls.js'
@@ -205,7 +205,7 @@ export function renderSidebarOnly(app) {
   const { state } = app
   const main = app.rootEl?.querySelector('.fx-main')
   if (!main || state.history.open) return
-  main.querySelector('.fx-zoom-bar')?.replaceWith(renderZoomBar(state))
+  main.querySelector('.fx-node-tools')?.replaceWith(renderNodeTools(state))
   main.querySelector('.fx-editor-panel')?.remove()
   const panel = renderEditorPanel(state)
   if (panel) main.appendChild(panel)

@@ -1,3 +1,4 @@
+import { blockedToolCommand } from '@flowx/sdk/commands'
 import type { Context } from '@flowx/kernel'
 import type { Args, Contribution, SessionOptions } from './types.ts'
 import { marketInstall, type Listings } from './providers/marketplace.ts'
@@ -24,7 +25,8 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, option
   const manage = options.scope === 'manage'
   const listings: Listings | undefined = manage && ctx.marketplaceSearch && ctx.marketplaceRequestInstall ? new Map() : undefined
   function operations() {
-    const list = actions(ctx, manage)
+    const guardCommands = options.approval === 'full-access'
+    const list = actions(ctx, manage, guardCommands)
     if (listings && ctx.marketplaceRequestInstall && ctx.marketplaceSearch) list.push(marketInstall(ctx, listings, options))
     if (manage) for (const [key, entry] of extensions) {
       const { operation, description, signal } = entry
@@ -35,6 +37,9 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, option
           const parsed = operation.input.safeParse(args)
           if (!parsed.success) throw new Error('Invalid arguments. Check the action inputSchema.')
           const input = structuredClone(parsed.data)
+          if (guardCommands && blockedToolCommand(input)) {
+            throw new Error('Flowx blocked a high-risk command.')
+          }
           await approve('调用插件操作 ' + key, JSON.stringify(input))
           const live = AbortSignal.any([signal, request])
           live.throwIfAborted()

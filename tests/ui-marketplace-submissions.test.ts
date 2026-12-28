@@ -216,6 +216,8 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
   let owner = false, merged = false, reads = 0, checks = 0
+  const suggestion = Promise.withResolvers<Response>()
+  let reviewing: AbortSignal | undefined
   const writes: string[] = []
   const item = { number: 1, title: '示例插件', author: 'alice', base: 'b'.repeat(40), head: 'a'.repeat(40), url: 'https://github.com/wwog/flowx-marketplace/pull/1' }
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
@@ -239,7 +241,10 @@ test('review is private to the owner, keeps drafts during AI review and confirms
     if (url.endsWith('/detail')) return Response.json({ ...item, files: [{ path: 'demo/index.js', patch: '+<script>test</script>' }],
       history: [], ai: true, canMerge: false })
     assert.equal(input.confirm, true)
-    if (url.endsWith('/ai')) return Response.json({ suggestion: '请补充测试' })
+    if (url.endsWith('/ai')) {
+      reviewing = init.signal!
+      return suggestion.promise
+    }
     if (url.endsWith('/submit')) {
       assert.equal(input.body, '初稿\n\n请补充测试')
       writes.push(input.event)
@@ -292,7 +297,18 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   kernel.emit('invalidate', 'submissions')
   await waitFor(() => checks > previous)
   assert.equal(find('textarea[aria-label=审核意见]'), draft)
-  await confirm('AI 辅助审核')
+  const analysis = confirm('AI 辅助审核')
+  await waitFor(() => reviewing)
+  find('[data-nav=main]').click()
+  assert.equal(draft.isConnected, false)
+  kernel.emit('plugins/installed')
+  assert.equal(reviewing!.aborted, false)
+  suggestion.resolve(Response.json({ suggestion: '请补充测试' }))
+  await analysis
+  await waitFor(() => top.textContent.includes('已生成建议'))
+  find('[data-nav=plugins]').click()
+  assert.equal(find('textarea[aria-label=审核意见]'), draft)
+  assert.equal(tab().getAttribute('aria-pressed'), 'true')
   assert.equal(top.scrollTop, 120)
   assert.equal(draft.value, '初稿')
   button('追加到审核意见').click()

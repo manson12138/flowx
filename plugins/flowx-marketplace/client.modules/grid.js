@@ -1,4 +1,4 @@
-import { githubProfile } from '@flowx/client-modules/ui'
+import { officialPluginIcon, renderPluginOwner } from '@flowx/client-modules/ui'
 
 export const typesOf = item => item.types?.length ? item.types : ['其他']
 const versionLabel = version => version.startsWith('v') ? version : 'v' + version
@@ -117,7 +117,8 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     }
     const installed = current === 'system' ? '系统内置' : current === 'external' ? '外部目录'
       : current || item.updateFrom ? '已安装' : ''
-    trigger.setAttribute('aria-label', [title, installed, change || version, message?.text, phase || action].filter(Boolean).join('，'))
+    const official = officialPluginIcon(owner)
+    trigger.setAttribute('aria-label', [title, official && '官方插件', installed, change || version, message?.text, phase || action].filter(Boolean).join('，'))
     trigger.setAttribute('aria-busy', String(!!phase))
     const badge = installed && h('span', { class: 'fx-market-installed', 'aria-hidden': 'true' },
       h('svg', { width: 13, height: 13, viewBox: '0 0 16 16' },
@@ -129,7 +130,7 @@ export function marketGrid(h, icon, scrollContainer, signal) {
           h('span', { class: 'fx-market-spinner' })) : badge),
       h('span', { class: 'fx-market-name' },
         change && h('span', { class: 'fx-market-dot', 'aria-hidden': 'true' }),
-        h('span', { text: title })),
+        h('span', { class: 'fx-market-title', text: title }), official),
       h('span', { class: 'fx-market-version' + (message?.error ? ' error' : ''), text: status }))
     tile.heading.replaceChildren(...[
       h('h2', { text: title }),
@@ -141,8 +142,8 @@ export function marketGrid(h, icon, scrollContainer, signal) {
       if (ownerRow.contains(document.activeElement)) trigger.focus({ preventScroll: true })
       tile.owner = owner
       ownerRow.hidden = !owner
-      ownerRow.replaceChildren()
-      if (owner) ownerRow.append('所有者 · GitHub', githubProfile(owner))
+      if (owner) renderPluginOwner(ownerRow, owner, item.name)
+      else ownerRow.replaceChildren()
     }
     tile.details.replaceChildren(...[
       item.description && h('p', { text: item.description }),
@@ -167,5 +168,5 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     while (list.children.length > rows.length) list.lastChild.remove()
     position()
   }
-  return { list, logo, update, commit }
+  return { list, logo, update, commit, close }
 }

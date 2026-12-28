@@ -160,15 +160,15 @@ function details({ app, el, button, icon, post, manage }, snapshots) {
     body.replaceChildren(section, box, el('h2', '', '基本信息'), info)
   }
 
-  let timer
+  let timer, active = true
   function schedule() {
     clearTimeout(timer)
-    if (disposed || document.visibilityState === 'hidden') return
+    if (disposed || !active || document.visibilityState === 'hidden') return
     const delay = snapshots.get(app)?.nextRead - Date.now()
     timer = setTimeout(load, delay > 0 ? delay : 30_000)
   }
   async function load() {
-    if (disposed || refresh.disabled || document.visibilityState === 'hidden') return
+    if (disposed || !active || refresh.disabled || document.visibilityState === 'hidden') return
     const cached = snapshots.get(app)
     if (cached && !body.childElementCount) render(cached)
     if (cached?.nextRead > Date.now()) return schedule()
@@ -199,7 +199,7 @@ function details({ app, el, button, icon, post, manage }, snapshots) {
         }
         snapshots.set(app, snapshot)
         if (!refreshing || !body.querySelector('.fx-codex-section')) render(snapshot)
-        if (!refreshing || document.visibilityState === 'hidden') break
+        if (!refreshing || !active || document.visibilityState === 'hidden') break
       }
     } catch {
       if (disposed) return
@@ -219,10 +219,15 @@ function details({ app, el, button, icon, post, manage }, snapshots) {
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
   load()
-  return { node, dispose() {
-    disposed = true
-    clearTimeout(timer)
-    document.removeEventListener('visibilitychange', onVisibilityChange)
-    node.remove()
-  } }
+  return {
+    node,
+    activate() { active = true; load() },
+    deactivate() { active = false; clearTimeout(timer) },
+    dispose() {
+      disposed = true
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      node.remove()
+    },
+  }
 }

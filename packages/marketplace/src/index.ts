@@ -4,7 +4,7 @@ import type { Context } from '@flowx/kernel'
 import { isNewer, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
-import { defaultRepository, repositoryInput, type Repository } from './catalog.ts'
+import { defaultRepository, marketOwner, repositoryInput, type Repository } from './catalog.ts'
 import { catalog, snapshotCatalog, withRepository, type Catalog } from './repository.ts'
 import { MarketUpdates } from './updates.ts'
 
@@ -67,7 +67,8 @@ export function apply(ctx: Context, config: unknown) {
     const versions = installer.installedVersions()
     return { ...result, plugins: result.plugins.map(item => {
       const current = versions.get(item.name)
-      return current && isNewer(item.version, current) ? { ...item, updateFrom: current } : item
+      return { ...item, owner: marketOwner(result.repository, item.owner),
+        ...(current && isNewer(item.version, current) && { updateFrom: current }) }
     }) }
   }
 
@@ -143,7 +144,8 @@ export function apply(ctx: Context, config: unknown) {
           const task = installing.then(() => {
             signal.throwIfAborted()
             find(repo.id)
-            return installer.installDirectory(dir, entry, signal, { ...choice, preview })
+            const owner = marketOwner(repo, entry.owner)
+            return installer.installDirectory(dir, { ...entry, owner }, signal, { ...choice, preview })
           })
           installing = task.then(() => {}, () => {})
           const result = await task

@@ -31,6 +31,7 @@ import type {
   ListRunsFilter,
   ListWaitsFilter,
   NewJournalEvent,
+  RunRestrictions,
   RunSummary,
   RunView,
   StartOptions,
@@ -192,6 +193,7 @@ export class RuntimeService implements WorkflowsService {
       input: parsedInput,
     }
     if (trigger !== undefined) data.trigger = trigger
+    if (options?.guardCommands) data.guardCommands = true
     if (target) data.target = target
     if (previous) data.upstream = previous.upstream
     if (!this.journal.append(runId, 0, { type: 'run/created', data })) {
@@ -201,7 +203,7 @@ export class RuntimeService implements WorkflowsService {
     return { runId }
   }
 
-  async resume(waitId: string, payload: unknown, key?: symbol): Promise<{ runId: string }> {
+  async resume(waitId: string, payload: unknown, key?: symbol, restrictions?: RunRestrictions): Promise<{ runId: string }> {
     this.requireReady()
     const located = this.locateWait(waitId)
     if (!located) throw new FlowxError('WAIT_NOT_FOUND', `wait "${waitId}" was not found`)
@@ -240,7 +242,7 @@ export class RuntimeService implements WorkflowsService {
     }
     const answer = JSON.parse(journalJson(parsedPayload, 'resume payload'))
     const appended = this.journal.append(fold.runId, fold.events.at(-1)!.seq,
-      { type: 'wait/resolved', data: { waitId, payload: answer } })
+      { type: 'wait/resolved', data: { waitId, payload: answer, ...restrictions?.guardCommands && { guardCommands: true } } })
     if (!appended) {
       throw new FlowxError('WAIT_ALREADY_RESOLVED', `wait "${waitId}" is no longer open`)
     }
@@ -280,10 +282,10 @@ export class RuntimeService implements WorkflowsService {
     this.requestDrive(runId)
   }
 
-  async retry(runId: string, expected: { callIndex: number; attempt: number }): Promise<void> {
+  async retry(runId: string, expected: { callIndex: number; attempt: number }, restrictions?: RunRestrictions): Promise<void> {
     const { seq } = this.interrupted(runId, expected)
     const { callIndex, attempt } = expected
-    this.continueRun(runId, seq, { type: 'run/retried', data: { callIndex, attempt } })
+    this.continueRun(runId, seq, { type: 'run/retried', data: { callIndex, attempt, ...restrictions?.guardCommands && { guardCommands: true } } })
   }
 
   async confirm(runId: string, callIndex: number, attempt: number, output: unknown): Promise<void> {
@@ -572,6 +574,7 @@ export class RuntimeService implements WorkflowsService {
       }
       const exec: NodeExecutionContext = {
         workflow: { definitionId: record.id, workflowTitle: initialFold.workflowTitle },
+        ...initialFold.guardCommands && { guardCommands: true },
         graphContext: context,
         runId,
         callIndex: index,

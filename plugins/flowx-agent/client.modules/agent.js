@@ -24,18 +24,18 @@ function mergeWorkflow(history, messages) {
 
 // The stream belongs to the page. Changing chats replaces only the pending
 // history request, keeping the project list and reconnect timer alive.
-function useChatStream(id, refresh, fail) {
+function useChatStream(id, refresh, fail, visit) {
   const [history, setHistory] = useState(null)
   const [offline, disconnect] = useState(false)
   const pending = useRef()
   const snapshot = useEffectEvent(async () => {
-    if (!id) return
+    if (!id || visit.aborted) return
     const request = pending.current = { id, workflowMessages: [] }
     try {
       const result = await api('/chats/' + id)
-      if (pending.current === request) setHistory(mergeWorkflow(merge({ ...result, id }, request.latest), request.workflowMessages))
+      if (!visit.aborted && pending.current === request) setHistory(mergeWorkflow(merge({ ...result, id }, request.latest), request.workflowMessages))
     } catch (e) {
-      if (pending.current === request) fail(e.message)
+      if (!visit.aborted && pending.current === request) fail(e.message)
     } finally {
       if (pending.current === request) pending.current = null
     }
@@ -58,10 +58,12 @@ function useChatStream(id, refresh, fail) {
     setHistory(old => old?.id === id ? mergeWorkflow(old, [message]) : old)
   })
   useEffect(() => {
+    if (visit.aborted) return
     snapshot()
     return () => { pending.current = null }
-  }, [id])
+  }, [id, visit])
   useEffect(() => {
+    if (visit.aborted) return
     refresh()
     if (!window.EventSource) return
     const events = new window.EventSource('/api/agent/events')
@@ -70,20 +72,27 @@ function useChatStream(id, refresh, fail) {
     events.addEventListener('turn', update)
     events.addEventListener('workflow-message', workflow)
     events.onerror = () => disconnect(true)
-    return () => events.close()
-  }, [])
+    const stop = () => events.close()
+    visit.addEventListener('abort', stop, { once: true })
+    return () => {
+      visit.removeEventListener('abort', stop)
+      if (!visit.aborted) stop()
+    }
+  }, [visit])
   useEffect(() => {
-    if (window.EventSource && !offline) return
+    if (visit.aborted || (window.EventSource && !offline)) return
     const timer = setInterval(sync, 2500)
-    return () => clearInterval(timer)
-  }, [offline])
+    const stop = () => clearInterval(timer)
+    visit.addEventListener('abort', stop, { once: true })
+    return () => { visit.removeEventListener('abort', stop); stop() }
+  }, [offline, visit])
   return { history, offline }
 }
 
-export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardView }) {
+export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardView, visit }) {
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const [data, setData] = useState(empty)
-  const [selection, setSelection] = useState(state.selection || {})
+  const selection = state.selection || {}
   const [models, setModels] = useState([])
   const [modelError, setModelError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -103,7 +112,10 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
   const key = chat?.id || project?.id
   const draft = state.drafts.get(key) ?? chat ?? {}
-  const { history, offline } = useChatStream(chat?.id, refresh, fail)
+  const selectedMode = chat?.channel ? chat.mode : draft.mode ?? chat?.mode ?? provider?.defaultChatMode
+  const mode = provider?.modes.find(m => m.id === selectedMode) ?? provider?.modes.find(m => m.id === provider.defaultChatMode)
+    ?? provider?.modes[0]
+  const { history, offline } = useChatStream(chat?.id, refresh, fail, visit)
   const turns = chat && history?.id === chat.id ? history.turns : []
   const latest = turns.at(-1)
   const running = ['queued', 'running'].includes(latest?.status)
@@ -117,17 +129,19 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
   const pending = running ? history.requests[0] : question
 
   function change(fields) {
-    const current = state.drafts.get(key) ?? chat ?? {}
+    const current = state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
     const patch = typeof fields === 'function' ? fields(current) : fields
     state.drafts.set(key, { ...current, ...patch })
     edit(n => n + 1)
   }
   function select(id, entry, agent = provider?.id, section = 'project') {
     state.selection = { section, project: id, chat: entry?.id, turn: entry?.turn, provider: entry?.provider || agent }
-    setSelection(state.selection)
+    edit(n => n + 1)
     fail('')
-    shell.closeSidebar()
-    input.current?.focus()
+    if (main.current?.isConnected) {
+      shell.closeSidebar()
+      input.current?.focus()
+    }
   }
   async function refresh() {
     const rev = ++version.current
@@ -173,9 +187,12 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     try {
       const result = steerable
         ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, request: question?.id })
-        : await api('/turns', { ...payload, project: project.id, chat: chat?.id, provider: provider.id })
-      if (!question && state.drafts.get(key) === draft) {
-        if (steerable) change({ text: '' })
+        : await api('/turns', { ...payload, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
+          ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
+      if (state.drafts.get(key) === draft) {
+        if (steerable) {
+          if (!question) change({ text: '' })
+        } else if (question) change({ mode: undefined, confirmed: undefined })
         else state.drafts.delete(key)
       }
       if (steerable) return
@@ -200,8 +217,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
       chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
-    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, target: selection.turn, tasks: data.tasks,
-      readOnly: disconnected || (chat.channel ? chat.mode : draft.mode ?? provider?.defaultChatMode) === 'read-only',
+    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, target: selection.turn && selection, tasks: data.tasks,
       workflowMessages: history?.id === chat.id ? history.workflowMessages : undefined,
       hasAttachments: !!draft.images?.length, connected: chat.connected, restoreText: chat.connected && !draft.text && !draft.images?.length ? text => {
         change({ text })
@@ -225,13 +241,13 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     pending && !pending.async && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
     question && h(Request, { key: latest.id + '/' + question.itemId, request: question, hidden: question !== pending,
       sending: busy || (running ? !steerable : !provider || disconnected),
-      answer: text => submit({ text, mode: chat.mode, model: chat.model, effort: chat.effort, after: latest.id }, question) }),
+      answer: text => submit({ text, model: chat.model, effort: chat.effort, after: latest.id }, question) }),
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
-    !queue && project && !disconnected && h(Composer, { key, project, projects: data.projects, FilePicker,
-      settings, select, open, draft, change, changeChannelMode, provider, models,
-      providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
+    !queue && project && !disconnected && h(Composer, { key, visit, project, projects: data.projects, FilePicker,
+      settings, select, open, draft, change, changeChannelMode, provider, models, mode,
+      providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); select(project.id, null, id) },
       greeting: !chat && festival?.greeting,
       busy: busy || (chat?.running && !steerable) || (chat && history?.id !== chat.id),
       running, steerable, submit, stop, fail, chat, input, main }),

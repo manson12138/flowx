@@ -91,7 +91,7 @@ export function apply(ctx) {
     }
   })
   ctx.provide('pluginMarketplace', ({
-    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer, readFileBase64,
+    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer, readFileBase64, page,
   }) => {
     let catalog
     let featured = []
@@ -191,7 +191,7 @@ export function apply(ctx) {
       return items.filter(item => !pending.has(item.name))
     }
 
-    const posting = submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, desktop: ctx.get('desktop'),
+    const posting = submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, owner: page, desktop: ctx.get('desktop'),
       showMarket(name) {
         selected = 'flowx'
         switchList(false)
@@ -211,7 +211,7 @@ export function apply(ctx) {
       if (review.getAttribute('aria-pressed') === 'true') switchList(false)
     }
     async function syncReviews() {
-      if (signal.aborted || !githubConnected) return
+      if (signal.aborted || !page.active || !githubConnected) return
       const request = readingReviews = {}
       try {
         const result = await apiRequest('/marketplace/reviews/summary', {
@@ -228,7 +228,7 @@ export function apply(ctx) {
       } finally {
         if (!signal.aborted && readingReviews === request) {
           clearTimeout(reviewTimer)
-          if (review.parentNode) reviewTimer = setTimeout(() => {
+          if (page.active && review.parentNode) reviewTimer = setTimeout(() => {
             if (!document.hidden) void syncReviews()
           }, 60_000)
         }
@@ -576,7 +576,7 @@ export function apply(ctx) {
     }
 
     switchList(false)
-    return h('section', { class: 'fx-market' },
+    const node = h('section', { class: 'fx-market' },
       h('style', { text: styles }),
       h('header', { class: 'fx-plugin-heading' }, h('h1', { text: '插件市场' }),
         h('div', { class: 'fx-plugin-actions' }, updateAll, add, upload)),
@@ -584,5 +584,10 @@ export function apply(ctx) {
       h('div', { class: 'fx-market-tabs' },
         tabs, controls, recheck),
       info, hint, status, filters, banner.root, list, posting.panel)
+    return {
+      node, syncSummary,
+      activate() { void syncReviews(); posting.activate() },
+      deactivate() { clearTimeout(reviewTimer); posting.deactivate(); grid.close() },
+    }
   })
 }

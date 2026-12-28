@@ -1,7 +1,7 @@
 import type { PluginStorage } from '@flowx/kernel'
 import { isNewer } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
-import { defaultRepository, type Listing, type Repository } from './catalog.ts'
+import { defaultRepository, marketOwner, type Listing, type Repository } from './catalog.ts'
 import type { Catalog } from './repository.ts'
 
 type Candidate = Pick<Listing, 'name' | 'title' | 'description' | 'types' | 'version'>
@@ -140,7 +140,7 @@ export class MarketUpdates {
         const item = index.entries.get(name)
         // Only attribute an untracked copy when all exact matches agree.
         if (item?.version === current) {
-          const owner = index.owners.get(name)
+          const owner = marketOwner(repository, index.owners.get(name))
           if (!owners.has(name)) owners.set(name, owner)
           else if (owners.get(name) !== owner) owners.set(name, undefined)
         }

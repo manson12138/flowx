@@ -5,7 +5,7 @@ import { homedir, hostname, userInfo } from 'node:os'
 import { basename, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, installDom, mockEventSource, withoutMapGroupBy } from './dom.ts'
+import { boot, clientPlugin, installDom, mockEventSource, withoutMapGroupBy } from './dom.ts'
 import { z } from '@flowx/sdk'
 import { connectionStore } from '../packages/apps/src/store.ts'
 import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
@@ -49,7 +49,8 @@ function answerModal(label: string) {
 
 function registerWorkbench(drafts = new Map<string, unknown>()) {
   let cleanup: (() => void) | undefined
-  let viewFactory: ((props: { navigation: HTMLElement }) => HTMLElement) | undefined
+  type View = (props: { navigation: HTMLElement }) => { node: HTMLElement }
+  let viewFactory: View | undefined
   ;(applyWorkbench as (ctx: any) => void)({
     storage: {
       async entries() { return [...drafts] },
@@ -61,7 +62,7 @@ function registerWorkbench(drafts = new Map<string, unknown>()) {
       if (typeof result === 'function') cleanup = result as () => void
     },
     slots: {
-      register(name: string, factory: (props: { navigation: HTMLElement }) => HTMLElement) {
+      register(name: string, factory: View) {
         if (name === 'main') viewFactory = factory
       },
     },
@@ -70,7 +71,7 @@ function registerWorkbench(drafts = new Map<string, unknown>()) {
   const navigation = document.createElement('nav')
   document.body.append(navigation)
   return {
-    drafts, navigation, mount: () => viewFactory!({ navigation }),
+    drafts, navigation, mount: () => viewFactory!({ navigation }).node,
     dispose: () => { cleanup?.(); navigation.remove() },
   }
 }
@@ -106,7 +107,13 @@ function mountWorkbench(t: TestContext, host: TestHost, drafts?: Map<string, unk
     rightClick(id)
     workbench.navigation.querySelector<HTMLButtonElement>(`.fx-workflow-menu [data-action="${action}"]`)!.click()
   }
-  return { domWindow, workbench, root, row, rightClick, choose }
+  const rename = (id: string) => {
+    choose(id, 'rename-workflow')
+    const input = row(id).parentElement!.querySelector<HTMLInputElement>('[data-workflow-title]')!
+    assert.equal(document.activeElement, input)
+    return input
+  }
+  return { domWindow, workbench, root, row, rightClick, choose, rename }
 }
 
 test('returning to the workflow tab picks up Agent creations without replacing the selected editor', async (t) => {
@@ -145,8 +152,9 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   row.click()
   await waitFor(() => find('[data-workflow-id="second"][aria-current]'), 'selected workflow')
   const editor = find('.fx-main')
-  const title = find('[data-workflow-title]') as HTMLInputElement
-  title.value = 'unfinished rename'
+  const title = find('.fx-workflow-title')
+  assert.equal(window.getComputedStyle(title).display, 'none')
+  assert.equal(find('.fx-editor .fx-topbar'), null)
   find('[data-nav="plugins"]').click()
   assert.ok(find('[data-nav="plugins"].active'))
   assert.equal(tree.isConnected, false)
@@ -169,8 +177,8 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   assert.ok(find('.fx-shell-main .fx-editor'))
   assert.ok(find('[data-workflow-id="second"][aria-current]'))
   assert.equal(find('.fx-main'), editor)
-  assert.equal(find('[data-workflow-title]'), title)
-  assert.equal(title.value, 'unfinished rename')
+  assert.equal(find('.fx-workflow-title'), title)
+  assert.equal(title.textContent, 'second')
   Object.defineProperty(document, 'hidden', { configurable: true, value: true })
   tick()
   assert.equal(requests, before + 1)
@@ -181,11 +189,72 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   assert.ok(find('[data-workflow-id="daily-weather"][aria-current]'))
 })
 
+test('desktop canvas gives the first 50px of empty space to window dragging and keeps nodes interactive', async t => {
+  const restore = installDom(undefined, true)
+  const calls: string[] = []
+  Object.assign(window, { __FLOWX_DESKTOP__: {
+    async startDragging() { calls.push('drag') },
+    async toggleMaximize() { calls.push('maximize') },
+  } })
+  const graph = { nodes: [{ id: 'task', type: 'delay', config: {} }], edges: [] }
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    Response.json(url === '/api/workflows' ? { workflows: [{ id: 'demo', graph }] } : {}))
+  const kernel = await boot({ plugins: ['ui-shell', 'ui-workbench'].map(clientPlugin) })
+  t.after(() => { kernel.disposePlugins(); restore() })
+  const canvas = await waitFor(() => document.querySelector<HTMLElement>('.fx-canvas:has(.fx-node)'))
+  const world = canvas.querySelector<HTMLElement>('.fx-world')!
+  assert.equal(window.getComputedStyle(canvas).cursor, 'default')
+  assert.equal(window.getComputedStyle(canvas.querySelector('.fx-node')!).cursor, 'grab')
+  const press = (target: Element, clientY: number, detail = 1) => {
+    const init = { bubbles: true, cancelable: true, clientY, detail }
+    const down = target.dispatchEvent(new window.MouseEvent('pointerdown', init))
+    if (down) target.dispatchEvent(new window.MouseEvent('mousedown', init))
+    const panning = canvas.classList.contains('panning')
+    target.dispatchEvent(new window.MouseEvent('pointerup', init))
+    return panning
+  }
+  assert.equal(press(canvas, 49), false)
+  assert.equal(press(world, 5, 2), false)
+  assert.equal(press(canvas, 50), true)
+  assert.equal(press(canvas.querySelector('.fx-node')!, 20), false)
+  assert.ok(canvas.querySelector('.fx-node.selected'))
+  assert.deepEqual(calls, ['drag', 'maximize'])
+})
+
+test('compact workflow creation keeps the sidebar open and selects the new row name', async t => {
+  const restore = installDom(undefined, true)
+  const compact = Object.assign(new window.EventTarget(), { matches: true })
+  Object.assign(window, { matchMedia: () => compact })
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/nodes') return Response.json({ nodes: [{ name: 'delay' }] })
+    if (url.endsWith('/graph')) {
+      const { title, nodes, edges } = JSON.parse(String(init.body))
+      return Response.json({ workflow: { id: 'new', title, graph: { nodes, edges } } })
+    }
+    return Response.json({})
+  })
+  const kernel = await boot({ plugins: ['ui-shell', 'ui-workbench'].map(clientPlugin) })
+  t.after(() => { kernel.disposePlugins(); restore() })
+  const add = await waitFor(() => document.querySelector<HTMLButtonElement>('[data-action="new-workflow"]:enabled'))
+  document.querySelector<HTMLElement>('.fx-nav-toggle')!.click()
+  add.click()
+  const input = await waitFor(() => document.querySelector<HTMLInputElement>('.fx-workflow-item [data-workflow-title]'))
+  assert.equal(document.querySelector('.fx-shell-nav')!.getAttribute('data-sidebar'), 'open')
+  assert.equal(document.activeElement, input)
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [0, input.value.length])
+  input.value = '早报'
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  assert.equal(document.querySelector('.fx-workflow-title')!.textContent, '早报')
+  assert.equal(document.querySelector('.fx-editor input[data-workflow-title]'), null)
+  assert.equal(document.activeElement?.getAttribute('data-workflow-id'), 'new')
+  await sleep(0)
+})
+
 test('a live Agent edit replaces a manual draft with the scheduled revision without reopening the workbench', async t => {
   const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'], workflowDir: makeTempDir() })
   const { definitions } = host.host.ctx
   const sources = mockEventSource(t)
-  const { root, row, domWindow, workbench } = mountWorkbench(t, host)
+  const { root, row, domWindow, workbench, rename } = mountWorkbench(t, host)
   const changed = () => sources[0].emit('workflows-changed', {})
   await waitFor(() => root.textContent?.includes('还没有工作流'))
   const id = 'weather'
@@ -194,7 +263,7 @@ test('a live Agent edit replaces a manual draft with the scheduled revision with
   changed()
   const original = await waitFor(() => row(id), 'created by Agent', 1000)
   assert.match(original.textContent, /调试中.*手动/)
-  const title = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
+  const title = root.querySelector('.fx-workflow-title')!
   const tree = workbench.navigation.querySelector<HTMLElement>('.fx-workflow-tree')!
   tree.scrollTop = 125
   const card = root.querySelector<HTMLElement>('[data-node-id="message"]')!
@@ -209,8 +278,8 @@ test('a live Agent edit replaces a manual draft with the scheduled revision with
   await waitFor(() => row(id).textContent.includes('已停用'), 'new scheduled graph', 1000)
   assert.equal(row(id), original)
   assert.equal(tree.scrollTop, 125)
-  assert.equal(title.value, graph.title)
-  assert.equal(root.querySelector('[data-workflow-title]'), title)
+  assert.equal(title.textContent, graph.title)
+  assert.equal(root.querySelector('.fx-workflow-title'), title)
   assert.ok(root.querySelector('[data-node-id="daily"]'))
   assert.ok(root.querySelector('[data-node-id="message"].selected'))
   const toggle = triggerSwitch(original)
@@ -224,18 +293,21 @@ test('a live Agent edit replaces a manual draft with the scheduled revision with
   await waitFor(() => !definitions.triggersEnabled(id), 'switch used the new revision', 1000)
   await waitFor(() => toggle.getAttribute('aria-checked') === 'false')
 
-  title.focus()
-  title.value = '本地编辑'
+  const input = rename(id)
+  input.value = '本地编辑'
+  definitions.saveGraph({ id: 'another', nodes: [], edges: [] })
   definitions.setDisplayTitle(id, '另一窗口改名')
   changed()
-  await sleep(250)
-  assert.equal(title.value, '本地编辑')
-  assert.equal(document.activeElement, title)
-  title.value = graph.title
-  title.blur()
+  await waitFor(() => row('another'), 'concurrent addition')
+  assert.equal(input.value, '本地编辑')
+  assert.equal(document.activeElement, input)
+  assert.equal(row(id), original)
+  assert.equal(tree.scrollTop, 125)
+  input.value = graph.title
+  input.blur()
   sources[0].emit('hello', {})
-  await waitFor(() => title.value === '另一窗口改名', 'reconnect catches a missed rename', 1000)
-  assert.equal(root.querySelector('[data-workflow-title]'), title)
+  await waitFor(() => title.textContent === '另一窗口改名', 'reconnect catches a missed rename', 1000)
+  assert.equal(root.querySelector('.fx-workflow-title'), title)
 })
 
 test('a remote revision never replaces a local unsaved edit, even while a graph request is in flight', async t => {
@@ -352,15 +424,15 @@ test('workflow switches target their own row and keep the selected canvas, scrol
   definitions.setTriggersEnabled('invalid', false)
   const { root, row } = mountWorkbench(t, host)
   await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'manual workflow selected')
-  const title = root.querySelector('[data-workflow-title]')!
+  const title = root.querySelector('.fx-workflow-title')!
   assert.ok(title.hasAttribute('data-scroll-title'))
   assert.ok(row('beta').querySelector('.fx-workflow-name[data-scroll-title] bdi'))
   assert.ok(!row('beta').hasAttribute('title'))
   assert.equal(root.querySelector('[data-action="toggle-triggers"]'), null)
   assert.equal(triggerSwitch(row('alpha')), null)
   assert.ok(triggerSwitch(row('invalid')).disabled)
-  for (const [action, label] of [['toggle-runpanel', '执行历史'], ['run', '手动运行']]) {
-    const button = root.querySelector<HTMLButtonElement>(`.fx-editor-actions [data-action="${action}"]`)!
+  for (const [action, label] of [['toggle-runpanel', '历史'], ['run', '触发']]) {
+    const button = root.querySelector<HTMLButtonElement>(`.fx-zoom-bar [data-action="${action}"]`)!
     assert.equal(button.getAttribute('aria-label'), label)
     assert.ok(button.title.includes(label))
     assert.ok(button.querySelector('svg'))
@@ -379,7 +451,7 @@ test('workflow switches target their own row and keep the selected canvas, scrol
     assert.equal(document.activeElement, toggle)
     assert.equal(tree.scrollTop, 180)
     assert.ok(row('alpha').hasAttribute('aria-current'))
-    assert.equal(root.querySelector('[data-workflow-title]'), title)
+    assert.equal(root.querySelector('.fx-workflow-title'), title)
   }
 })
 
@@ -399,7 +471,7 @@ test('the recovery menu enables only the chosen schedule without navigating or r
   const action = () => workbench.navigation.querySelector<HTMLButtonElement>('[data-action=enable-workflow]')
   const toggle = () => triggerSwitch(row('alpha'))
   await waitFor(() => row('alpha')?.hasAttribute('aria-current') && row('beta')?.querySelector('.is-pending-enable'), 'ready')
-  const title = root.querySelector('[data-workflow-title]')
+  const title = root.querySelector('.fx-workflow-title')
   const card = root.querySelector('.fx-node[data-node-id=step2]')
   for (const id of ['beta', 'alpha']) {
     rightClick(id)
@@ -410,7 +482,7 @@ test('the recovery menu enables only the chosen schedule without navigating or r
     assert.ok(definitions.triggersEnabled(id))
     assert.equal(definitions.triggerPauses().has(id), false)
     assert.ok(row('alpha').hasAttribute('aria-current'))
-    assert.equal(root.querySelector('[data-workflow-title]'), title)
+    assert.equal(root.querySelector('.fx-workflow-title'), title)
     assert.equal(root.querySelector('.fx-node[data-node-id=step2]'), card)
     assert.equal(toggle().getAttribute('aria-checked'), String(id === 'alpha'))
     assert.equal(toggle().disabled, false)
@@ -451,7 +523,7 @@ test('keeping a recovered workflow disabled only clears the chosen reminder and 
   const action = () => workbench.navigation.querySelector<HTMLButtonElement>('[data-action=keep-disabled]')
   const marked = (id: string) => row(id)?.querySelector('.is-pending-enable')
   await waitFor(() => marked('alpha') && marked('beta'), 'recovered workflows')
-  const title = root.querySelector('[data-workflow-title]')
+  const title = root.querySelector('.fx-workflow-title')
   for (const id of ['on', 'off', 'invalid']) {
     rightClick(id)
     assert.equal(action(), null)
@@ -466,7 +538,7 @@ test('keeping a recovered workflow disabled only clears the chosen reminder and 
     assert.equal(definitions.triggersEnabled(id), false)
     assert.equal(definitions.triggerPauses().has(id), false)
     assert.ok(row('alpha').hasAttribute('aria-current'))
-    assert.equal(root.querySelector('[data-workflow-title]'), title)
+    assert.equal(root.querySelector('.fx-workflow-title'), title)
     assert.equal(triggerSwitch(row(id)).getAttribute('aria-checked'), 'false')
     if (id === 'beta') assert.ok(marked('alpha'))
     rightClick(id)
@@ -847,7 +919,7 @@ test('finished live runs restore the editor while completed history stays open',
     const canvas = root.querySelector('[data-world]')
     const button = action('run')
     button.click()
-    await waitFor(() => !button.isConnected && action('run')?.disabled === false, id + ' returned to editor')
+    await waitFor(() => button === action('run') && !button.disabled, id + ' returned to editor')
     assert.equal(root.querySelector('[data-world]'), canvas, 'fast run did not replace the editor')
     if (status === 'failed') assert.match(root.querySelector('.fx-toast')!.textContent, /运行失败：.*durationMs/)
     assert.equal(root.querySelector('.fx-history-topbar, [data-playbar], [data-run-panel]'), null)
@@ -864,7 +936,7 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   const { workflows } = host.host.ctx
   const { root, row, domWindow } = mountWorkbench(t, host)
   const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!
-  const cancel = () => root.querySelector<HTMLButtonElement>('.fx-topbar [data-action="cancel-run"]')
+  const cancel = () => root.querySelector<HTMLButtonElement>('.fx-topbar [data-action="cancel-run"], [data-active-run] [data-action="cancel-run"]')
   await waitFor(() => row('slow'), 'workflows loaded')
   row('slow').click()
   action('run').click()
@@ -892,7 +964,7 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   globalThis.fetch = request
   assert.equal(cancel()?.dataset.runId, manual)
   cancel()!.click()
-  await waitFor(() => root.querySelector('.fx-editor-actions'), 'return to editor after cancelling manual run')
+  await waitFor(() => root.querySelector('.fx-zoom-bar [data-action=run]'), 'return to editor after cancelling manual run')
   assert.equal(root.querySelector('.fx-toast')?.textContent, '运行已取消')
   assert.equal(cancel()?.dataset.runId, other.runId)
   assert.equal((await workflows.get(manual))?.status, 'cancelled')
@@ -928,7 +1000,7 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   assert.equal(root.querySelectorAll('.fx-history-step').length, 2)
   assert.ok(root.querySelector('.fx-history-node.fx-hstate-completed'))
   cancel()!.click()
-  await waitFor(() => root.querySelector('.fx-editor-actions'), 'return to editor after cancelling scheduled run')
+  await waitFor(() => root.querySelector('.fx-zoom-bar [data-action=run]'), 'return to editor after cancelling scheduled run')
   assert.equal(cancel(), null)
   assert.equal((await workflows.get(approval.runId))?.status, 'cancelled')
 })
@@ -1082,7 +1154,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
 
   const background = await host.host.ctx.workflows.start('confirmation', { question: 'test' })
   await host.host.ctx.workflows.waitForIdle()
-  const { domWindow, workbench, root, row, choose } = mountWorkbench(t, host)
+  const { domWindow, workbench, root, row, choose, rename } = mountWorkbench(t, host)
   await waitFor(() => row('loop-test') && triggerSwitch(row('auto')), 'workflow list loaded')
   assert.equal(workbench.navigation.querySelectorAll('[data-workflow-id]').length, workflowsBody.workflows.length)
   assert.ok(workbench.navigation.querySelector('[data-action="new-workflow"]'))
@@ -1119,10 +1191,10 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.equal(toggle().getAttribute('aria-checked'), 'false')
   row('loop-test').click()
   assert.equal(toggle(), null)
-  const historyButton = () => root.querySelector<HTMLElement>('.fx-topbar [data-action="toggle-runpanel"]')!
-  assert.equal(historyButton().textContent, '执行历史')
+  const historyButton = () => root.querySelector<HTMLElement>('.fx-zoom-bar [data-action="toggle-runpanel"]')!
+  assert.equal(historyButton().textContent, '历史')
   historyButton().click()
-  await waitFor(() => root.querySelectorAll('.fx-topbar .fx-run-row').length === 2, 'execution history')
+  await waitFor(() => root.querySelectorAll('.fx-zoom-bar .fx-run-row').length === 2, 'execution history')
   domWindow.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape' }))
   assert.equal(root.querySelector('[data-run-panel]'), null)
   assert.equal(historyButton().getAttribute('aria-expanded'), 'false')
@@ -1286,7 +1358,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
 
   // Return to the editor and check the selected node's latest-run context.
   ;(root.querySelector('[data-action="close-history"]') as HTMLElement).click()
-  await waitFor(() => root.querySelector('.fx-topbar [data-action="run"]'), 'return to editor')
+  await waitFor(() => root.querySelector('.fx-zoom-bar [data-action="run"]'), 'return to editor')
   assert.equal(root.querySelector('.fx-history-topbar'), null)
   const helloNode = root.querySelector('.fx-node[data-node-id="hello"]') as HTMLElement
   assert.equal(helloNode.style.width, historyBash.style.width)
@@ -1589,7 +1661,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   })
 
   await t.test('one click creates a workflow and the title is editable without a native prompt', async () => {
-    const title = () => root.querySelector<HTMLInputElement>('[data-workflow-title]')!
+    const title = () => workbench.navigation.querySelector<HTMLInputElement>('[data-workflow-title]')!
     workbench.navigation.querySelector<HTMLButtonElement>('[data-action="new-workflow"]')!.click()
     await waitFor(() => title()?.value === '未命名工作流', 'new workflow')
     assert.equal(document.activeElement, title())
@@ -1599,24 +1671,30 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.equal(toggle(), null)
     title().value = '  每日工作流  '
     title().dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    assert.equal(title().value, '每日工作流')
+    assert.equal(title(), null)
+    assert.equal(document.activeElement, row(id))
     assert.match(row(id).textContent!, /每日工作流/)
     await waitFor(() => host.host.ctx.definitions.get(id)?.title === '每日工作流', 'persist title')
-    title().focus()
-    title().value = '取消改动'
-    title().dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    assert.equal(title().value, '每日工作流')
-    row('confirmation').click()
-    title().focus()
-    title().value = '确认工作流'
-    title().blur()
+    const cancel = rename(id)
+    cancel.value = '取消改动'
+    cancel.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    assert.equal(title(), null)
+    assert.equal(row(id).querySelector('bdi')!.textContent, '每日工作流')
+    const canvas = root.querySelector('[data-world]')
+    const tree = workbench.navigation.querySelector<HTMLElement>('.fx-workflow-tree')!
+    tree.scrollTop = 95
+    const other = rename('confirmation')
+    other.value = '确认工作流'
+    other.blur()
     await waitFor(() => host.host.ctx.definitions.get('confirmation')?.title === '确认工作流', 'workflow display name')
-    row(id).click()
-    assert.equal(title().value, '每日工作流')
+    assert.equal(tree.scrollTop, 95)
+    assert.equal(root.querySelector('[data-world]'), canvas)
+    assert.equal(root.querySelector('.fx-workflow-title')!.textContent, '每日工作流')
+    assert.ok(row(id).hasAttribute('aria-current'))
   })
 
   await t.test('drag commits on release and slow saves coalesce edits across navigation', async (t) => {
-    const id = root.querySelector<HTMLElement>('[data-workflow-title]')!.dataset.workflowTitle!
+    const id = workbench.navigation.querySelector<HTMLElement>('[data-workflow-id][aria-current]')!.dataset.workflowId!
     const savedNode = () => definitions.load(definitions.get(id)!).graph.nodes.find((node) => node.id === 'bash')!
     const startX = savedNode().position!.x
     const bash = root.querySelector<HTMLElement>('[data-node-id="bash"]')!
@@ -1665,7 +1743,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   })
 
   await t.test('failed autosaves retain the draft and retry when the browser is online', async (t) => {
-    const id = root.querySelector<HTMLElement>('[data-workflow-title]')!.dataset.workflowTitle!
+    const id = workbench.navigation.querySelector<HTMLElement>('[data-workflow-id][aria-current]')!.dataset.workflowId!
     const previous = definitions.get(id)!.revision
     const request = globalThis.fetch
     let offline = true
@@ -1699,7 +1777,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   })
 
   await t.test('typing preserves focus and a manual run waits for the latest graph', async () => {
-    const id = root.querySelector<HTMLElement>('[data-workflow-title]')!.dataset.workflowTitle!
+    const id = workbench.navigation.querySelector<HTMLElement>('[data-workflow-id][aria-current]')!.dataset.workflowId!
     const node = root.querySelector<HTMLElement>('[data-node-id="bash"]')!
     node.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
     node.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
@@ -1726,7 +1804,7 @@ test('workbench exports pending edits and opens a new workflow only after succes
   writeSteps(workflowDir, 'alpha', ['bash', { command: 'echo original' }])
   writeSteps(workflowDir, 'beta', ['delay', { durationMs: 0 }])
   const host = await hostFor(t, { workflowDir })
-  const { domWindow, workbench, root, row, choose } = mountWorkbench(t, host)
+  const { domWindow, workbench, root, row, choose, rename } = mountWorkbench(t, host)
   await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'workflow list')
   const downloads: { name: string; text: Promise<string> }[] = []
   t.mock.method(domWindow.HTMLAnchorElement.prototype, 'click', function (this: HTMLAnchorElement) {
@@ -1737,7 +1815,7 @@ test('workbench exports pending edits and opens a new workflow only after succes
   await waitFor(() => downloads[0], 'download from another row')
   assert.equal(JSON.parse(await downloads[0]!.text).id, 'beta')
   assert.ok(row('alpha').hasAttribute('aria-current'))
-  const title = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
+  const title = rename('alpha')
   const request = globalThis.fetch
   globalThis.fetch = async (url, init) => {
     if (url === '/api/workflows/alpha/title') throw new TypeError('offline')
@@ -1749,14 +1827,14 @@ test('workbench exports pending edits and opens a new workflow only after succes
     title.blur()
     choose('alpha', 'export-workflow')
     await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('改名失败'), 'rename rejected')
-    assert.equal(title.value, 'alpha')
+    assert.equal(row('alpha').querySelector('bdi')!.textContent, 'alpha')
     assert.equal(downloads.length, 1)
   } finally {
     globalThis.fetch = request
   }
-  title.focus()
-  title.value = '示例/流程'
-  title.blur()
+  const retry = rename('alpha')
+  retry.value = '示例/流程'
+  retry.blur()
   const node = root.querySelector<HTMLElement>('[data-node-id="step1"]')!
   node.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
   node.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
@@ -1791,7 +1869,7 @@ test('workbench exports pending edits and opens a new workflow only after succes
   approve.click()
   await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('已导入'), 'import complete')
   assert.match(root.querySelector('.fx-toast.success')!.textContent!, /本机配置检查通过/)
-  const imported = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
+  const imported = workbench.navigation.querySelector<HTMLInputElement>('[data-workflow-title]')!
   assert.equal(imported.value, '示例/流程（导入）')
   assert.ok(row(imported.dataset.workflowTitle!).hasAttribute('aria-current'))
   assert.match(root.querySelector('[data-node-id="step1"]')!.textContent, /before-export/)
@@ -1851,7 +1929,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
   const { definitions, workflows } = host.host.ctx
   await workflows.start('beta')
   await workflows.waitForIdle()
-  const { domWindow, workbench, root, row, rightClick, choose } = mountWorkbench(t, host)
+  const { domWindow, workbench, root, row, rightClick, choose, rename } = mountWorkbench(t, host)
   await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'workflow list')
 
   await t.test('right-click targets the pointer row without selecting it and dismisses on outside press or scroll', () => {
@@ -1875,7 +1953,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
   })
 
   await t.test('copy ID and dismiss the menu with the keyboard', async () => {
-    const current = root.querySelector('[data-workflow-title]')
+    const current = root.querySelector('.fx-workflow-title')
     row('beta').focus()
     row('beta').dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }))
     assert.equal(row('beta').getAttribute('aria-expanded'), 'true')
@@ -1900,15 +1978,15 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     assert.equal(field.selectionStart, 0)
     assert.equal(field.selectionEnd, field.value.length)
     answerModal('关闭')
-    assert.equal(root.querySelector('[data-workflow-title]'), current)
+    assert.equal(root.querySelector('.fx-workflow-title'), current)
   })
 
   await t.test('clone flushes edits and deleting the source keeps the copy open', async () => {
-    const title = () => root.querySelector<HTMLInputElement>('[data-workflow-title]')!
-    const id = title().dataset.workflowTitle!
-    title().focus()
-    title().value = '等待克隆'
-    title().blur()
+    const title = () => workbench.navigation.querySelector<HTMLInputElement>('[data-workflow-title]')!
+    const id = 'alpha'
+    const source = rename(id)
+    source.value = '等待克隆'
+    source.blur()
     const node = root.querySelector<HTMLElement>('[data-node-id="step1"]')!
     node.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
     node.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
@@ -1916,7 +1994,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     command.value = 'echo before-clone'
     command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
     choose(id, 'clone-workflow')
-    await waitFor(() => title().value === '等待克隆（副本）', 'clone opened')
+    await waitFor(() => title()?.value === '等待克隆（副本）', 'clone opened')
     const copyId = title().dataset.workflowTitle!
     assert.notEqual(id, copyId)
     assert.equal(document.activeElement, title())
@@ -1924,7 +2002,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     assert.match(root.querySelector('[data-node-id="step1"]')!.textContent, /before-clone/)
     assert.deepEqual(definitions.load(definitions.get(copyId)!).graph, definitions.load(definitions.get(id)!).graph)
     assert.equal(root.querySelector('[data-run-panel]'), null)
-    const current = title()
+    const current = root.querySelector('[data-world]')
     choose(id, 'delete-workflow')
     assert.ok(modal().textContent.includes('等待克隆') && modal().textContent.includes(id))
     assert.match(modal().textContent, /永久删除画布文件.*执行历史会保留/)
@@ -1936,12 +2014,12 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     answerModal('确认删除')
     await waitFor(() => !row(id), 'non-selected workflow removed')
     assert.equal(definitions.get(id), undefined)
-    assert.equal(title(), current)
+    assert.equal(root.querySelector('[data-world]'), current)
     assert.ok(definitions.get(copyId))
   })
 
   await t.test('a late autosave cannot recreate the deleted workflow or its draft', async (t) => {
-    const copyId = root.querySelector<HTMLElement>('[data-workflow-title]')!.dataset.workflowTitle!
+    const copyId = workbench.navigation.querySelector<HTMLElement>('[data-workflow-id][aria-current]')!.dataset.workflowId!
     const request = globalThis.fetch
     let release!: () => void
     const blocked = new Promise<void>((resolve) => { release = resolve })
@@ -1981,12 +2059,12 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     answerModal('确认删除')
     await waitFor(() => !row('beta'), 'removed last workflow')
     assert.equal(root.querySelector('[data-action="close-history"]'), null)
-    assert.equal(root.querySelector('[data-workflow-title]'), null)
+    assert.equal(root.querySelector('.fx-workflow-title')!.textContent, '')
     assert.match(root.textContent!, /还没有工作流/)
     assert.equal(root.querySelector('.fx-sidebar'), null)
-    assert.ok(root.querySelector<HTMLButtonElement>('[data-action="run"]')!.disabled)
+    assert.equal(root.querySelector('.fx-zoom-bar'), null)
     workbench.navigation.querySelector<HTMLButtonElement>('[data-action="new-workflow"]')!.click()
-    await waitFor(() => root.querySelector('[data-workflow-title]'), 'created after empty state')
+    await waitFor(() => workbench.navigation.querySelector('[data-workflow-title]'), 'created after empty state')
     assert.equal(definitions.list().length, 1)
   })
 
@@ -2097,13 +2175,18 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
   }
   await waitFor(() => card('manual'), 'loop workflow')
   const toolbar = root.querySelector('.fx-zoom-bar')!
-  assert.equal(toolbar.textContent, '添加节点')
-  assert.deepEqual([...toolbar.querySelectorAll('button')].map(button => button.dataset.action), ['fit', 'add-node-focus'])
+  assert.equal(toolbar.textContent, '添加节点历史触发')
+  const history = toolbar.querySelector<HTMLButtonElement>('[data-action="toggle-runpanel"]')!
+  const trigger = toolbar.querySelector<HTMLButtonElement>('[data-action="run"]')!
   assert.equal(more(), null)
   select('manual')
   assert.equal(more()?.textContent, '更多')
   assert.equal(actions().hidden, true)
+  assert.ok(history.isConnected && trigger.isConnected)
+  history.click()
+  assert.equal(toolbar.querySelector('.fx-run-head strong')!.textContent, '历史')
   more()!.click()
+  assert.equal(toolbar.querySelector('[data-run-panel]'), null)
   assert.equal(actions().hidden, false)
   const add = actions().querySelector<HTMLButtonElement>('[data-action="add-node-focus"]')!
   assert.equal(add.textContent, '添加节点')
@@ -3129,7 +3212,7 @@ test('interruption badges and the tray reach older runs across workflows without
   assert.equal(find('.fx-main'), editor)
   assert.equal(document.activeElement, badge('beta'))
   assert.equal(tree.scrollTop, 56)
-  find('.fx-top-actions .fx-interrupted').click()
+  find('.fx-zoom-bar .fx-interrupted').click()
   await waitFor(() => rows().length === 2, 'active workflow')
   find('[aria-label=关闭查询]').click()
   find('[data-nav=plugins]').click()
@@ -3153,7 +3236,7 @@ test('interruption badges and the tray reach older runs across workflows without
   find('[data-action=cancel-run]').click()
   await waitFor(() => badge('beta').hidden && find('.fx-history-topbar .cancelled'), 'resolved interruption')
   find('[data-action=close-history]').click()
-  assert.ok(find('.fx-top-actions .fx-interrupted').hidden)
+  assert.ok(find('.fx-zoom-bar .fx-interrupted').hidden)
   assert.equal(badge('alpha').textContent, '已中断 2')
   assert.equal(calls, 3)
 })

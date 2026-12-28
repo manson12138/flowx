@@ -31,8 +31,8 @@ export interface SessionOptions {
   /** Preferred installation UI only. The scope determines access. */
   marketplaceUI?: 'card' | 'approval'
   signal: AbortSignal
-  /** A provider has reviewed the exact call. Staged code still needs local approval. */
-  reviewed?: boolean
+  /** Provider review covers workflow/run writes. Full access covers every action. */
+  approval?: 'user' | 'provider' | 'full-access'
   present?(card: DiscoveryCard): void
   approve(title: string, detail: string, signal: AbortSignal, channelDetail?: string): Promise<boolean>
 }

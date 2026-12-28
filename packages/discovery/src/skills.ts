@@ -14,7 +14,7 @@ const templates = {
   'page-plugin': ['plugin.json', 'client.js'],
   'mixed-plugin': ['plugin.json', 'index.mjs', 'client.js'],
 }
-const references = { node: 'Node contract', client: 'Page components', lifecycle: 'Plugin lifecycle', storage: 'Runtime storage' }
+const references = { node: 'Node contract', client: 'Page components, view cache and lifecycle', lifecycle: 'Plugin lifecycle', storage: 'Runtime storage' }
 const root = 'plugin-development/'
 
 // The CLI ships exactly the resources reachable through discovery.

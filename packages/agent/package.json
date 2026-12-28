@@ -12,6 +12,7 @@
     "@flowx/kernel": "workspace:*",
     "@flowx/discovery": "workspace:*",
     "@flowx/server": "workspace:*",
-    "@flowx/sqlite": "workspace:*"
+    "@flowx/sqlite": "workspace:*",
+    "@flowx/sdk": "workspace:*"
   }
 }

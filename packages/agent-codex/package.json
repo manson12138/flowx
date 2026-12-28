@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./command-hook": "./src/command-hook.ts"
   },
   "dependencies": {
     "@flowx/apps": "workspace:*",
     "@flowx/agent": "workspace:*",
     "@flowx/discovery": "workspace:*",
-    "@flowx/kernel": "workspace:*"
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*"
   }
 }

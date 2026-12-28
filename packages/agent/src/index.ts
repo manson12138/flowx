@@ -6,6 +6,7 @@ import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, inputTitle, type Chat, type Turn } from './store.ts'
 import { withRuntimeMcp } from './mcp.ts'
+import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { channelDialog } from './channel-dialog.ts'
 import { channelProgress } from './channel-progress.ts'
@@ -248,8 +249,11 @@ export function apply(ctx: Context, raw: unknown) {
     register(value: AgentProvider) {
       const caller = ctx.kernel.applyingFiber('ctx.agents.register')
       if (!/^[a-z][a-z0-9_-]*$/.test(value.id) ||
-          providers.has(value.id) || !value.modes.length ||
-          (value.defaultChatMode !== undefined && !value.modes.some(m => m.id === value.defaultChatMode && !m.confirmation))) {
+          providers.has(value.id) || !value.modes.length || value.modes[0].confirmation ||
+          new Set(value.modes.map(m => m.id)).size !== value.modes.length ||
+          value.modes.some(m => !m.id?.trim() || !agentPolicies.includes(m.policy) ||
+            (m.policy === 'full-access' && !m.confirmation?.trim())) ||
+          !value.modes.some(m => m.id === defaultChatMode(value) && !m.confirmation)) {
         throw new Error('Invalid agent registration: ' + value.id)
       }
       return caller.ctx.effect(() => {
@@ -348,7 +352,9 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent', () => ({
     tasks: store.tasks.queue().map(summary),
     settings: store.tasks.settings(),
-    providers: Array.from(providers.values(), ({ provider: { id, name, modes, defaultChatMode } }) => ({ id, name, modes, defaultChatMode })),
+    providers: Array.from(providers.values(), ({ provider }) => ({
+      id: provider.id, name: provider.name, modes: provider.modes, defaultChatMode: defaultChatMode(provider),
+    })),
     sources: projectSources(ctx),
     projects: store.projects(),
     chats: store.chats(false, canResume).map(row => ({ ...row, ...activity(row.id) })),
@@ -547,7 +553,8 @@ export function apply(ctx: Context, raw: unknown) {
     if (direct) channel?.dialog.update()
     const dialog = deliver && !direct ? channel?.dialog : undefined
     const progress = deliver && !direct ? channelProgress(deliver) : undefined
-    return enqueue(entry, stored, { ...options, dialog, progress }, execute)
+    const autoMode = agent.modes.find(m => m.policy === 'auto' && !m.confirmation)?.id
+    return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode }, execute)
 
     async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
@@ -556,10 +563,11 @@ export function apply(ctx: Context, raw: unknown) {
       if (ordinaryProject || !discovery || (!agent.supportsMcp && !agent.supportsTools)) return agent.run(prompt, sink)
       const lifetime = new AbortController()
       const session = discovery.session({
-        scope: origin ? 'summary' : input.mode === 'read-only' ? 'read' : 'manage',
-        marketplaceUI: deliver ? 'approval' : 'card',
+        scope: origin ? 'summary' : 'manage',
+        marketplaceUI: deliver || input.policy === 'full-access' ? 'approval' : 'card',
         signal: AbortSignal.any([signal, lifetime.signal]),
-        reviewed: agent.supportsMcp && agent.reviewsMcpWrites?.(input.mode),
+        approval: input.policy === 'full-access' ? 'full-access'
+          : agent.supportsMcp && input.policy === 'auto' ? 'provider' : 'user',
         present(card) {
           sink.item({ id: 'discovery/' + card.kind + '/' + card.id, type: 'card', text: card.title, card })
         },
@@ -677,12 +685,15 @@ export function apply(ctx: Context, raw: unknown) {
     const images = data.images ?? []
     checkImages(images)
     if (direct && images.length) invalid('直发仅支持文本')
-    const defaultMode = origin ? agent.modes[0].id : defaultChatMode(agent)
-    const mode = data.mode ? string(data.mode) : existing?.channel ? existing.mode : defaultMode
+    // Workflow calls never inherit interactive access, even when resuming a chat.
+    const defaultMode = origin ? agent.modes[0].id : existing?.mode ?? defaultChatMode(agent)
+    const mode = data.mode === undefined ? defaultMode : string(data.mode)
     if (existing?.channel && mode !== existing.mode) invalid('请先在通讯会话的权限菜单中切换模式')
     const permission = agent.modes.find(m => m.id === mode)
     if (!permission) invalid('无效的权限模式')
-    if (origin && permission.confirmation) invalid('此权限模式需要在 Agent 页面手动确认')
+    if (permission.confirmation && (origin || (mode !== existing?.mode && data.confirmed !== true))) {
+      invalid('此权限模式需要在 Agent 页面手动确认')
+    }
     const entry: Chat = {
       id: existing?.id ?? randomUUID(), project: projectId, provider: agent.id, owner, channel: existing?.channel,
       title: existing?.title ?? inputTitle(text), updated: Date.now(), mode,
@@ -695,7 +706,8 @@ export function apply(ctx: Context, raw: unknown) {
     if (existing?.mode !== mode) grants.delete(entry.id)
     return run(entry, agent, { ...options, origin }, {
       session: agent.history === 'messages' ? undefined : existing?.session ?? undefined,
-      cwd, text, images, mode, model: entry.model, effort: entry.effort,
+      cwd, text, images, mode, policy: permission.policy,
+      model: entry.model, effort: entry.effort,
     })
   }
 

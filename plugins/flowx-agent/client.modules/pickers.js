@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
 import { button, icon, Menu } from './ui.js'
 
 const levels = { none: '无', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高', ultra: '超高', persistent: '持续' }
@@ -99,33 +99,68 @@ export function ModelPicker(props) {
     h(ModelPanel, props))
 }
 
-export function ModePicker({ mode, provider, change, channel, runningMode }) {
-  const [pending, confirm] = useState(null)
-  const current = runningMode && provider.modes.find(m => m.id === runningMode)
+const accessScopes = [
+  ['folder', '文件和文件夹', '读取、创建、修改或删除工作区内外的文件'],
+  ['terminal', '终端命令', '运行命令和工作流、安装软件或插件'],
+  ['web', '网络和应用', '访问网络、发送数据、调用应用和插件'],
+]
+
+function ModeConfirmation({ option, channel, running, trigger, close, change }) {
+  const full = option.policy === 'full-access'
+  const [accepted, accept] = useState(false)
   const ref = useRef(null)
-  useEffect(() => {
-    if (!pending) return
+  const id = useId()
+  useLayoutEffect(() => {
     const dialog = ref.current
     dialog.showModal()
-    return () => dialog.close()
-  }, [pending])
+    return () => {
+      dialog.close()
+      trigger.current?.focus({ preventScroll: true })
+    }
+  }, [trigger])
+  function enable() {
+    if (full && !accepted) return
+    change({ mode: option.id, confirmed: true })
+    close()
+  }
+  const scope = channel && h('p', null, '授权也适用于从' + channel + '私聊发来的任务。请确认只有你能使用该账号。')
+  const props = { ref, className: 'ag-dialog', 'aria-labelledby': id, onCancel: close }
+  if (!full) return h('dialog', props,
+    h('header', { id }, '允许' + option.name + '？'), scope, h('p', null, option.confirmation),
+    h('footer', null, button('取消', close), button('允许' + option.name, enable, undefined, { className: 'ag-primary' })))
+
+  return h('dialog', { ...props, className: 'ag-dialog ag-access', 'aria-describedby': id + '-intro' },
+    h('header', { id }, icon('warning', 20), '要启用' + option.name + '吗？'),
+    h('div', { className: 'ag-access-body' },
+      h('p', { id: id + '-intro' }, '启用后，Flowx 可以在这台电脑上直接执行以下操作，无需逐次确认。'),
+      running && h('p', { className: 'ag-access-next' }, '当前任务的权限保持不变，完全访问从下一轮生效。'),
+      scope,
+      h('ul', null, accessScopes.map(([symbol, title, description]) =>
+        h('li', { key: symbol }, icon(symbol, 22), h('div', null, h('strong', null, title), h('span', null, description))))),
+      h('p', { className: 'ag-access-risk' }, '这些操作可能导致数据丢失或泄露。请仅在信任任务内容时启用。'),
+      h('label', null, h('input', { type: 'checkbox', checked: accepted, onChange: e => accept(e.target.checked) }),
+        '我已了解并接受上述风险')),
+    h('footer', null, button('取消', close),
+      button('确认启用' + option.name, enable, [icon('warning', 15), '确认启用'], { disabled: !accepted })))
+}
+
+export function ModePicker({ mode, provider, change, channel, running, runningMode }) {
+  const [pending, confirm] = useState(null)
+  const current = runningMode && provider.modes.find(m => m.id === runningMode)
+  const trigger = useRef(null)
   function select(option) {
-    if (option.id !== mode.id && option.confirmation) confirm(option)
-    else change({ mode: option.id })
+    if (option.id === mode.id) return
+    if (option.confirmation) confirm(option)
+    else change({ mode: option.id, confirmed: undefined })
   }
   return h('div', { className: mode.confirmation ? 'ag-mode ag-unrestricted' : 'ag-mode' },
-    h(Menu, { title: '权限模式', trigger: [mode.confirmation && icon('shield', 14),
+    h(Menu, { title: '权限模式', triggerRef: trigger, trigger: [mode.confirmation && icon('shield', 14),
       current && current.id !== mode.id && '下轮 · ', mode.name, channel && icon('down', 12)] },
-      channel && h('small', { className: 'ag-mode-info' }, current
-        ? '本轮保持「' + current.name + '」，下轮生效。' : '同时应用于此会话和' + channel + '私聊。'),
+      (current || channel) && h('small', { className: 'ag-mode-info' }, current
+        ? '本轮保持「' + current.name + '」，权限变更从下轮生效。' : '同时应用于此会话和' + channel + '私聊。'),
       provider.modes.map(m => button(m.name, () => select(m), [
         h('span', null, m.name, m.hint && h('small', null, m.hint)), m.id === mode.id && icon('check', 15)],
       { key: m.id, 'aria-pressed': m.id === mode.id }))),
-    pending && h('dialog', { ref, className: 'ag-dialog', 'aria-label': '权限确认', onCancel: () => confirm(null) },
-      h('header', null, '允许' + pending.name + '？'),
-      channel && h('p', null, '此权限也将用于从' + channel + '私聊发来的后续任务。请确认只有你能操作该账号。'),
-      h('p', null, pending.confirmation),
-      h('footer', null, button('取消', () => confirm(null)),
-        button('允许' + pending.name, () => { change({ mode: pending.id, ...channel && { confirmed: true } }); confirm(null) }, undefined,
-          { className: 'ag-primary' }))))
+    pending && h(ModeConfirmation, { option: pending, channel, running: running || !!current,
+      trigger, change, close: () => confirm(null) }))
 }

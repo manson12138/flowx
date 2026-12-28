@@ -60,11 +60,31 @@ export function el(tag, className, text) {
   return node
 }
 
-export function githubProfile(login) {
-  return h('a', {
-    href: 'https://github.com/' + login, target: '_blank', rel: 'noopener noreferrer',
+export function officialPluginIcon(login) {
+  if (login?.toLowerCase() !== 'wwog') return
+  return h('svg', { class: 'fx-plugin-official-icon', width: 14, height: 14, viewBox: '0 0 24 24', 'aria-hidden': true },
+    h('path', { fill: 'currentColor', 'fill-rule': 'evenodd',
+      d: 'M12 1 15 3.2 18.7 3.1 19.8 6.7 23 8.6 21.7 12 23 15.4 19.8 17.3 18.7 20.9 15 20.8 12 23 9 20.8 5.3 20.9 4.2 17.3 1 15.4 2.3 12 1 8.6 4.2 6.7 5.3 3.1 9 3.2Z M6.5 12.2 10.5 16.2 17.7 9 16 7.3 10.5 12.8 8.2 10.5Z' }))
+}
+
+export function renderPluginOwner(row, login, name) {
+  const external = { target: '_blank', rel: 'noopener noreferrer' }
+  const icon = officialPluginIcon(login)
+  if (icon) {
+    const link = h('a', {
+      ...external, class: 'fx-plugin-official',
+      href: 'https://github.com/wwog/flowx-marketplace/tree/main/' + encodeURIComponent(name),
+      'aria-label': '官方插件 ' + name + '，在 GitHub 查看市场仓库目录',
+    }, icon, '官方', h('span', { 'aria-hidden': true, text: '↗' }))
+    row.replaceChildren(link)
+    return link
+  }
+  const link = h('a', {
+    ...external, href: 'https://github.com/' + login,
     text: '@' + login + ' ↗', 'aria-label': '@' + login + ' 的 GitHub 主页',
   })
+  row.replaceChildren('所有者 · GitHub', link)
+  return link
 }
 
 export function h(tag, attrs = {}, ...children) {

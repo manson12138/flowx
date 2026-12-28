@@ -7,7 +7,7 @@ import { renderEditor } from '../views/editor.js'
 import { refreshCatalogCards } from '../views/node-card.js'
 import { refreshRuns } from './runs.js'
 import { showPendingReminders } from './reminders.js'
-import { updateSaveStatus } from '../views/topbar.js'
+import { updateSaveStatus } from '../views/workflow-actions.js'
 import { updateSelectedWorkflowStatus, updateWorkflowStatuses } from '../views/workflow-tree.js'
 
 const INPUT_DELAY = 400

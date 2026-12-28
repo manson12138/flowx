@@ -103,7 +103,7 @@ pnpm flowx plugin test "$dir" --node my.upper --input '{"text":"hello"}'
 export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
-  ctx.shell.registerPage({ id: 'my-page', label: '示例', icon: '✦', order: 20 }, () => {
+  ctx.shell.registerPage({ id: 'my-page', label: '示例', icon: '✦', order: 20, cache: 'default' }, () => {
     const page = document.createElement('section')
     page.textContent = '这是一个独立的视图插件。'
     return page
@@ -111,13 +111,44 @@ export function apply(ctx) {
 }
 ```
 
-视图可返回 DOM、字符串、数组或 `{ node, dispose }`。有定时器、事件订阅或 React 根节点时，在 `dispose` 中清理。浏览器可以直接导入 `react`、`react-dom/client` 和 JSX runtime，主机提供共享模块。参见[React 页面示例](../tests/fixtures/flowx-nav-test/client.js)。升级共享 React 依赖后可用 `pnpm build:react-vendor` 更新产物。
+视图可返回 DOM、字符串、数组或 `{ node, activate, deactivate, dispose }`。三个生命周期方法均可省略。有定时器、事件订阅或 React 根节点时，在 `dispose` 中清理。浏览器可以直接导入 `react`、`react-dom/client` 和 JSX runtime，主机提供共享模块。参见[React 页面示例](../tests/fixtures/flowx-nav-test/client.js)。升级共享 React 依赖后可用 `pnpm build:react-vendor` 更新产物。
 
 页面配色可复用 `var(--fx-bg)`、`var(--fx-ink)`、`var(--fx-border)` 等主题变量。需要专用颜色时，从 `@flowx/client-modules/ui` 导入 `themePalette`，将 `themePalette({ 'rss-highlight': ['#b64a12', '#ffa673'] })` 返回的 CSS 放入样式表，使用 `var(--fx-rss-highlight)`。键名加插件前缀以避免重名，颜色依次为浅色和深色。此写法支持 macOS 14.0 的 WebKit，参见 [RSS 示例](https://github.com/wwog/flowx-marketplace/blob/main/flowx-rss/client.js)。
 
 焦点提示复用工作台样式。点击、触摸和弹窗自动聚焦时不要用 `:focus` 或 `:focus-within` 添加描边、高亮边框或阴影。复合控件需要自定义键盘提示时，结合 `:root[data-fx-keyboard]` 和 `:focus-visible`，保留键盘访问和原有焦点。
 
 单文件与多文件入口均使用已经发布的模块快照。磁盘改动经刷新发布后才对客户端可见。多文件入口 `client.js` 可以相对导入 `./client.modules/` 下的普通 `.js` 文件。宿主将文件路径和内容一起计算版本，忽略隐藏项、符号链接和 `node_modules`。其他依赖应打包进插件。客户端清单通过 `/flowx/client-events` 推送，刷新和回退规则见[浏览器内核](kernel.md#浏览器内核与热更新)。
+
+### 一级页面的缓存与生命周期
+
+在 `ctx.shell.registerPage(meta, view)` 的第一个参数中声明 `cache`。只需注册一次。未声明策略或策略值无法识别时，页面按普通缓存规则处理。已有插件无需实现生命周期方法即可使用默认缓存。页面内部标签由插件自己管理。
+
+| `cache` | 离开页面时的处理 |
+| --- | --- |
+| `default` | 保留实例，容量不足时按最久未访问优先淘汰 |
+| `disposable` | 立即释放，下次打开重新创建 |
+| `pinned` | 申请常驻，获得名额后免于 LRU 淘汰，仍会在插件热更新或卸载时释放 |
+
+每个窗口有 8 个页面实例名额，含当前页面。最多 7 页永久常驻。工作流、Apps、Agent 和插件页各预留 1 个，其他插件的视图按申请顺序共享 3 个名额。同一插件的多个页面分别计数。注册时即申请名额，首次访问时才创建实例。名额已满时，新的常驻申请按 `default` 处理并在控制台提示，有空位后按申请顺序递补。`page.setCache('pinned')` 遵守同一规则。
+
+可在插件面板的搜索框中筛选策略，或查看详情中的「注册视图」。筛选依据实际基础策略。临时任务锁不占用常驻名额，不改变筛选分类。若任务锁使所有后台页面都无法淘汰，允许暂时超出实例预算，释放锁后重新检查。缓存只存在于内存，重要草稿仍用异步 `ctx.storage` 保存。
+
+视图工厂参数中的 `page.active` 表示页面是否在前台。`page.cache` 返回实际策略，`page.setCache('default')` 等调用可以修改基础策略。重要操作可以临时锁定页面，多次锁定需要分别释放。每个释放函数重复调用只生效一次。
+
+```js
+async function save(page, storage, draft) {
+  const release = page.pin()
+  try {
+    await storage.set('draft', draft)
+  } finally {
+    release()
+  }
+}
+```
+
+- `activate({ initial, target, signal })` 在首次挂载、从缓存返回或明确指定跳转目标时调用。首次挂载时 `initial` 为真。用 `target` 处理本次定位，普通返回不会重放旧目标。重复点击当前导航项不会触发激活。
+- `deactivate()` 在离开页面时调用。此时 `page.active` 为假。离开或收到新的定位目标时，上一轮激活的 `signal` 会中止。只将前台轮询、订阅等绑定到它。需要跨页面继续的保存、提交等操作应独立管理。
+- `dispose()` 在淘汰、主动释放或插件卸载时执行一次，用于清理 React 根、事件监听和剩余任务。缓存期间主体与侧栏会暂时移出文档，`node.isConnected` 为假时实例仍可能被复用。
 
 ## 媒体预览
 
@@ -166,7 +197,7 @@ async function openSettings(ctx) {
 
 ## 插件市场与仓库格式
 
-点击 **插件** 默认进入市场。选择仓库，按类型筛选或搜索名称、简介和类型。插件可以属于多个类型，没填类型或类型列表为空时归入 **其他**。图标右下角的绿色勾表示本机已有该插件，名称前的蓝点表示有可用更新。将指针停在图标上或用 Tab 键选中插件即可查看简介、安装状态和版本变化。如果市场登记了所有者，点击用户名可打开 GitHub 主页。也可继续按 Tab 移到链接，按 Enter 打开。按 Esc 收起详情并回到插件图标。
+点击 **插件** 默认进入市场。选择仓库，按类型筛选或搜索名称、简介和类型。插件可以属于多个类型，没填类型或类型列表为空时归入 **其他**。图标右下角的绿色勾表示本机已有该插件，名称前的蓝点表示有可用更新，名称后的蓝色认证图标表示官方插件。将指针停在图标上或用 Tab 键选中插件即可查看简介、安装状态和版本变化。点击「官方」标识可查看该插件在默认市场仓库中的源码。其他作者的用户名链接到 GitHub 主页。也可继续按 Tab 移到链接，按 Enter 打开。按 Esc 收起详情并回到插件图标。
 
 浏览全部插件时，列表上方按索引顺序展示最多三个推荐插件。点击横幅会把显示名称填入搜索框，按唯一插件名精确筛选。编辑搜索词后恢复普通搜索。点击搜索框右侧的 **×** 可清除搜索词和类型筛选，恢复当前仓库的全部插件和横幅。在「可更新」页清空搜索时仍只显示可更新的插件。每条推荐停留 3 秒，白色指示条从左向右增长。填满后，下一条从右侧推入，也可点击圆点切换。启用系统的减少动态效果时只手动切换。搜索、按类型筛选或查看更新时隐藏推荐。
 
@@ -196,7 +227,7 @@ async function openSettings(ctx) {
 | `dir` | 必填。相对市场根目录的插件文件夹，须直接包含 `plugin.json`。目录和插件文件不能使用符号链接 |
 | `title`、`description` | 可选。显示名称和简介，省略标题时显示插件名 |
 | `types` | 可选。字符串数组，类型名称由仓库定义。去掉首尾空白，忽略空项和重复项 |
-| `owner` | 默认市场投稿必填。由投稿服务写入当前 GitHub 用户名，不含 `@`。用于显示所有者和主页链接。自定义市场可省略 |
+| `owner` | 默认市场投稿必填。由投稿服务写入当前 GitHub 用户名，不含 `@`。默认市场的 `wwog` 显示为「官方」。自定义市场可省略此字段，填写 `wwog` 会按未署名处理 |
 | `maintainers` | 默认市场投稿必填，数组只含首次投稿人的 GitHub 数字 ID。由投稿服务填写 |
 | `banner` | 可选。非空的纯文本推荐语。横幅使用插件标题和图标，建议用一句话介绍用途。超过三条时只展示前三条 |
 | `version` | 可选。填写时必须与 `plugin.json` 一致 |
@@ -306,7 +337,7 @@ export function apply(ctx) {
 }
 ```
 
-若插件名为 `example`，用 `flowx_search` 搜索 `kind=capability`，再读取 `capability:example/upper`。允许管理的会话还能读取 `action:example/upper` 的输入 Schema，调用时须用户逐次批准。省略 `operation` 只发布说明。返回值应为公开 JSON，说明、默认值、错误和结果都不得包含凭据、配置或私有状态。长操作须响应取消信号。登记随插件卸载撤销。热加载插件仅获得注册方法，无法借此开启发现会话。
+若插件名为 `example`，用 `flowx_search` 搜索 `kind=capability`，再读取 `capability:example/upper`。允许管理的会话还能读取 `action:example/upper` 的输入 Schema，完全访问可直接调用，其他可写模式须用户逐次批准。省略 `operation` 只发布说明。返回值应为公开 JSON，说明、默认值、错误和结果都不得包含凭据、配置或私有状态。长操作须响应取消信号。登记随插件卸载撤销。热加载插件仅获得注册方法，无法借此开启发现会话。
 
 ## 主机热加载
 

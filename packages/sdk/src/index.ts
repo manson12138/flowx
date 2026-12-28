@@ -65,6 +65,8 @@ export type NodeEffect = 'pure' | 'idempotent' | 'external'
 
 export interface NodeExecutionContext {
   readonly workflow?: { definitionId: string; workflowTitle?: string }
+  /** Enforce the shared command denylist before dispatching commands for this run. */
+  readonly guardCommands?: boolean
   /** Snapshot of the current template scope for nodes opting into literal config. */
   readonly graphContext?: Readonly<Record<string, unknown>>
   readonly runId: string

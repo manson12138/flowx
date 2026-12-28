@@ -39,57 +39,47 @@ function renderActiveRun(state) {
 }
 
 export function updateActiveRun(app) {
-  app.rootEl.querySelector('[data-active-run]')?.replaceWith(renderActiveRun(app.state))
+  const controls = app.rootEl.querySelector('[data-active-run]')
+  if (!controls) return
+  const { runs, pendingRun } = app.state
+  const id = activeRun(runs, pendingRun?.runId)?.runId
+  if (controls.firstElementChild?.dataset.runId !== id) controls.replaceWith(renderActiveRun(app.state))
 }
 
-function runButton(state) {
+function setRunButton(button, state) {
   const running = state.busy === 'run' || !!state.pendingRun
-  const label = running ? '运行中…' : '手动运行'
-  return h('button', {
-    class: 'fx-btn fx-btn-primary', 'data-action': 'run',
-    disabled: !state.workflow || state.busy !== null || running,
-    'aria-label': label, title: running ? label : '手动运行（跳过触发器）',
-  }, icon('play', 14), h('span', { text: label }))
+  const label = running ? '运行中…' : '触发'
+  button.disabled = !state.workflow || state.busy !== null || running
+  button.setAttribute('aria-label', label)
+  button.title = running ? label : '触发工作流（跳过触发器）'
+  button.lastElementChild.textContent = label
 }
 
 // Keep the mounted canvas, form fields and viewport intact for short runs.
 export function updateRunControls(app) {
   const { rootEl, state } = app
   if (!rootEl || state.history.open) return
-  rootEl.querySelector('[data-action="run"]')?.replaceWith(runButton(state))
+  const button = rootEl.querySelector('[data-action="run"]')
+  if (button) setRunButton(button, state)
   const menu = rootEl.querySelector('[data-action="run-menu"]')
   if (menu) menu.disabled = !!state.busy || !!state.pendingRun
 }
 
-export function renderTopbar(state) {
+export function renderWorkflowActions(state) {
   const status = h('span', { class: 'fx-save-status', role: 'status' })
   setSaveStatus(status, state.workflow?.edit)
-  return h('header', { class: 'fx-topbar fx-editor-actions' },
-    h('h1', { class: 'fx-sr-only', text: '工作流编辑器' }),
-    state.workflow && h('label', { class: 'fx-workflow-title' },
-      h('span', { class: 'fx-title-field' }, h('input', {
-        'data-workflow-title': state.workflow.id, 'data-scroll-title': '', 'aria-label': '工作流名称',
-        value: state.workflow.title, disabled: state.busy !== null, autocomplete: 'off',
-        onfocus: (event) => event.target.select(),
-        onkeydown: (event) => {
-          if (event.isComposing || !['Escape', 'Enter'].includes(event.key)) return
-          event.preventDefault()
-          event.stopPropagation()
-          if (event.key === 'Escape') event.target.value = state.workflow.title
-          event.target.blur()
-        },
-      })), icon('edit', 14)),
-    status,
-    h('div', { class: 'fx-top-actions' },
-      state.workflow && interruptionButton(state, state.workflow),
-      h('button', {
-        class: 'fx-btn fx-btn-ghost', 'data-action': 'toggle-runpanel',
-        'aria-expanded': String(state.runPanelOpen), disabled: !state.workflow,
-        'aria-label': '执行历史', title: '执行历史',
-      }, icon('history'), h('span', { text: '执行历史' })),
-      h('div', { 'data-run-slot': '', 'data-no-drag': '' }, renderRunPanel(state)),
-      renderActiveRun(state),
-      runButton(state),
-    ),
-  )
+  const run = h('button', {
+    type: 'button', class: 'fx-btn fx-btn-sm fx-btn-primary', 'data-action': 'run',
+  }, icon('play', 13), h('span'))
+  setRunButton(run, state)
+  return [
+    h('button', {
+      type: 'button', class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'toggle-runpanel',
+      'aria-expanded': String(state.runPanelOpen), 'aria-label': '历史', title: '历史',
+    }, icon('history'), h('span', { text: '历史' })),
+    run,
+    h('div', { class: 'fx-workflow-feedback' }, status,
+      state.workflow && interruptionButton(state, state.workflow), renderActiveRun(state)),
+    h('div', { 'data-run-slot': '', 'data-no-drag': '' }, renderRunPanel(state)),
+  ]
 }

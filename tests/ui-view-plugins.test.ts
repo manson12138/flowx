@@ -125,6 +125,12 @@ export function apply(ctx) {
     'React state update inside the nav page',
   )
 
+  kernel.get('shell').navigate('main')
+  assert.equal(page.isConnected, false)
+  nav.click()
+  assert.equal(document.querySelector('[data-nav-test-page]'), page)
+  assert.match(button.textContent!, /点击次数：1/, 'a React view without cache metadata is reused')
+
   const source = readFileSync(pluginClient, 'utf8')
   writeFileSync(
     pluginClient,

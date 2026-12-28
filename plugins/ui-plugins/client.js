@@ -1,9 +1,10 @@
 import { confirmModal, remindToEnableWorkflows } from '@flowx/client-modules/modal'
+import { dropdown } from '@flowx/client-modules/dropdown'
 import { approveInstall, summary } from './client.modules/approval.js'
 import { css } from './client.modules/style.js'
-import { h, apiRequest, workflowImpact } from '@flowx/client-modules/ui'
+import { h, apiRequest, officialPluginIcon, setChildren, workflowImpact } from '@flowx/client-modules/ui'
 import { icon } from './client.modules/ui.js'
-import { details, status } from './client.modules/details.js'
+import { details, installedOwner, policyLabels, status, viewFacts } from './client.modules/details.js'
 
 export const inject = ['slots', 'shell']
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
@@ -79,6 +80,8 @@ function installPage() {
 }
 
 let view
+const filters = [['', '全部插件'], ['views', '已注册视图'], ...Object.entries(policyLabels), ['downgraded', '常驻已降级']]
+const filterText = { '': '', views: '有视图', pinned: '常驻', default: 'LRU', disposable: '离开释放', downgraded: '已降级' }
 
 function selectPlugin(name, marketOpen = false) {
   view.closeSidebar()
@@ -90,36 +93,72 @@ function selectPlugin(name, marketOpen = false) {
   render()
 }
 
+function rowOwnerUpdater(plugin, row, dot, statusText) {
+  let shown, badge
+  return summary => {
+    const owner = installedOwner(plugin, summary)
+    if (shown === owner) return
+    shown = owner
+    badge?.remove()
+    badge = officialPluginIcon(owner)
+    if (badge) {
+      dot.before(badge)
+      row.setAttribute('aria-label', [plugin.name, '官方插件', statusText].join('，'))
+    } else row.removeAttribute('aria-label')
+  }
+}
+
 function renderList() {
-  const { list, search } = view
+  const { list, search, filter, ownerUpdates } = view
+  const market = view.ctx.get('marketplaceUpdates')
+  ownerUpdates.length = 0
   const query = search.value.trim().toLowerCase()
-  const results = state.plugins.filter(plugin =>
-    [plugin.name, plugin.description].join(' ').toLowerCase().includes(query))
+  const policy = filter.value
+  const policies = policy && view.ctx.shell.viewPolicies()
+  const results = state.plugins.filter(plugin => {
+    if (![plugin.name, plugin.description].join(' ').toLowerCase().includes(query)) return false
+    return !policy || policies.get(plugin.name)?.some(item =>
+      policy === 'views' || item.cache === policy || (policy === 'downgraded' && item.requested !== item.cache))
+  })
   const group = (system, label) => {
     const plugins = results.filter(plugin => (plugin.source === 'system') === system)
-    if (query && !plugins.length) return null
+    if ((query || policy) && !plugins.length) return null
     return h('section', { 'data-plugin-group': system ? 'system' : 'external' },
       h('div', { class: 'fx-side-heading' }, label, h('span', { class: 'fx-side-count', text: plugins.length })),
       plugins.length ? plugins.map(plugin => {
         const [kind, statusText] = status(plugin)
         const source = plugin.source === 'installed' ? '自行安装' : system ? '系统内置' : '外部目录'
-        return h('button', {
+        const dot = h('span', { class: 'fx-plugin-dot ' + kind, role: 'img', 'aria-label': statusText, title: statusText })
+        const row = h('button', {
           class: 'fx-side-row fx-plugin-row', 'data-plugin-name': plugin.name, disabled: !!state.busy,
           'aria-current': plugin.name === state.selected ? 'page' : null,
           title: [plugin.name, source, statusText].join(' · '), onClick: () => selectPlugin(plugin.name),
-        }, icon(system ? 'system' : 'box'),
-        h('span', { class: 'fx-plugin-name', text: plugin.name }),
-        h('span', { class: 'fx-plugin-dot ' + kind, role: 'img', 'aria-label': statusText, title: statusText }))
+        }, icon(system ? 'system' : 'box'), h('span', { class: 'fx-plugin-name', text: plugin.name }), dot)
+        if (plugin.source === 'installed' && plugin.owner !== null) {
+          const syncOwner = rowOwnerUpdater(plugin, row, dot, statusText)
+          syncOwner(market)
+          if (plugin.owner === undefined) ownerUpdates.push(syncOwner)
+        }
+        return row
       }) : h('div', { class: 'fx-plugin-empty', text: '暂无' + label }))
   }
   const scroll = list.scrollTop
   const focused = list.contains(document.activeElement)
   list.replaceChildren()
   if (state.loading && !state.plugins.length) list.append(h('div', { class: 'fx-plugin-empty', text: '正在加载…' }))
-  else if (query && !results.length) list.append(h('div', { class: 'fx-plugin-empty', text: '没有匹配的插件' }))
+  else if ((query || policy) && !results.length) list.append(h('div', { class: 'fx-plugin-empty', text: '没有匹配的插件' }))
   else list.appendChild(h('div', {}, group(false, '外部插件'), group(true, '系统插件')))
   list.scrollTop = scroll
   if (focused) list.querySelector('[aria-current]')?.focus({ preventScroll: true })
+}
+
+function refreshPolicies() {
+  if (!view) return
+  view.policiesChanged = !view.page.active
+  if (view.policiesChanged) return
+  if (view.filter.value) renderList()
+  const facts = view.root.querySelector('.fx-plugin-views')
+  if (facts) setChildren(facts, viewFacts(view.ctx.shell.viewPolicies().get(state.selected)))
 }
 
 function render() {
@@ -137,11 +176,11 @@ function render() {
   view.request?.abort()
   view.request = new AbortController()
   const notice = state.busy ? { kind: 'info', message: state.busy } : state.notice
-  const content = marketOpen
-    ? !state.loading && view.marketplace({
-        h, icon, apiRequest, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
-        refreshPlugins: refreshAfterMarketChange, scrollContainer: root, readFileBase64,
-      })
+  view.marketView = marketOpen && !state.loading ? view.marketplace({
+    h, icon, apiRequest, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
+    refreshPlugins: refreshInstalled, scrollContainer: root, readFileBase64, page: view.page,
+  }) : null
+  const content = marketOpen ? view.marketView?.node
     : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal, view.ctx) : installPage()
   root.replaceChildren(h('div', { class: 'fx-settings-inner' },
     notice && h('div', { class: 'fx-plugin-notice ' + notice.kind, role: 'status', text: notice.message }),
@@ -150,7 +189,7 @@ function render() {
     content))
 }
 
-async function refreshAfterMarketChange(results, signal) {
+async function refreshInstalled(results, signal) {
   // Keep the view (and other approvals) mounted. Apply each result even if
   // refreshing live services fails, and ignore out-of-order list responses.
   const plugins = state.plugins
@@ -159,17 +198,30 @@ async function refreshAfterMarketChange(results, signal) {
     if (index < 0) plugins.push(plugin)
     else plugins[index] = plugin
   }
-  renderList()
+  if (results.length) renderList()
   const request = apiRequest('/plugins', { signal })
   view.marketRefresh = request
   try {
     const latest = await request
     if (signal.aborted || view.marketRefresh !== request) return
+    if (JSON.stringify(plugins) === JSON.stringify(latest.plugins)) return
+    const selected = plugins.find(item => item.name === state.selected)
     plugins.splice(0, plugins.length, ...latest.plugins)
-    renderList()
+    const current = plugins.find(item => item.name === state.selected)
+    if (selected && JSON.stringify(selected) !== JSON.stringify(current)) {
+      if (!current) state.selected = null
+      render()
+    } else {
+      renderList()
+      view.marketView?.syncSummary()
+    }
   } catch {
-    // The install response already populated the sidebar.
+    // Retain the last successful list and any installation results.
   }
+}
+
+function refreshPanel() {
+  if (view && !state.busy && !state.loading && !view.previewing) void refreshInstalled([], view.request.signal)
 }
 
 async function loadPlugins() {
@@ -216,6 +268,7 @@ async function installed(result) {
     view.marketOpen = false
     state.selected = result.plugin.name
     view.search.value = ''
+    view.filter.setOptions(filters, '')
     view.root.scrollTop = 0
   }
   state.notice = { kind: 'success', message: installedNotice(result) }
@@ -418,10 +471,10 @@ function updateBadge(count) {
   return h('span', { class: 'fx-plugin-update-count', role: 'status', 'aria-label': label, title: label, text: count })
 }
 
-function createView({ sidebar, closeSidebar, target }, ctx, count) {
+function createView({ sidebar, closeSidebar, page }, ctx, count) {
   const marketplace = ctx.get('pluginMarketplace')
   const root = h('div', { class: 'fx-plugins-page fx-settings', 'data-plugins-page': '' })
-  const market = marketplace && h('button', {
+  const market = h('button', {
     class: 'fx-side-row', 'data-action': 'show-marketplace', onClick: () => selectPlugin(null, true),
   }, icon('market', 18), '插件市场', updateBadge(count))
   const install = h('button', {
@@ -432,40 +485,80 @@ function createView({ sidebar, closeSidebar, target }, ctx, count) {
     'data-action': 'reload-plugins', onClick: loadPlugins,
   }, icon('refresh'))
   const search = h('input', { type: 'search', placeholder: '搜索已安装插件', 'aria-label': '搜索已安装插件', onInput: renderList })
+  const filter = dropdown({
+    label: '视图缓存策略', className: 'fx-plugin-policy', options: filters, onChange: renderList,
+    formatValue: value => filterText[value], minMenuWidth: 192,
+  })
+  filter.prepend(icon('filter'))
   const list = h('div', { class: 'fx-plugin-list fx-scroll', role: 'group', 'aria-label': '已安装插件' })
-  sidebar.append(h('div', { class: 'fx-plugin-sidebar' }, market,
+  sidebar.append(h('div', { class: 'fx-plugin-sidebar' }, marketplace && market,
     h('div', { class: 'fx-plugin-toolbar' }, install, refresh),
-    h('label', { class: 'fx-plugin-search' }, icon('search'), search), list))
+    h('div', { class: 'fx-plugin-search' }, h('label', {}, icon('search'), search), filter), list))
   root.addEventListener('input', onInput)
   root.addEventListener('change', onChange)
   root.addEventListener('click', onClick)
   view = {
     root, install, refresh, search, list, closeSidebar, ctx, slots: ctx.slots, market, marketplace,
-    pluginDir: target?.pluginDir, marketOpen: !!market && !target?.pluginDir,
+    page, filter, marketOpen: !!marketplace, ownerUpdates: [],
   }
   state.selected = null
   state.notice = null
-  void loadPlugins()
-  return { node: root, dispose() {
-    view.request?.abort()
-    view = null
-  } }
+  function activate({ initial, target }) {
+    if (view.policiesChanged) refreshPolicies()
+    if (initial || target?.pluginDir) {
+      view.pluginDir = target?.pluginDir
+      if (view.pluginDir) {
+        view.marketOpen = false
+        search.value = ''
+        filter.setOptions(filters, '')
+        root.scrollTop = 0
+        state.notice = null
+      }
+      void loadPlugins()
+    } else {
+      view.marketView?.activate()
+      refreshPanel()
+    }
+  }
+  return {
+    node: root, activate,
+    deactivate() { view.marketView?.deactivate() },
+    dispose() {
+      view.request?.abort()
+      view = null
+    },
+  }
 }
 
 export function apply(ctx) {
   ctx.provide?.('plugins.summary', summary)
   ctx.provide?.('plugins.approveInstall', approveInstall)
-  ctx.on('plugins/installed', () => { if (view) void loadPlugins() })
+  ctx.on('plugins/installed', refreshPanel)
+  ctx.on('view-cache-changed', refreshPolicies)
   ctx.effect(() => {
     const style = h('style', { text: css })
     document.head.append(style)
     return () => style.remove()
   })
   const { shell } = ctx
+  ctx.on('modules-changed', () => {
+    refreshPolicies()
+    const marketplace = ctx.get('pluginMarketplace')
+    if (!view || view.marketplace === marketplace) return
+    view.marketplace = marketplace
+    for (const sync of view.ownerUpdates) sync(ctx.get('marketplaceUpdates'))
+    if (marketplace) view.install.closest('.fx-plugin-sidebar').prepend(view.market)
+    else view.market.remove()
+    if (view.marketOpen) {
+      view.marketOpen = !!marketplace
+      render()
+    }
+  })
   let count = ctx.get('marketplaceUpdates')?.count ?? 0
   shell.setPageBadge('plugins', updateBadge(count))
   ctx.effect(() => () => shell.setPageBadge('plugins', null))
   ctx.on('marketplace/updates', summary => {
+    for (const sync of view?.ownerUpdates ?? []) sync(summary)
     if (summary.count === count) return
     count = summary.count
     shell.setPageBadge('plugins', updateBadge(count))

@@ -1,6 +1,5 @@
 import { h } from '@flowx/client-modules/ui'
 import { flushDrafts, retryAutosaves } from './actions/autosave.js'
-import { commitTitle } from './actions/title.js'
 import { discoverWorkflows } from './actions/sync.js'
 import { connectEvents, needsRunRefresh, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
@@ -133,9 +132,20 @@ export function createWorkbench(ctx) {
     else if (app.state.selectedWorkflowId !== definitionId) showToast(app, '无法打开该工作流，请刷新后重试', 'error')
   }
 
-  function mount({ navigation, target } = {}) {
+  function resume(target) {
     app.target = target
     if (target?.imports) queueMicrotask(() => acceptImports(app, target.imports))
+    // A plugin change may have updated card heights while the canvas was detached.
+    window.clearTimeout(app.runRefreshTimer)
+    app.runRefreshTimer = null
+    app.retryNodes = false
+    void refreshNodes(app).catch(() => { app.retryNodes = true })
+    if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
+    else void refreshRuns(app, { silent: true })
+  }
+
+  function mount({ navigation, target, openSidebar } = {}) {
+    app.openSidebar = openSidebar
     if (!app.tree) {
       app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': '所有工作流' })
       listen(app.tree, 'click', onClick)
@@ -145,23 +155,24 @@ export function createWorkbench(ctx) {
       listen(window, 'resize', () => closeWorkflowMenu(app))
       listen(window, 'blur', () => closeWorkflowMenu(app))
     }
-    navigation?.appendChild(app.tree)
+    if (navigation && app.tree.parentNode !== navigation) navigation.appendChild(app.tree)
     if (app.rootEl) {
-      // A plugin change may have updated card heights while the canvas was detached.
-      window.clearTimeout(app.runRefreshTimer)
-      app.runRefreshTimer = null
-      app.retryNodes = false
-      void refreshNodes(app).catch(() => { app.retryNodes = true })
-      if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
-      else void refreshRuns(app, { silent: true })
+      resume(target)
       return app.rootEl
     }
+    app.target = target
+    if (target?.imports) queueMicrotask(() => acceptImports(app, target.imports))
     const root = h('div', { class: 'fx-editor' })
     app.rootEl = root
     const dismissMenu = (app, event) => {
       closeToolbarMenu(app, event.target.closest?.('.fx-toolbar-group'))
       if (!event.target.closest?.('.fx-node-menu')) closeNodeMenu(app)
       if (!event.target.closest?.('.fx-workflow-menu')) closeWorkflowMenu(app)
+      if (app.state.runPanelOpen && (event.type === 'pointerdown' || event.target.closest?.('.fx-toolbar-group')) &&
+          !event.target.closest?.('[data-run-panel], [data-action="toggle-runpanel"]')) {
+        app.state.runPanelOpen = false
+        replaceRunPanel(app)
+      }
     }
     listen(document, 'focusin', dismissMenu)
     listen(root, 'mousedown', (_, event) => {
@@ -174,18 +185,18 @@ export function createWorkbench(ctx) {
     listen(document, 'pointerdown', (app, event) => {
       if (event.target.closest?.('.fx-modal')) return
       dismissMenu(app, event)
-      const focused = document.activeElement
-      if (focused?.matches('[data-workflow-title]') && !event.target.closest?.('.fx-workflow-title')) focused.blur()
-      if (!app.state.runPanelOpen || event.target.closest?.('[data-run-panel], [data-action="toggle-runpanel"]')) return
-      app.state.runPanelOpen = false
-      replaceRunPanel(app)
     })
     listen(window, 'resize', closeNodeMenu)
     listen(window, 'blur', closeNodeMenu)
     listen(window, 'blur', closeToolbarMenu)
     listen(root, 'wheel', closeNodeMenu, { passive: true })
     listen(root, 'contextmenu', openNodeMenu)
-    listen(root, 'pointerdown', onPointerDown)
+    listen(root, 'pointerdown', (app, event) => {
+      // Node drags prevent the browser's normal focus change.
+      const title = app.tree.querySelector('[data-workflow-title]:focus')
+      if (title) title.previousElementSibling.focus({ preventScroll: true })
+      onPointerDown(app, event)
+    })
     listen(root, 'focusin', (app, event) => {
       if (event.target.matches('[data-action="select-node"], .fx-next-step')) revealCanvasControl(app, event.target)
     })
@@ -199,7 +210,6 @@ export function createWorkbench(ctx) {
     listen(root, 'dblclick', onDoubleClick)
     listen(root, 'pointerover', onEdgeHover)
     listen(root, 'pointerout', onEdgeHover)
-    listen(root, 'focusout', commitTitle)
     listen(root, 'input', onInput)
     listen(root, 'compositionend', onInput)
     listen(root, 'change', onChange)
@@ -258,5 +268,5 @@ export function createWorkbench(ctx) {
     app.connectState = null
   }
 
-  return { mount, dispose }
+  return { mount, resume, dispose }
 }

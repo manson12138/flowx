@@ -9,14 +9,11 @@ import { reverse, transcript } from './events.ts'
 import { subscription } from './subscription.ts'
 import { channelHome, channelModels, channelProject, type ChannelOptions } from './channel.ts'
 import { privateServer } from './login.ts'
+import { commandGuard } from './guard.ts'
 
 export const inject = ['agents']
 
 const appId = 'codex'
-
-function reviewsMcpWrites(mode: string) {
-  return mode === 'auto'
-}
 
 async function checkAccount(rpc: Connection) {
   await rpc.ready
@@ -49,7 +46,9 @@ async function models(rpc: Connection) {
   return available
 }
 
-async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context, options: ChannelOptions, reviewOnly = false) {
+type CodexInput = Omit<Prompt, 'mode' | 'policy'> & { policy: Prompt['policy'] | 'marketplace-review' }
+
+async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Context, options: ChannelOptions) {
   const { signal } = sink
   const done = Promise.withResolvers<Payload | Error>()
   const approvals = new Map<string | number, AbortController>()
@@ -104,21 +103,21 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
-    const full = input.mode === 'full-access'
-    const readOnly = input.mode === 'read-only'
-    const reviewer = input.mode === 'auto' ? 'auto_review' : 'user'
-    const sandbox = full ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write'
-    const expected = full ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite'
+    const full = input.policy === 'full-access'
+    const reviewOnly = input.policy === 'marketplace-review'
+    const reviewer = input.policy === 'auto' ? 'auto_review' : 'user'
+    const permissions = full ? ':danger-full-access' : reviewOnly ? ':read-only' : ':workspace'
     const policy = full ? 'never' : 'on-request'
     const mcp = input.mcp
     const project = input.channel?.space
       ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
+    const guard = full ? await commandGuard(rpc, input.cwd) : undefined
     signal.throwIfAborted()
     const overrides: Payload = reviewOnly ? {
       'features.shell_tool': false, 'features.memories': false, 'features.apps': false,
       'memories.generate_memories': false, 'memories.use_memories': false,
       web_search: 'disabled', mcp_servers: {},
-    } : {}
+    } : { ...guard?.config }
     if (project) {
       overrides['features.memories'] = true
       overrides['memories.generate_memories'] = true
@@ -128,13 +127,13 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     if (mcp) overrides['mcp_servers.' + mcp.name] = {
       url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
       tools: Object.fromEntries(Object.keys(mcp.labels).map(name => [name, {
-        approval_mode: reviewsMcpWrites(input.mode) && mcp.writes.includes(name) ? 'auto' : 'approve',
+        approval_mode: input.policy === 'auto' && mcp.writes.includes(name) ? 'auto' : 'approve',
       }])),
       tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
     }
     const config = {
-      cwd: input.cwd, model: input.model, approvalPolicy: policy, approvalsReviewer: reviewer, sandbox,
-      config: project || mcp || reviewOnly ? overrides : undefined,
+      cwd: input.cwd, model: input.model, approvalPolicy: policy, approvalsReviewer: reviewer, permissions,
+      config: project || mcp || reviewOnly || guard ? overrides : undefined,
     }
     const result = project?.resume
       ? await rpc.call('thread/resume', { ...config, threadId: project.resume, excludeTurns: true })
@@ -148,10 +147,11 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     }
     if (result.cwd !== input.cwd ||
         (input.model && result.model !== input.model) || result.approvalPolicy !== policy ||
-        result.sandbox?.type !== expected ||
-        (result.approvalsReviewer ?? 'user') !== reviewer) {
+        result.activePermissionProfile?.id !== permissions || result.approvalsReviewer !== reviewer) {
       throw new Error('Codex 返回的会话、工作目录、模型或权限不匹配，已停止发送')
     }
+    signal.throwIfAborted()
+    await guard?.verify(threadId)
     signal.throwIfAborted()
     await project?.begin(result.thread)
     signal.throwIfAborted()
@@ -327,11 +327,11 @@ export function apply(ctx: Context, raw: unknown) {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'flowx-review-')))
     let result = ''
     try {
-      await run(rpc, { cwd, text, images: [], mode: 'read-only', model: model.id, effort: model.defaultEffort }, {
+      await run(rpc, { cwd, text, images: [], policy: 'marketplace-review', model: model.id, effort: model.defaultEffort }, {
         signal, session() {},
         item(item) { if (item.type === 'message') result = item.text },
         async ask() { return { accept: false, answers: {} } },
-      }, ctx, options, true)
+      }, ctx, options)
       if (!result.trim()) throw new Error('Codex 没有返回审核建议')
       return result
     } finally {
@@ -341,13 +341,12 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.agents.register({
     id: appId, name: 'Codex', supportsMcp: true, history: 'messages',
     get requiresApp() { return ctx.apps ? appId : undefined },
-    defaultChatMode: 'auto', reviewsMcpWrites,
+    defaultChatMode: 'auto',
     modes: [
-      { id: 'ask', name: '由我批准', hint: '可写工作区，额外权限由我批准' },
-      { id: 'auto', name: '帮我批准', hint: '可写工作区，额外权限由 Codex 审核' },
-      { id: 'read-only', name: '只读', hint: '读取文件、查询 Flowx 和校验工作流' },
-      { id: 'full-access', name: '完全访问', hint: '文件与命令不受工作区限制',
-        confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },
+      { id: 'ask', policy: 'ask', name: '由我批准', hint: '可写工作区，额外权限由我批准' },
+      { id: 'auto', policy: 'auto', name: '帮我批准', hint: '可写工作区，自动审核额外权限' },
+      { id: 'full-access', policy: 'full-access', name: '完全访问', hint: '无需逐项批准，拦截极高风险命令',
+        confirmation: '这些操作可能导致数据丢失或泄露。请仅在信任任务内容时启用。' },
     ],
     // Browsing a channel only needs the local catalog. Check its private
     // server's login and models when a turn actually uses it.

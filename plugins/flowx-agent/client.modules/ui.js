@@ -41,6 +41,7 @@ export function previewImages(chat, resource, fields, label, count) {
 }
 
 const paths = {
+  warning: 'M10.3 4.3a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3ZM12 9v4.5m0 3.5v.1',
   changes: 'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM9 10h6m-3-3v6m-3 4h6',
   reset: 'M3 4v6h6M3.8 9A9 9 0 1 1 4 16',
   right: 'm9 5 7 7-7 7', left: 'm15 5-7 7 7 7',
@@ -57,7 +58,6 @@ const paths = {
   rename: 'm15 5 4 4M4 20l4-1L21 6a2.8 2.8 0 0 0-4-4L4 15l-1 5Z',
   archive: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
   open: 'M3 17V6a2 2 0 0 1 2-2h4l3 3h6a2 2 0 0 1 2 2v1M3 18l3-7h16l-3 7a3 3 0 0 1-3 2H5a2 2 0 0 1-2-2Z',
-  laptop: 'M3 16V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10M1 16h22v2a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z',
   new: 'M11 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-5M9 15l1-4 8-8a2.1 2.1 0 0 1 3 3l-8 8-4 1Z',
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5',
   plus: 'M12 4v16M4 12h16', close: 'M6 6l12 12M6 18 18 6',
@@ -87,7 +87,7 @@ export function button(title, onClick, content, props = {}) {
   return h('button', { type: 'button', title, 'aria-label': label, onClick, ...props }, ...children)
 }
 
-export function Menu({ title, trigger, children, className = '', closeOnSelect = true, disabled }) {
+export function Menu({ title, trigger, triggerRef, children, className = '', closeOnSelect = true, disabled }) {
   const [open, toggle] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
@@ -104,7 +104,7 @@ export function Menu({ title, trigger, children, className = '', closeOnSelect =
     }
   }, [open])
   return h('div', { className: 'ag-menu ' + className, ref },
-    button(title, () => toggle(!open), trigger, { 'aria-expanded': open, disabled }),
+    button(title, () => toggle(!open), trigger, { ref: triggerRef, 'aria-expanded': open, disabled }),
     open && h('div', { className: 'ag-popup', onClick: e => { if (closeOnSelect && e.target.closest('button')) toggle(false) } }, children))
 }
 

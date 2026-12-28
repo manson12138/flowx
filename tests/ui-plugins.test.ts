@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mockEventSource, moduleUrl, setupClient } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
@@ -68,7 +68,7 @@ test('navigation moves one highlight, skips stale page updates and respects redu
     animate(frames: Keyframe[]) { slides.push(frames); return { cancel() {} } },
   })
   main.getBoundingClientRect = () => new window.DOMRect(8, 0, 56, 50)
-  plugins.getBoundingClientRect = () => new window.DOMRect(182, 0, 56, 50)
+  plugins.getBoundingClientRect = () => new window.DOMRect(182, 52, 56, 50)
   const updates: Array<() => void> = []
   const finishes: Array<() => void> = []
   Object.assign(document, {
@@ -80,11 +80,11 @@ test('navigation moves one highlight, skips stale page updates and respects redu
   })
   plugins.click()
   assert.equal(highlight.parentElement, plugins)
-  assert.equal(slides[0][0].transform, 'translateX(-174px) scaleX(1)')
+  assert.equal(slides[0][0].transform, 'translate(-174px, -52px) scaleX(1)')
   left = 80
   main.click()
   main.click()
-  assert.equal(slides[1][0].transform, 'translateX(72px) scaleX(1)')
+  assert.equal(slides[1][0].transform, 'translate(72px, 0px) scaleX(1)')
   assert.equal(updates.length, 2)
   updates[1]()
   const sidebar = find('.fx-nav-children')
@@ -331,9 +331,10 @@ test('tab drags preview, cancel or save once without switching pages, and sync a
   assert.equal(plugins.style.transform, '')
   pointer('pointermove', 25)
   assert.ok(plugins.classList.contains('dragging'))
-  assert.ok(list.firstElementChild!.getAttribute('style')?.includes('52px'))
+  assert.equal(list.firstElementChild, plugins, 'the live grid previews the new slot')
+  assert.equal(find('.fx-nav-ghost').style.transform, 'translate(-55px)')
   pointer('pointercancel', 25)
-  assert.equal(plugins.style.transform, '')
+  assert.equal(find('.fx-nav-ghost'), null)
   assert.deepEqual(order(), ['main', 'plugins'])
 
   pointer('pointerdown', 80)
@@ -383,6 +384,142 @@ test('tab drags preview, cancel or save once without switching pages, and sync a
   list.querySelector<HTMLElement>('[data-nav="plugins"]')!.click()
   assert.equal(list.querySelector('.active')?.getAttribute('data-nav'), 'plugins')
   list.querySelector<HTMLElement>('[data-nav="main"]')!.click()
+})
+
+async function tabGrid(t: TestContext, count: number) {
+  const start = setupClient(t)
+  let resize!: (width: number) => void
+  let disconnected = false
+  Object.assign(window, { ResizeObserver: class {
+    constructor(callback: (entries: unknown[]) => void) {
+      resize = width => callback([{ contentRect: { width } }])
+    }
+    observe() {}
+    disconnect() { disconnected = true }
+  } })
+  const writes: string[][] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    writes.push(JSON.parse(String(init.body)).value)
+    return Response.json({ ok: true })
+  })
+  const kernel = await start(['ui-shell', { name: 'more-pages', url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      for (let i = 0; i < ${count}; i++) {
+        ctx.shell.registerPage({ id: 'page' + i }, () => document.createElement('article'))
+      }
+    }
+  `) }])
+  return { kernel, resize, writes, disconnected: () => disconnected }
+}
+
+test('two rows use the measured width and reserve the last slot only on overflow', async t => {
+  const { kernel, resize, writes, disconnected } = await tabGrid(t, 10)
+  const list = find('.fx-nav-list')
+  const tab = (id: string) => find(`[data-nav="${id}"]`)
+  const ids = (parent: Element) => Array.from(parent.querySelectorAll<HTMLElement>('[data-nav]'), node => node.dataset.nav)
+  const order = ids(list)
+  const sidebar = find('.fx-page-sidebar')
+  sidebar.scrollTop = 167
+  const last = tab('page9')
+  resize(310)
+  assert.equal(list.children.length, 12)
+  assert.equal(find('.fx-nav-more'), null)
+  resize(309)
+  const more = find('.fx-nav-more')
+  const panel = find('.fx-nav-overflow')
+  assert.equal(list.children[9], more)
+  assert.deepEqual(ids(panel), order.slice(9))
+  assert.ok(panel.hidden)
+  const hover = () => more.dispatchEvent(new window.PointerEvent('pointerenter', { pointerType: 'mouse' }))
+  hover()
+  assert.ok(!panel.hidden)
+  assert.equal(more.getAttribute('aria-expanded'), 'true')
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.ok(panel.hidden)
+  more.click()
+  assert.equal(document.activeElement, tab('page7'))
+  const shift = (key: string) => document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key, altKey: true, bubbles: true,
+  }))
+  shift('ArrowLeft')
+  assert.equal(list.children[8], tab('page7'))
+  assert.equal(document.activeElement, tab('page7'))
+  shift('ArrowRight')
+  assert.equal(document.activeElement, panel.firstElementChild)
+  await waitFor(() => writes.length === 2, 'keyboard moves persisted')
+  assert.deepEqual(writes[1], order)
+  assert.ok(!panel.hidden)
+  assert.equal(sidebar.scrollTop, 167)
+  assert.equal(find('.fx-page-sidebar'), sidebar)
+  last.click()
+  assert.ok(panel.hidden)
+  assert.equal(last.getAttribute('aria-current'), 'page')
+  assert.equal(find('.fx-nav-highlight').parentElement, more)
+  resize(310)
+  assert.equal(find('.fx-nav-highlight').parentElement, last)
+  assert.equal(tab('page9'), last)
+  assert.deepEqual(ids(list), order)
+  assert.equal(writes.length, 2)
+  kernel.disposePlugins()
+  assert.ok(disconnected())
+})
+
+test('dragging across rows and the overflow panel previews, cancels and saves one shared order', async t => {
+  const { kernel, resize, writes } = await tabGrid(t, 9)
+  resize(258)
+  const list = find('.fx-nav-list')
+  const more = find('.fx-nav-more')
+  const panel = find('.fx-nav-overflow')
+  const order = () => Array.from(list.querySelectorAll<HTMLElement>('[data-nav]'), item => item.dataset.nav)
+  const original = order()
+  const sidebar = find('.fx-page-sidebar')
+  sidebar.scrollTop = 89
+  const main = find('[data-nav="main"]')
+  list.getBoundingClientRect = () => new window.DOMRect(0, 0, 258, 111)
+  more.getBoundingClientRect = () => new window.DOMRect(208, 52, 50, 50)
+  panel.getBoundingClientRect = () => new window.DOMRect(135, 111, 123, 68)
+  for (const item of list.querySelectorAll<HTMLElement>('[data-nav]')) {
+    item.getBoundingClientRect = () => {
+      const index = Array.from(item.parentElement!.children).indexOf(item)
+      return panel.contains(item) ? new window.DOMRect(145 + index * 52, 120, 50, 50)
+        : new window.DOMRect(index % 5 * 52, Math.floor(index / 5) * 52, 50, 50)
+    }
+  }
+  const pointer = (type: string, clientX: number, clientY: number) =>
+    main.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerId: 1, clientX, clientY }))
+  pointer('pointerdown', 25, 25)
+  pointer('pointermove', 25, 77)
+  assert.equal(list.children[5], main, 'a vertical move changes rows')
+  pointer('pointermove', 233, 77)
+  assert.ok(!panel.hidden)
+  assert.equal(panel.firstElementChild, main)
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.deepEqual(order(), original)
+  assert.ok(panel.hidden)
+  assert.equal(writes.length, 0)
+
+  pointer('pointerdown', 25, 25)
+  pointer('pointermove', 233, 77)
+  pointer('pointerup', 222, 145)
+  assert.deepEqual(writes, [[...original.slice(1), 'main']])
+  assert.equal(panel.lastElementChild, main)
+  assert.equal(find('.fx-nav-highlight').parentElement, more)
+  more.dispatchEvent(new window.PointerEvent('pointerenter', { pointerType: 'mouse' }))
+  pointer('pointerdown', 222, 145)
+  pointer('pointermove', 25, 77)
+  pointer('pointerup', 25, 25)
+  await waitFor(() => writes.length === 2, 'cross-grid drops persisted')
+  assert.deepEqual(writes[1], original)
+  assert.equal(find('.fx-nav-highlight').parentElement, main)
+  assert.ok(panel.hidden)
+  assert.equal(find('.fx-page-sidebar'), sidebar)
+  assert.equal(sidebar.scrollTop, 89)
+  kernel.manifest.preferences = { navOrder: writes[0] }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'navOrder' })
+  assert.equal(panel.lastElementChild, main)
+  assert.equal(sidebar.scrollTop, 89)
+  assert.equal(writes.length, 2)
 })
 
 test('sidebar waits out breakpoint jitter and reverses without replacing the page or animating width', async t => {
@@ -506,6 +643,52 @@ test('overflowing titles scroll once at a constant speed, reset on exit and stop
   assert.equal(motions.length, 2)
 })
 
+test('compact pages keep theme and settings in the same header and tabs across the entire footer', async t => {
+  const start = setupClient(t)
+  const compact = Object.assign(new window.EventTarget(), { matches: true })
+  Object.assign(window, { matchMedia: () => compact, innerWidth: 422, __FLOWX_DESKTOP__: {} })
+  await start(['ui-shell', { name: 'test-header', url: moduleUrl(`
+    export const inject = ['slots', 'shell']
+    export function apply(ctx) {
+      ctx.slots.register('main', ({ navigation }) => {
+        navigation.append(document.createElement('button'))
+        const editor = document.createElement('div')
+        editor.className = 'fx-editor'
+        editor.innerHTML = '<div class="fx-workflow-title"><bdi>早报</bdi></div><div class="fx-main"></div>'
+        return editor
+      })
+      ctx.shell.registerPage({ id: 'other', sidebar: true }, ({ sidebar }) => {
+        sidebar.append(document.createElement('button'))
+        return document.createElement('article')
+      })
+    }
+  `) }])
+  // jsdom doesn't evaluate viewport queries. Enable the narrowest header rules.
+  const css = find('#flowx-shell-style')
+  css.textContent = css.textContent.replaceAll('@media (max-width: 500px)', '@media all')
+  const theme = find('.fx-theme-picker')
+  const settings = find('.fx-open-settings')
+  const header = find('.fx-brand-row')
+  const tabs = find('.fx-nav-list')
+  const title = find('.fx-workflow-title bdi')
+  const style = (node: HTMLElement) => window.getComputedStyle(node)
+  for (const id of ['main', 'other', 'settings', 'main']) {
+    find(`[data-nav="${id}"]`).click()
+    assert.equal(find('.fx-brand-row'), header)
+    assert.equal(style(header).gridArea, '1 / 1 / 2 / -1')
+    assert.equal(style(find('.fx-nav-brand')).display, 'none')
+    assert.equal(theme.parentElement, header)
+    assert.equal(settings.parentElement, header)
+    assert.equal(style(theme).gridArea, '1 / 4')
+    assert.equal(style(settings).gridArea, '1 / 5')
+    assert.equal(style(tabs).gridArea, '3 / 1 / 4 / -1')
+    if (id === 'main') {
+      assert.equal(find('.fx-workflow-title bdi'), title)
+      assert.equal(style(find('.fx-workflow-title')).gridArea, '1 / 3')
+    }
+  }
+})
+
 test('compact sidebar previews on hover and stays open after a click', async t => {
   const start = setupClient(t)
   const compact = Object.assign(new window.EventTarget(), { matches: true })
@@ -517,6 +700,7 @@ test('compact sidebar previews on hover and stays open after a click', async t =
   const main = find('.fx-shell-main')
   const nav = find('.fx-nav-list')
   const sidebar = find('.fx-page-sidebar')
+  assert.ok(sidebar.inert)
   assert.equal(window.getComputedStyle(nav).userSelect, 'none')
   const pointer = (node: HTMLElement, type: string, init: PointerEventInit = {}) =>
     node.dispatchEvent(new window.PointerEvent(type, { pointerType: 'mouse', ...init }))
@@ -533,6 +717,7 @@ test('compact sidebar previews on hover and stays open after a click', async t =
   active.focus()
   pointer(toggle, 'pointerenter')
   assert.ok(expanded())
+  assert.ok(!sidebar.inert)
   assert.equal(document.activeElement, active)
   assert.ok(!main.inert && !nav.inert)
   pointer(toggle, 'pointerleave')
@@ -540,6 +725,12 @@ test('compact sidebar previews on hover and stays open after a click', async t =
   pointer(sidebar, 'pointerenter')
   t.mock.timers.tick(300)
   assert.ok(expanded())
+  item.classList.add('fx-dropdown')
+  item.setAttribute('aria-expanded', 'true')
+  pointer(sidebar, 'pointerleave')
+  t.mock.timers.tick(300)
+  assert.ok(expanded(), 'a menu extending outside the sidebar keeps the preview open')
+  item.setAttribute('aria-expanded', 'false')
   pointer(sidebar, 'pointerleave')
   t.mock.timers.tick(300)
   assert.ok(!expanded())
@@ -564,6 +755,7 @@ test('compact sidebar previews on hover and stays open after a click', async t =
   toggle.click()
   find('.fx-nav-scrim').click()
   assert.ok(!expanded())
+  assert.ok(sidebar.inert)
 })
 
 test('navigation restores its saved width without overwriting it in a narrower window', async t => {
@@ -1060,14 +1252,14 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
   await waitFor(() => !find('dialog.fx-modal'), 'unmount cancels the plugin dialog')
 })
 
-test('installed details keep the recorded GitHub owner and update matching market attribution in place', async t => {
+test('installed rows and details keep the recorded owner and update matching attribution in place', async t => {
   const start = setupClient(t)
   const plugins = [
     { name: 'known', owner: 'installed-owner' }, { name: 'matched' }, { name: 'local', owner: null },
   ].map(item => ({ ...item, version: '1', source: 'installed', dir: '/plugins/' + item.name }))
   const summary = {
     count: 0, repositories: {}, catalogs: [], installed: { known: '1', matched: '2', local: '1' },
-    owners: { known: 'other-market', matched: 'matched-user', local: 'unrelated' },
+    owners: { known: 'wwog', matched: 'wwog', local: 'wwog' },
   }
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/plugins') return Response.json({ plugins })
@@ -1078,6 +1270,8 @@ test('installed details keep the recorded GitHub owner and update matching marke
   kernel.get('shell').navigate('plugins', { pluginDir: plugins[0].dir })
   const page = await waitFor(() => find('.fx-plugin-details'), 'installed detail')
   const owner = () => document.querySelector<HTMLAnchorElement>('.fx-plugin-owner a')
+  const list = find('.fx-plugin-list')
+  assert.equal(list.querySelector('.fx-plugin-official-icon'), null)
   assert.match(page.textContent, /所有者.*GitHub.*@installed-owner/)
   assert.equal(owner()?.href, 'https://github.com/installed-owner')
   assert.equal(owner()?.target, '_blank')
@@ -1089,6 +1283,7 @@ test('installed details keep the recorded GitHub owner and update matching marke
   const root = find('.fx-plugins-page')
   root.scrollTop = 156
   assert.equal(owner(), null)
+  summary.owners.matched = 'matched-user'
   summary.installed.matched = '1'
   kernel.emit('marketplace/updates', summary)
   const link = owner()!
@@ -1098,9 +1293,73 @@ test('installed details keep the recorded GitHub owner and update matching marke
   assert.equal(document.activeElement, link)
   assert.equal(root.scrollTop, 156)
   assert.equal(find('.fx-plugin-details'), detail)
+  const row = button('.fx-plugin-row[data-plugin-name=matched]')
+  const dot = row.querySelector('.fx-plugin-dot')
+  list.scrollTop = 84
+  summary.owners.matched = 'WWOG'
+  kernel.emit('marketplace/updates', summary)
+  assert.equal(owner()?.href, 'https://github.com/wwog/flowx-marketplace/tree/main/matched')
+  assert.equal(document.activeElement, owner())
+  assert.equal(root.scrollTop, 156)
+  assert.equal(list.querySelectorAll('.fx-plugin-official-icon').length, 1)
+  const badge = row.querySelector('.fx-plugin-name + .fx-plugin-official-icon')!
+  assert.equal(badge.nextElementSibling, dot)
+  assert.equal(row.getAttribute('aria-label'), 'matched，官方插件，未启用')
+  row.focus()
+  kernel.emit('marketplace/updates', summary)
+  assert.equal(row.querySelector('.fx-plugin-official-icon'), badge)
   kernel.emit('marketplace/updates', { ...summary, owners: {} })
+  assert.equal(document.activeElement, row)
+  assert.equal(list.scrollTop, 84)
+  assert.equal(row.querySelector('.fx-plugin-dot'), dot)
+  assert.equal(row.querySelector('.fx-plugin-official-icon'), null)
+  assert.equal(row.hasAttribute('aria-label'), false)
   assert.equal(owner(), null)
-  assert.doesNotMatch(detail.textContent, /matched-user/)
+  assert.doesNotMatch(detail.textContent, /matched-user|官方/)
+})
+
+test('official badges link directly to each plugin directory from market cards and installed details', async t => {
+  const start = setupClient(t)
+  const repository = { id: 'flowx', url: 'https://github.com/wwog/flowx-marketplace.git' }
+  const catalog = { repository, revision: 'a', updateFrom: { 'flowx-rss': '1' } }
+  const rss = { name: 'flowx-rss', title: 'RSS 订阅器', version: '2', owner: 'wwog', banner: '订阅文章' }
+  const weather = { name: 'flowx-city-weather', version: '2', owner: 'wwog', source: 'installed', dir: '/plugins/weather' }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/plugins') return Response.json({ plugins: [weather] })
+    if (url === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {}, catalogs: [catalog] })
+    if (url.endsWith('/flowx/plugins')) return Response.json({ ...catalog, plugins: [rss] })
+    throw new Error(url)
+  })
+  await start(marketPlugins)
+  button('[data-nav=plugins]').click()
+  const tile = await waitFor(() => button('.fx-market-tile'), 'market tile')
+  assert.equal(find('.fx-market-panel').hidden, true)
+  assert.ok(tile.querySelector('.fx-market-dot + .fx-market-title + .fx-plugin-official-icon'))
+  assert.ok(find('.fx-market-banner .fx-market-title + .fx-plugin-official-icon'))
+  assert.match(tile.getAttribute('aria-label')!, /RSS 订阅器，官方插件，已安装，可更新/)
+  assert.equal(tile.querySelector('a'), null)
+  function checkBadge(row: HTMLElement, name: string) {
+    const link = row.querySelector('a')!
+    assert.match(row.textContent, /官方/)
+    assert.doesNotMatch(row.textContent, /所有者|GitHub|wwog/)
+    assert.ok(link.querySelector('svg'))
+    assert.ok(link.getAttribute('aria-label')?.includes(name))
+    assert.equal(link.href, 'https://github.com/wwog/flowx-marketplace/tree/main/' + name)
+    assert.equal(link.target, '_blank')
+    assert.equal(link.rel, 'noopener noreferrer')
+    return link
+  }
+  tile.focus()
+  const badge = checkBadge(find('.fx-market-owner'), rss.name)
+  badge.focus()
+  badge.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.equal(document.activeElement, tile)
+  assert.equal(find('.fx-market-panel').hidden, true)
+  const weatherRow = button('.fx-plugin-row[data-plugin-name=flowx-city-weather]')
+  assert.ok(weatherRow.querySelector('.fx-plugin-name + .fx-plugin-official-icon + .fx-plugin-dot'))
+  weatherRow.click()
+  assert.ok(find('.fx-plugin-row[aria-current] .fx-plugin-official-icon'))
+  checkBadge(find('.fx-plugin-owner'), weather.name)
 })
 
 test('the marketplace switches Git sources, filters listings and opens installed plugin details', async t => {
@@ -1275,7 +1534,9 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.equal(document.querySelector('.fx-market'), null)
   button('[data-nav=main]').click()
   button('[data-nav=plugins]').click()
-  await waitFor(() => action() === '安装', 'ordinary navigation returns to the market')
+  assert.ok(find('.fx-plugin-details'), 'ordinary navigation retains the selected plugin')
+  market().click()
+  await waitFor(() => action() === '安装', 'market is still available')
 })
 
 test('market owner links follow the listing revision and keep focus when plugin metadata updates', async t => {
@@ -1288,7 +1549,7 @@ test('market owner links follow the listing revision and keep focus when plugin 
     if (url.endsWith('/flowx/plugins')) return Response.json({
       ...catalog, plugins: [{
         name: 'demo', description: catalog.revision, maintainers: [12345678],
-        owner: catalog.revision === 'a' ? 'first-owner' : catalog.revision === 'd' ? undefined : 'demo-user',
+        owner: ({ a: 'first-owner', b: 'demo-user', c: 'demo-user', official: 'WWOG' } as Record<string, string>)[catalog.revision],
       }],
     })
     throw new Error(url)
@@ -1309,6 +1570,7 @@ test('market owner links follow the listing revision and keep focus when plugin 
   await waitFor(() => panel.querySelector('p')?.textContent === 'b', 'new owner')
   const link = panel.querySelector('a')!
   assert.equal(panel.getAttribute('role'), 'group')
+  assert.equal(tile.querySelector('.fx-plugin-official-icon'), null)
   assert.equal(link.href, 'https://github.com/demo-user')
   assert.equal(link.target, '_blank')
   assert.equal(link.rel, 'noopener noreferrer')
@@ -1325,8 +1587,14 @@ test('market owner links follow the listing revision and keep focus when plugin 
   link.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   assert.equal(document.activeElement, tile)
   assert.equal(panel.hidden, true)
+  refresh('official')
+  await waitFor(() => tile.querySelector('.fx-market-name .fx-plugin-official-icon'), 'official owner')
+  assert.equal(document.activeElement, tile)
+  assert.equal(panel.hidden, true)
   refresh('d')
   await waitFor(() => panel.querySelector('p')?.textContent === 'd', 'owner omitted')
+  assert.equal(tile.querySelector('.fx-plugin-official-icon'), null)
+  assert.doesNotMatch(tile.getAttribute('aria-label')!, /官方/)
   assert.equal(panel.querySelector('a'), null)
   assert.doesNotMatch(panel.textContent, /所有者|12345678|demo-user/)
 })

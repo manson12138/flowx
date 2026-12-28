@@ -31,6 +31,7 @@ import {
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
 import { fitView, revealSelectedNode, worldEl } from '../canvas/viewport.js'
 import { selectedEdge, selectedNode } from '../model/graph.js'
+import { editTitle } from '../actions/title.js'
 import { editNode, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { renderSidebarOnly, toggleNodeHelp } from '../views/inspector.js'
@@ -110,6 +111,8 @@ export async function onClick(app, event) {
     picker.click()
   } else if (action === 'export-workflow') {
     await exportWorkflow(app, actionEl.dataset.id)
+  } else if (action === 'rename-workflow') {
+    editTitle(app, actionEl.dataset.id)
   } else if (action === 'copy-workflow-id') {
     await copyWorkflowId(app, actionEl.dataset.id)
   } else if (action === 'clone-workflow') {

@@ -95,7 +95,7 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
     h.host.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
       ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages',
         defaultChatMode: 'auto',
-        modes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: '帮我批准' }, { id: 'read-only', name: '只读' }],
+        modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }, { id: 'auto', policy: 'auto', name: '帮我批准' }],
         models: async channel => [{ id: 'test', name: channel?.space ? 'Claw model' : 'Test',
           default: true, defaultEffort: 'medium', efforts: ['low', 'medium'], images: true }],
         async run(input, sink) {
@@ -619,7 +619,7 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   assert.equal(f.prompts.find(p => p.text === 'ordinary')?.channel, undefined)
   assert.equal(f.prompts.find(p => p.text === 'local')?.channel, f.prompts[0].channel)
   assert.ok((await h.url('/api/agent/chats/' + chat + '/mode', {
-    ...agent, body: { previous: 'auto', mode: 'read-only' },
+    ...agent, body: { previous: 'auto', mode: 'ask' },
   })).ok)
   await f.restart()
   assert.equal(f.prompts[0].channel?.signal.aborted, true)
@@ -632,7 +632,7 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   await until(() => f.polls.length === 4)
   assert.equal(f.sent.length, 5)
   assert.equal(f.sent[4].item_list[0].text_item.text, '答复 重启后')
-  assert.equal(f.prompts.at(-1)?.mode, 'read-only')
+  assert.equal(f.prompts.at(-1)?.mode, 'ask')
   assert.notEqual(f.prompts.at(-1)?.channel, f.prompts[0].channel)
   assert.doesNotMatch(JSON.stringify(f.prompts.at(-1)?.history), /只发到手机|ordinary/)
   assert.equal((await history(f.host, chat)).turns.length, 5)

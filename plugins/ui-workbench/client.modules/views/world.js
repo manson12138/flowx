@@ -3,6 +3,7 @@ import { icon } from '../ui/icons.js'
 import { isLoopNodeType, nodeById, nodeDisplayTitle, selectedNode } from '../model/graph.js'
 import { ancestors } from '../model/variables.js'
 import { formatDateTime, shortRev } from '../shared/format.js'
+import { renderWorkflowActions } from './workflow-actions.js'
 import { renderNodeCard } from './node-card.js'
 
 export function renderWorld(state, graph) {
@@ -31,7 +32,6 @@ function renderInsertButton(state, edge) {
 }
 
 export function renderZoomBar(state) {
-  const node = selectedNode(state)
   return h(
     'div',
     { class: 'fx-zoom-bar', role: 'group', 'aria-label': '画布工具' },
@@ -40,10 +40,18 @@ export function renderZoomBar(state) {
     }, icon('fit', 17)),
     !state.history.open && [
       h('span', { class: 'fx-zoom-sep' }),
-      node && !node.type.startsWith('trigger.') && renderRunMenu(state, node),
-      renderNodeActions(node),
+      renderNodeTools(state),
+      h('span', { class: 'fx-zoom-sep' }),
+      ...renderWorkflowActions(state),
     ],
   )
+}
+
+export function renderNodeTools(state) {
+  const node = selectedNode(state)
+  return h('div', { class: 'fx-node-tools' },
+    renderNodeActions(node),
+    node && !node.type.startsWith('trigger.') && renderRunMenu(state, node))
 }
 
 function renderNodeActions(node) {
@@ -75,9 +83,9 @@ function upstreamSource(state, node) {
 
 function renderRunMenu(state, node) {
   const toggle = h('button', {
-    type: 'button', class: 'fx-btn fx-btn-sm fx-run-toggle', 'data-action': 'run-menu',
-    title: '运行', 'aria-label': '运行', disabled: !!state.busy || !!state.pendingRun,
-  }, icon('play', 12), h('span', {}, '运行'), icon('up', 13))
+    type: 'button', class: 'fx-btn fx-btn-sm fx-btn-ghost', 'data-action': 'run-menu',
+    title: '节点运行', 'aria-label': '节点运行', disabled: !!state.busy || !!state.pendingRun,
+  }, icon('graph', 15), h('span', {}, '节点运行'), icon('up', 13))
   const item = (mode, label, hint, disabled = false) => h('button', {
     type: 'button', role: 'menuitem', 'data-action': 'run-node', 'data-mode': mode, 'data-node': node.id,
     disabled, 'aria-label': label,

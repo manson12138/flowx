@@ -72,8 +72,8 @@ export function updateSelectedWorkflowStatus({ state, tree }) {
 // Keep the row and switch mounted across polls and saves to preserve scroll and focus.
 export function updateWorkflowStatuses(app) {
   const { state, tree } = app
-  const top = app.rootEl?.querySelector('.fx-interrupted')
-  if (top && state.workflow) updateInterruption(top, state.workflow, state.overview.get(state.workflow.id))
+  const badge = app.rootEl?.querySelector('.fx-interrupted')
+  if (badge && state.workflow) updateInterruption(badge, state.workflow, state.overview.get(state.workflow.id))
   if (!tree) return
   const items = new Map(state.workflows.map((item) => [item.id, item]))
   for (const row of tree.querySelectorAll('[data-workflow-id]')) {
@@ -108,6 +108,7 @@ export function openWorkflowMenu(app, event) {
       action('enable-workflow', 'play', '开启'),
       action('keep-disabled', 'pause', '保持停用'),
     ] : []),
+    action('rename-workflow', 'edit', '重命名'),
     action('copy-workflow-id', 'copy', '复制工作流 ID'),
     action('clone-workflow', 'clone', '克隆工作流'),
     action('export-workflow', 'download', '导出工作流'),
@@ -144,36 +145,56 @@ export function onWorkflowMenuKey(app, event) {
   }
 }
 
+function workflowRow(state, item) {
+  const row = h('button', {
+    class: 'fx-workflow-row', 'data-action': 'select-workflow', 'data-workflow-id': item.id,
+    'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-keyshortcuts': 'Shift+F10',
+  }, icon('graph', 16),
+  h('span', { class: 'fx-workflow-name', 'data-scroll-title': '' }, h('bdi')),
+  h('span', { class: 'fx-workflow-status' }))
+  titleDetails.set(row, () => [['工作流 ID', item.id]])
+  return h('div', { class: 'fx-workflow-item' }, row, interruptionButton(state, item))
+}
+
 export function renderWorkflowTree(app) {
   const { state, tree } = app
   if (!tree) return
-  const rows = state.workflows.map((item) => {
+  const scroll = tree.scrollTop
+  if (!tree.firstElementChild) {
+    tree.append(h('div', { class: 'fx-workflow-actions' },
+      h('button', { class: 'fx-workflow-new', 'data-action': 'new-workflow' }, icon('plus'), h('span')),
+      h('button', {
+        class: 'fx-workflow-new', 'data-action': 'import-workflow',
+        'aria-label': '导入工作流或插件', title: '选择工作流或插件文件，可多选。也可将文件和插件目录一起拖入窗口',
+      }, icon('upload'), '导入')))
+  }
+  const actions = tree.firstElementChild
+  actions.querySelector('span').textContent = state.busy === 'create' ? '正在添加…' : '添加工作流'
+  for (const button of actions.children) button.disabled = state.loading || state.busy !== null
+
+  // Insert discoveries around existing rows without detaching a focused rename field.
+  const existing = new Map([...tree.querySelectorAll('[data-workflow-id]')].map(row => [row.dataset.workflowId, row.parentElement]))
+  const rows = state.workflows.map(item => {
+    const container = existing.get(item.id) || workflowRow(state, item)
+    existing.delete(item.id)
+    const row = container.firstElementChild
+    if (item.id === state.selectedWorkflowId) row.setAttribute('aria-current', 'page')
+    else row.removeAttribute('aria-current')
+    row.disabled = state.busy !== null
+    const name = row.querySelector('bdi')
     const title = item.title || item.id
-    const active = item.id === state.selectedWorkflowId
-    const row = h('button', {
-      class: 'fx-workflow-row', 'data-action': 'select-workflow', 'data-workflow-id': item.id,
-      'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-keyshortcuts': 'Shift+F10',
-      'aria-current': active ? 'page' : null,
-      disabled: state.busy !== null,
-    }, icon('graph', 16),
-    h('span', { class: 'fx-workflow-name', 'data-scroll-title': '' }, h('bdi', { text: title })),
-    h('span', { class: 'fx-workflow-status' }))
-    titleDetails.set(row, () => [['工作流 ID', item.id]])
-    const container = h('div', { class: 'fx-workflow-item' }, row, interruptionButton(state, item))
+    if (name.textContent !== title) name.textContent = title
+    const interrupted = container.querySelector('.fx-interrupted')
+    interrupted.disabled = row.disabled
+    updateInterruption(interrupted, item, state.overview.get(item.id))
     updateStatus(row, item, state)
     return container
   })
-  const scroll = tree.scrollTop
-  const disabled = state.loading || state.busy !== null
-  tree.replaceChildren(
-    h('div', { class: 'fx-workflow-actions' },
-      h('button', {
-        class: 'fx-workflow-new', 'data-action': 'new-workflow', disabled,
-      }, icon('plus'), state.busy === 'create' ? '正在添加…' : '添加工作流'),
-      h('button', {
-        class: 'fx-workflow-new', 'data-action': 'import-workflow', disabled,
-        'aria-label': '导入工作流或插件', title: '选择工作流或插件文件，可多选。也可将文件和插件目录一起拖入窗口',
-      }, icon('upload'), '导入')),
-    ...rows)
+  for (const container of existing.values()) container.remove()
+  let next = actions.nextElementSibling
+  for (const container of rows) {
+    if (container !== next) tree.insertBefore(container, next)
+    else next = next.nextElementSibling
+  }
   tree.scrollTop = scroll
 }

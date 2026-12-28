@@ -65,8 +65,8 @@ function useFileDrop(main, attach) {
   return dragging && createPortal(h('div', { className: 'ag-drop' }, h('span', null, '松开即可添加')), main.current)
 }
 
-export function Composer({ project, projects, select, settings, open, draft, change, models, provider, providers,
-  chooseProvider, changeChannelMode, busy, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
+export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers,
+  mode, chooseProvider, changeChannelMode, busy, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
   const files = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
@@ -78,7 +78,6 @@ export function Composer({ project, projects, select, settings, open, draft, cha
   }
   const model = models.find(m => m.id === draft.model) || models.find(m => m.default) || models[0]
   const effort = model?.efforts.includes(draft.effort) ? draft.effort : model?.defaultEffort
-  const mode = provider?.modes.find(m => m.id === (chat?.channel ? chat.mode : draft.mode ?? provider.defaultChatMode)) || provider?.modes[0]
   const images = draft.images || []
   const bound = Object.keys(project.bindings).length > 0
   const disabled = !draft.text?.trim() || busy || (!steerable && (!provider || !model))
@@ -91,16 +90,21 @@ export function Composer({ project, projects, select, settings, open, draft, cha
     if (running) return
     if (images.length && !model.images) return fail('此模型不支持图片，请移除附件或切换模型')
     // Leave automatic channel choices unset so future messages follow the live catalog.
-    submit({ text: draft.text.trim(), images, mode: mode.id,
+    submit({ text: draft.text.trim(), images,
       model: !chat?.channel || draft.model === model.id ? model.id : undefined,
       effort: !chat?.channel || draft.effort === effort ? effort : undefined })
   }
-  useEffect(() => () => {
-    if (speech.current) {
+  useEffect(() => {
+    function stop() {
+      if (!speech.current) return
       speech.current.onresult = null
+      speech.current.onerror = null
       speech.current.abort()
+      speech.current = null
     }
-  }, [])
+    visit.addEventListener('abort', stop, { once: true })
+    return () => { visit.removeEventListener('abort', stop); stop() }
+  }, [visit])
   function dictate() {
     if (recording) return speech.current.stop()
     const Dictation = window.SpeechRecognition || window.webkitSpeechRecognition
@@ -152,9 +156,9 @@ export function Composer({ project, projects, select, settings, open, draft, cha
         disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || !!images.length,
       })),
     !chat && h('div', { className: 'ag-context' },
-      h(Menu, { title: '选择 Agent', trigger: [icon('laptop'), '此计算机'] },
+      providers.length > 1 && h(Menu, { title: '选择 Agent', trigger: [h('span', null, provider.name), icon('down', 12)] },
         providers.map(p => button(p.name, () => chooseProvider(p.id), [p.name, p.id === provider?.id && icon('check')], { key: p.id }))),
-      h(Menu, { title: '选择项目', trigger: [icon('folder'), h('span', null, project.name)] },
+      h(Menu, { title: '选择项目', className: 'ag-project-picker', trigger: [icon('folder'), h('span', null, project.name)] },
         projects.map(p => button(p.cwd, () => select(p.id), [p.name, p.id === project.id && icon('check')], { key: p.id })),
         button('添加项目', () => open({ type: 'add' }))),
       settings && button('项目设置与绑定', settings, icon('more')),
@@ -181,7 +185,8 @@ export function Composer({ project, projects, select, settings, open, draft, cha
           button('添加图片或文本文件', () => files.current.click(), [icon('clip'), '添加图片或文本文件']),
           bound ? button('引用工作项', () => open({ type: 'issue', project }), [icon('folder'), '引用工作项'])
             : settings && button('绑定项目', settings, [icon('folder'), '绑定项目'])),
-        mode && h(ModePicker, { mode, provider, channel: chat?.channel, runningMode: chat?.runningMode,
+        mode && h(ModePicker, { key: provider.id, mode, provider, channel: chat?.channel, running,
+          runningMode: chat?.runningMode ?? (running && chat?.mode),
           change: chat?.channel ? changeChannelMode : change }),
         h('div', { className: 'ag-spacer' }),
         provider && !model && h('small', null, provider.name),

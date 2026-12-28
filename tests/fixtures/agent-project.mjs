@@ -128,9 +128,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'thread/start':
     case 'thread/resume': {
       assert.equal(p.cwd, project.roots[0].path)
-      assert.equal(p.sandbox, 'workspace-write')
-      assert.equal(p.approvalsReviewer, 'auto_review')
-      assert.equal(p.approvalPolicy, 'on-request')
+      assert.ok(!('sandbox' in p))
+      if (p.ephemeral) {
+        assert.equal(p.permissions, ':read-only')
+        loaded.set('probe', p)
+        reply({ thread: { id: 'probe', ephemeral: true }, activePermissionProfile: { id: p.permissions } })
+        break
+      }
+      const full = p.permissions === ':danger-full-access'
+      assert.equal(p.approvalsReviewer, full ? 'user' : 'auto_review')
+      assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
+      if (!full) {
+        assert.equal(p.permissions, ':workspace')
+        assert.equal(p.config['hooks.state'], undefined)
+      }
       assert.equal(p.config['features.memories'], true)
       assert.equal(p.config['memories.use_memories'], true)
       assert.equal(p.config['memories.generate_memories'], true)
@@ -153,8 +164,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       loaded.set(current, p)
       const result = state.threads.find(t => t.id === current)
       reply({ thread: flags.mismatch ? { ...result, projectId: 'other' } : result,
-        model: p.model, cwd: p.cwd, sandbox: { type: 'workspaceWrite' },
+        model: p.model, cwd: p.cwd, activePermissionProfile: { id: p.permissions },
         approvalsReviewer: p.approvalsReviewer, approvalPolicy: p.approvalPolicy })
+      break
+    }
+    case 'hooks/list': {
+      const { config } = loaded.get(p.threadId)
+      const { matcher, hooks: [handler] } = config['hooks.PreToolUse'][0]
+      const trusted = config['hooks.state']?.guard?.trusted_hash === 'current'
+      reply({ data: [{ hooks: [{ matcher, command: handler.command, eventName: 'preToolUse', source: 'sessionFlags',
+        handlerType: 'command', key: 'guard', currentHash: 'current', enabled: true, async: false,
+        trustStatus: trusted && !flags.modified ? 'trusted' : 'untrusted' }] }] })
       break
     }
     case 'thread/memoryMode/set':
@@ -204,7 +224,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply({})
       break
     case 'thread/unsubscribe':
-      assert.ok(loaded.delete(thread.id))
+      assert.ok(loaded.delete(p.threadId))
       reply({ status: 'unsubscribed' })
       break
     default: assert.fail(method)

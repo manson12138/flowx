@@ -1,3 +1,5 @@
+import { officialPluginIcon } from '@flowx/client-modules/ui'
+
 export function recommendations(h, logo, select, signal) {
   let items = []
   let index = 0
@@ -44,10 +46,13 @@ export function recommendations(h, logo, select, signal) {
   root.addEventListener('pointerleave', () => root.classList.remove('fx-market-hover'))
 
   function page(item, i) {
+    const official = officialPluginIcon(item.owner)
     return h('span', { class: 'fx-market-page', 'data-page': i },
       h('span', { class: 'fx-market-copy' },
         h('span', { class: 'fx-market-kicker', text: '精选推荐' }),
-        h('strong', {}, item.title || item.name, h('span', { 'aria-hidden': 'true', text: ' ›' })),
+        h('strong', {}, h('span', { class: 'fx-market-title', text: item.title || item.name }), official,
+          official && h('span', { class: 'fx-sr-only', text: '官方插件' }),
+          h('span', { 'aria-hidden': 'true', text: ' ›' })),
         h('span', { class: 'fx-market-blurb', text: item.banner })),
       h('span', { class: 'fx-market-art', 'aria-hidden': 'true' }, logo(item)))
   }

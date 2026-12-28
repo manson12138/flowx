@@ -88,6 +88,11 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.ok(!existsSync(join(bundle, 'plugins/flowx-apps/oauth-clients.json')))
   const skills = join(bundle, 'node_modules/@flowx/discovery/skills')
   assert.ok(existsSync(join(bundle, 'plugins/flowx-discovery/plugin.json')))
+  const guard = join(bundle, 'node_modules/@flowx/agent-codex/src/command-hook.js')
+  const checked = spawnSync(join(bundle, 'bin/node'), [guard], { ...options, input: JSON.stringify({
+    hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf sample' },
+  }) })
+  assert.equal(checked.status, 2, checked.stderr?.toString())
   assert.match(readFileSync(join(skills, 'workflow-development/SKILL.md'), 'utf8'), /workflow\.validate/)
   assert.ok(existsSync(join(skills, 'plugin-development/templates/page-plugin/client.js')))
   assert.ok(!existsSync(join(bundle, 'data')))

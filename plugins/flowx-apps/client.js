@@ -81,8 +81,8 @@ const results = new Map([
   ['invalid', '授权请求已失效，请重新连接。'],
 ])
 
-function page(ctx, { sidebar, closeSidebar, target }, cache) {
-  let issue = target?.issue
+function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
+  let issue
   const root = el('section', 'fx-apps fx-settings')
   const inner = el('div', 'fx-settings-inner')
   const search = el('label', 'fx-apps-search')
@@ -329,7 +329,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
   dialog.onclose = () => { if (!dialog.open) { stopScan?.(); dialog.replaceChildren() } }
 
   // Counts describe the whole catalog. Search narrows the current view.
-  let filter = issue ? 'workspace:' + JSON.stringify([issue.app, issue.site]) : 'all'
+  let filter = 'all'
   function select(key) {
     if (filter === key) return closeSidebar()
     filter = key
@@ -433,6 +433,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
         authorize: app => change(app, 'connect') })
       issue = undefined
       details.append(view.node)
+      if (!owner.active) view.deactivate?.()
     } else {
       if (issue) notice('此事项的应用或站点未连接，请先检查授权。', true)
       issue = undefined
@@ -497,21 +498,25 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
   function display(apps, background = false, connected) {
     const previous = catalog?.get(filter)
     const sameRenderer = !previous?.app || renderer(previous.app) === activeRenderer
-    if (background && sameRenderer && catalog && JSON.stringify(catalog.get('all').items) === JSON.stringify(apps)) return
+    if (background && !issue && sameRenderer && catalog && JSON.stringify(catalog.get('all').items) === JSON.stringify(apps)) return
     catalog = buildCatalog(apps)
     input.disabled = false
-    if (connected) {
+    if (issue) {
+      filter = 'workspace:' + JSON.stringify([issue.app, issue.site])
+      input.value = ''
+      root.scrollTop = 0
+    } else if (connected) {
       const current = catalog.get(filter)?.app?.id === connected
       const destination = [...catalog].find(([, item]) => item.app?.id === connected)
       if (destination && !current) {
         filter = destination[0]
         input.value = ''
-        closeSidebar()
+        if (owner.active) closeSidebar()
         root.scrollTop = 0
       }
     }
     // A late list update must not restart an account view the user just opened.
-    if (background && sameRenderer && view && JSON.stringify(previous.app) === JSON.stringify(catalog.get(filter)?.app)) {
+    if (background && !issue && sameRenderer && view && JSON.stringify(previous.app) === JSON.stringify(catalog.get(filter)?.app)) {
       renderFilters()
     } else render()
   }
@@ -539,7 +544,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       display(apps, opening, connected)
       cache.apps = apps
       const next = Math.min(...apps.filter(a => a.status === 'connected' && a.expiresAt).map(a => a.expiresAt))
-      if (Number.isFinite(next)) expiryTimer = setTimeout(load, Math.min(2147483647, Math.max(1000, next - Date.now())))
+      if (owner.active && Number.isFinite(next)) expiryTimer = setTimeout(load, Math.min(2147483647, Math.max(1000, next - Date.now())))
     } catch (error) {
       if (request.signal.aborted) return
       request.abort()
@@ -555,6 +560,8 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       sidebar.replaceChildren()
       input.disabled = true
       list.replaceChildren(el('p', '', '无法加载应用。'), button('重试', '', load))
+    } finally {
+      if (loading === request) loading = undefined
     }
   }
 
@@ -585,7 +592,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     if (url) actions.append(externalLink(url, '前往授权', 'fx-btn fx-btn-primary'))
     notice('')
     dialog.replaceChildren(title, hint, actions)
-    dialog.showModal()
+    if (owner.active) dialog.showModal()
     try {
       while (!disposed) {
         const { ok, result } = await post(app, 'authorization', { ticket, cancel })
@@ -683,8 +690,17 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
   }
   window.addEventListener('pageshow', onReturn)
   cache.refresh = () => { if (!busy && !dialog.open) load({ opening: true }) }
-  load({ opening: true })
-  return { node: root, dispose() {
+  function activate({ initial, target }) {
+    if (target?.issue) issue = target.issue
+    if (!initial && !issue) view?.activate?.()
+    if (cancelAuthorization && !dialog.open) dialog.showModal()
+    if (issue || (!loading && !busy && !dialog.open)) load({ opening: true })
+  }
+  function deactivate() {
+    clearTimeout(expiryTimer)
+    view?.deactivate?.()
+  }
+  return { node: root, activate, deactivate, dispose() {
     disposed = true
     lifetime.abort()
     cache.refresh = undefined
@@ -712,6 +728,6 @@ export function apply(ctx) {
     cache.refresh?.()
   })
   ctx.shell.registerPage({
-    id: 'apps', label: 'Apps', order: 5, sidebar: true,
+    id: 'apps', label: 'Apps', order: 5, sidebar: true, cache: 'pinned',
   }, props => page(ctx, props, cache))
 }

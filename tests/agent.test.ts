@@ -9,7 +9,7 @@ import { transcript, reverse } from '../packages/agent-codex/src/events.ts'
 import { storeDetails } from '../packages/agent/src/tool-images.ts'
 import { LocalBlobStore } from '../packages/blobs/src/index.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import type { Prompt, TurnSink } from '../packages/agent/src/provider.ts'
+import type { Item, Prompt, TurnSink } from '../packages/agent/src/provider.ts'
 import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
 import { toolDetails } from '../packages/agent-codex/src/tool-details.ts'
 import { channelHome } from '../packages/agent-codex/src/channel.ts'
@@ -252,7 +252,7 @@ test('Agent grants only matching approvals in one live chat, across ephemeral Co
   await finished()
   const other = await start('session')
   assert.equal((await pending(other)).kind, 'command')
-  await start('stream', chat, 'read-only')
+  await start('stream', chat, 'auto')
   await finished()
   await start('session', chat)
   for (const kind of ['command', 'network', 'edit']) {
@@ -394,7 +394,7 @@ test('A provider belongs to its registering plugin, including cancellation and s
     name, inject: ['agents'],
     apply(ctx) {
       ctx.agents.register({
-        id: 'another', name, modes: [{ id: 'default', name: 'Default' }],
+        id: 'another', name, modes: [{ id: 'default', policy: 'ask', name: 'Default' }],
         async models() { return [] },
         async run(_input, sink) {
           sink.session('provider-private-session')
@@ -439,24 +439,93 @@ async function runtimeHost(t: TestContext) {
   return host
 }
 
-test('Codex checks full access on resume and ignores legacy speed settings', async t => {
+test('project chats require confirmation on elevation and keep the selected mode on follow-up', async t => {
+  const config = options()
+  let h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const full = { ...prompt, project, mode: 'full-access', text: 'full' }
+  const { modes } = (await json(h)).providers.find((p: any) => p.id === 'codex')
+  assert.deepEqual(modes.map((m: any) => [m.name, m.policy]), [
+    ['由我批准', 'ask'], ['帮我批准', 'auto'], ['完全访问', 'full-access'],
+  ])
+  assert.equal((await api(h, '/turns', { ...full, mode: 'read-only', confirmed: true })).status, 400)
+  for (const confirmed of [undefined, false, 'true']) {
+    assert.equal((await api(h, '/turns', { ...full, confirmed })).status, 400)
+  }
+  assert.deepEqual((await json(h)).chats, [])
+  const { chat } = await json(h, '/turns', { ...full, confirmed: true })
+  async function check(index: number, mode: string) {
+    const state = await until(h, chat, s => s.requests.length || s.turns[index]?.status !== 'running')
+    assert.equal(state.turns[index].status, 'completed', state.turns[index].error)
+    assert.deepEqual(state.requests, [])
+    assert.equal((await json(h)).chats[0].mode, mode)
+  }
+  await check(0, 'full-access')
+  await json(h, '/turns', { ...full, chat })
+  await check(1, 'full-access')
+  await h.host.stop()
+  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  await json(h, '/turns', { ...full, chat, mode: undefined })
+  await check(2, 'full-access')
+  await json(h, '/turns', { ...full, chat, text: 'plain', mode: 'ask' })
+  await check(3, 'ask')
+  await json(h, '/turns', { ...prompt, project, chat, text: 'plain' })
+  await check(4, 'ask')
+  assert.equal((await api(h, '/turns', { ...full, chat })).status, 400)
+  await json(h, '/turns', { ...full, chat, confirmed: true })
+  await check(5, 'full-access')
+})
+
+test('Codex checks full access and an explicit return to auto review', async t => {
   const host = await hostFor(t, options())
   const meta = await json(host)
   const project = meta.projects[0].id
-  assert.equal('fastTier' in (await json(host, '/models/codex'))[0], false)
   assert.equal(meta.providers[0].modes[0].id, 'ask')
   assert.equal(meta.providers[0].defaultChatMode, 'auto')
   assert.ok(meta.providers[0].modes.find((m: { id: string }) => m.id === 'full-access').confirmation)
-  const full = { ...prompt, project, mode: 'full-access', serviceTier: 'priority', text: 'full' }
+  const full = { ...prompt, project, mode: 'full-access', confirmed: true, text: 'full' }
   const { chat } = await json(host, '/turns', full)
   await until(host, chat, s => s.turns[0].status === 'completed')
-  assert.equal('serviceTier' in (await json(host)).chats[0], false)
-  await json(host, '/turns', { ...prompt, project, chat, text: 'restricted again' })
+  await json(host, '/turns', { ...prompt, project, chat, mode: 'auto', text: 'restricted again' })
   await until(host, chat, s => s.turns[1]?.status === 'completed')
   assert.equal((await json(host)).chats[0].mode, 'auto')
-  const mismatch = await json(host, '/turns', { ...full, model: 'restricted' })
-  const failed = await until(host, mismatch.chat, s => s.turns[0].status === 'failed')
-  assert.match(failed.turns[0].error, /权限不匹配/)
+  for (const model of ['restricted', 'no-profile', 'no-reviewer']) {
+    const mismatch = await json(host, '/turns', { ...full, model })
+    const failed = await until(host, mismatch.chat, s => s.turns[0].status !== 'running')
+    assert.match(failed.turns[0].error, /权限不匹配/)
+    assert.deepEqual(failed.turns[0].items, [])
+  }
+})
+
+test('full access answers individual command, edit, permission and MCP requests but waits for user input', async t => {
+  const host = await hostFor(t, options())
+  const project = (await json(host)).projects[0].id
+  const { chat } = await json(host, '/turns', { ...prompt, project, mode: 'full-access', confirmed: true, text: 'full approvals' })
+  const pending = await until(host, chat, s => s.requests.length || s.turns[0].status !== 'running')
+  assert.equal(pending.requests.length, 1, JSON.stringify(pending))
+  assert.ok(pending.turns[0].items.some((i: Item) => i.status === 'failed' && i.text === '执行前检查已阻止操作'))
+  assert.doesNotMatch(JSON.stringify(pending), /private hook feedback/)
+  const [question] = pending.requests
+  assert.equal(question.questions?.[0].text, 'Choose')
+  await json(host, '/chats/' + chat + '/reply', { request: question.id, accept: true, answers: { q: 'yes' } })
+  await until(host, chat, s => s.turns[0].status === 'completed')
+  await json(host, '/turns', { ...prompt, project, chat, mode: 'ask', text: 'approve' })
+  const next = await until(host, chat, s => s.requests.length)
+  assert.equal(next.requests[0].kind, 'command')
+})
+
+test('full access fails before sending when the command guard is missing or no longer trusted', async t => {
+  for (const flag of ['missing-hook', 'modified-hook']) {
+    const config = options()
+    writeFileSync(config.plugins['flowx-agent-codex'].binary + '.' + flag, '')
+    const host = await hostFor(t, config)
+    const project = (await json(host)).projects[0].id
+    const { chat } = await json(host, '/turns', { ...prompt, project, mode: 'full-access', confirmed: true, text: 'full' })
+    const result = await until(host, chat, s => s.turns[0].status !== 'running')
+    assert.match(result.turns[0].error, /高风险命令拦截/)
+    assert.deepEqual(result.turns[0].items, [])
+  }
 })
 
 test('a failed unsubscribe retires the shared server without blocking new turns or cancelling pending approvals', async t => {
@@ -561,10 +630,10 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
     const sent: string[] = []
     const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
-    await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'read-only' })
+    await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'ask' })
     const turn = await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
     const [request] = (await until(host, chat, s => s.requests.length)).requests
-    assert.match(sent[0], /curl.*允许此次.*帮我审批.*下轮可写工作区/s)
+    assert.match(sent[0], /curl.*允许此次.*帮我审批.*当前请求仍需单独允许/s)
     assert.equal(channel.respond({ id: 'old', text: '允许此次', createdAt: 1000 }), true)
     assert.match(sent.pop()!, /没有可匹配/)
     assert.equal(channel.respond({ id: 'other', text: '不要允许此次' }), false)
@@ -572,8 +641,8 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     await waitFor(() => sent[1])
     assert.match(sent[1], failed ? /未能确认/ : /已切换/)
     const [current] = (await json(host)).channels
-    assert.equal(current.mode, failed ? 'read-only' : 'auto')
-    assert.equal(current.runningMode, 'read-only')
+    assert.equal(current.mode, failed ? 'ask' : 'auto')
+    assert.equal(current.runningMode, 'ask')
     assert.equal((await json(host, '/chats/' + chat)).requests[0].id, request.id)
     await channel.receive({ id: 'once', text: '允许此次' })
     await until(host, chat, s => s.turns[0].status === 'completed')
@@ -624,7 +693,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
   const project = (await json(host)).projects[0].id
   const done = Promise.withResolvers<void>()
   host.host.ctx.plugin({ name: 'instant', inject: ['agents'], apply(ctx) {
-    ctx.agents.register({ id: 'instant', name: 'Test', modes: [{ id: 'ask', name: 'Ask' }],
+    ctx.agents.register({ id: 'instant', name: 'Test', modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(_input, sink) {
         sink.setSteer!(async () => {
@@ -660,15 +729,15 @@ test('returning to the same channel mode cannot revive an earlier prompt’s per
   const sent: string[] = []
   const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   const path = '/chats/' + chat
-  await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'read-only' })
+  await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'ask' })
   await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
   const [request] = (await until(host, chat, s => s.requests.length)).requests
   assert.ok(request.sessionHint)
-  await json(host, path + '/mode', { previous: 'read-only', mode: 'ask' })
-  await json(host, path + '/mode', { previous: 'ask', mode: 'read-only' })
+  await json(host, path + '/mode', { previous: 'ask', mode: 'auto' })
+  await json(host, path + '/mode', { previous: 'auto', mode: 'ask' })
   await channel.receive({ id: 'review', text: '帮我审批' })
   await waitFor(() => sent.length > 1)
-  assert.equal((await json(host)).channels[0].mode, 'read-only')
+  assert.equal((await json(host)).channels[0].mode, 'ask')
   assert.equal((await json(host, path)).requests[0].sessionHint, undefined)
   assert.equal((await api(host, path + '/reply', { request: request.id, accept: true, scope: 'session' })).status, 400)
   await channel.receive({ id: 'session', text: '允许此次对话' })
@@ -686,7 +755,7 @@ test('linked chat mode persists per channel and takes effect on the next incomin
     const input = { name, title: name, project, provider: 'codex', mode }
     return agents.prepareChannel(input)()
   }
-  const chat = prepare('Telegram', 'read-only')
+  const chat = prepare('Telegram', 'ask')
   const other = prepare('微信', 'full-access')
   const sent: string[] = []
   const connection = new AbortController()
@@ -694,37 +763,38 @@ test('linked chat mode persists per channel and takes effect on the next incomin
   const path = '/chats/' + chat
   const update = (previous: string, mode: string, confirmed?: boolean) => api(host, path + '/mode', { previous, mode, confirmed })
   assert.deepEqual((await json(host)).channels.map((row: any) => row.mode), ['auto', 'auto'])
-  assert.equal((await update('auto', 'read-only')).status, 200)
-  assert.equal((await update('read-only', 'unknown')).status, 400)
-  assert.equal((await update('read-only', 'full-access')).status, 400)
+  assert.equal((await update('auto', 'read-only')).status, 400)
+  assert.equal((await update('auto', 'ask')).status, 200)
+  assert.equal((await update('ask', 'unknown')).status, 400)
+  assert.equal((await update('ask', 'full-access')).status, 400)
   assert.equal((await api(host, '/turns', { ...prompt, project, chat, mode: 'full-access', confirmed: true })).status, 400)
   await json(host, '/turns', { ...prompt, project, chat, text: 'weather-approval' })
   const [request] = (await until(host, chat, s => s.requests.length)).requests
-  assert.equal((await update('read-only', 'auto')).status, 200)
-  assert.equal((await update('read-only', 'ask')).status, 409)
+  assert.equal((await update('ask', 'auto')).status, 200)
+  assert.equal((await update('ask', 'full-access', true)).status, 409)
   const rows = (await json(host)).channels
   const current = rows.find((row: any) => row.id === chat)
-  assert.equal(current.runningMode, 'read-only')
+  assert.equal(current.runningMode, 'ask')
   assert.equal(current.mode, 'auto')
   assert.equal(rows.find((row: any) => row.id === other).mode, 'auto')
   assert.equal((await json(host, path)).requests[0].id, request.id)
   await channel.receive({ id: 'approval', text: '允许此次' })
   await channel.receive({ id: 'review', text: 'reviewer' })
   assert.equal(sent.at(-1), 'auto_review')
-  for (const [previous, mode, sandbox] of [
-    ['auto', 'ask', 'workspace-write'], ['ask', 'full-access', 'danger-full-access'], ['full-access', 'read-only', 'read-only'],
+  for (const [previous, mode, permissions] of [
+    ['auto', 'ask', ':workspace'], ['ask', 'full-access', ':danger-full-access'], ['full-access', 'auto', ':workspace'],
   ]) {
     assert.equal((await update(previous, mode, mode === 'full-access')).status, 200)
     await channel.receive({ id: mode, text: 'process info' })
     const info = JSON.parse(sent.at(-1)!)
-    assert.equal(info.sandbox, sandbox)
+    assert.equal(info.permissions, permissions)
     assert.deepEqual(info.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
   }
   connection.abort()
-  assert.equal((await update('read-only', 'ask')).status, 400)
+  assert.equal((await update('auto', 'ask')).status, 400)
   const resumed = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   await resumed.receive({ id: 'resumed', text: 'process info' })
-  assert.equal(JSON.parse(sent.at(-1)!).sandbox, 'read-only')
+  assert.equal(JSON.parse(sent.at(-1)!).permissions, ':workspace')
   const ordinary = await processInfo(host, project)
   assert.equal((await api(host, '/chats/' + ordinary.chat + '/mode', { previous: 'auto', mode: 'ask' })).status, 400)
 })
@@ -747,11 +817,11 @@ test('channels use independent Codex servers and interrupts while project turns 
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { connection, channel } = attach()
   const first = await info(chat)
-  assert.equal(first.sandbox, 'workspace-write')
+  assert.equal(first.permissions, ':workspace')
   assert.deepEqual(first.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
   const ordinary = await info()
   assert.notEqual(ordinary.pid, first.pid)
-  assert.equal(ordinary.sandbox, 'workspace-write')
+  assert.equal(ordinary.permissions, ':workspace')
   assert.ok(ordinary.tools.includes('flowx_call'))
   assert.equal((await info()).pid, ordinary.pid)
   await channel.receive({ id: 'from-phone', text: 'process info' })
@@ -1022,6 +1092,18 @@ test('native memory home survives restart and rebinding only for the same channe
   assert.equal(f.state().home, original.home)
   assert.equal(f.state().project.id, original.project.id)
   assert.deepEqual(f.state().threads.at(-1).history, [])
+})
+
+test('native channels verify the guard again on resume and answer approvals without a phone prompt', async t => {
+  const f = await clawProject(t, 5)
+  await json(f.host, '/chats/' + f.chat + '/mode', { previous: 'auto', mode: 'full-access', confirmed: true })
+  await f.receive('first')
+  await f.receive('approve-on-phone')
+  assert.equal(f.state().threads[0].turns[1].decision, 'accept')
+  assert.deepEqual(f.sent, ['answer first', 'done'])
+  f.update({ modified: true })
+  assert.match((await f.receive('do not send', 'failed')).error, /高风险命令拦截/)
+  assert.equal(f.state().threads[0].turns.length, 2)
 })
 
 test('channel refuses to send when Codex cannot enable thread memory on resume', async t => {
@@ -1325,15 +1407,15 @@ test('Codex preserves empty, structured and long results and excludes media data
   assert.doesNotMatch(long.result!, /private-pass/)
 })
 
-test('new Codex chats use automatic review and save a new workflow without a separate prompt', async t => {
+for (const mode of [undefined, 'full-access']) test('Codex saves, edits, enables and runs without prompting in ' + (mode ?? 'default mode'), async t => {
   const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
   const project = (await json(host)).projects[0].id
-  const { chat } = await json(host, '/turns', { ...prompt, project, text: 'manage workflow' })
+  const { chat } = await json(host, '/turns', { ...prompt, project, mode, confirmed: mode === 'full-access', text: 'manage workflow' })
   const result = await until(host, chat, s => s.requests.length || s.turns[0].status !== 'running')
   assert.deepEqual(result.requests, [])
   assert.equal(result.turns[0].status, 'completed')
-  assert.equal((await json(host)).chats[0].mode, 'auto')
+  assert.equal((await json(host)).chats[0].mode, mode ?? 'auto')
   assert.equal(host.host.ctx.definitions.get('approval-demo')?.title, '早报')
   assert.equal(host.host.ctx.definitions.triggersEnabled('approval-demo'), true)
   await host.host.ctx.workflows.waitForIdle()
@@ -1437,7 +1519,7 @@ test('Unmodified messages and scoped MCP access expose only bounded metadata on 
     name: 'fixture-adapter', inject: ['agents'],
     apply(ctx) {
       ctx.agents.register({
-        id: 'fixture', name: 'Fixture', supportsMcp: true, modes: [{ id: 'default', name: 'Default' }],
+        id: 'fixture', name: 'Fixture', supportsMcp: true, modes: [{ id: 'default', policy: 'ask', name: 'Default' }],
         async models() { return [] },
         async run(input) {
           prompts.push(input)
@@ -1502,7 +1584,7 @@ test('Only the Flowx project gets discovery in manual chats', async t => {
     name: 'fixture-project', inject: ['agents'],
     apply(ctx) {
       ctx.agents.register({
-        id: 'fixture', name: 'Fixture', supportsMcp: true, modes: [{ id: 'default', name: 'Default' }],
+        id: 'fixture', name: 'Fixture', supportsMcp: true, modes: [{ id: 'default', policy: 'ask', name: 'Default' }],
         async models() { return [] },
         async run(input) { prompts.push(input) },
       })

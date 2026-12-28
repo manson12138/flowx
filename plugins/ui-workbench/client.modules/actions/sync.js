@@ -7,10 +7,9 @@ import { displayTitle } from './title.js'
 
 function canReplace(app, item) {
   if (item.edit || item.invalidFields?.size || item.savingTriggers || item.titleSave || document.querySelector('.fx-modal[open]')) return false
+  if (app.tree?.querySelector('[data-workflow-title]')?.dataset.workflowTitle === item.id) return false
   if (item !== app.state.workflow || app.state.history.open) return true
-  const title = app.rootEl.querySelector('[data-workflow-title]')
   return !app.dragState && !app.connectState && !app.confirmingEdit &&
-    (!title || title.value === item.title) &&
     !app.rootEl.querySelector('input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid, dialog[open], .fx-node-menu')
 }
 

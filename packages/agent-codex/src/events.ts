@@ -121,7 +121,11 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
     sink.item(item, item.tool && source ? toolDetails(source) : undefined)
   }
   function record({ method, params: p }: Event) {
-    if (method === 'turn/diff/updated') {
+    if (method === 'hook/completed' && p.run?.eventName === 'preToolUse' &&
+        p.run.source === 'sessionFlags' && p.run.status === 'blocked') {
+      // Never forward hook input or tool arguments to the transcript.
+      put({ id: 'hook/' + p.run.id, type: 'activity', status: 'failed', text: '执行前检查已阻止操作' })
+    } else if (method === 'turn/diff/updated') {
       diff = p.diff
       edits.clear()
     } else if (method === 'item/started' || method === 'item/completed' || method === 'item/fileChange/patchUpdated') {
@@ -197,6 +201,8 @@ function approval(method: string, p: Payload, item?: Item): Approval {
     ...[p.permissions, p.additionalPermissions, network].filter(Boolean).map(v => JSON.stringify(v, null, 2)),
   ].filter(Boolean).join('\n')
   const request: Approval = { kind, title, detail, itemId: p.itemId, reason: p.reason ?? undefined }
+  if (p.kind === 'writeStdin') request.kind = 'permissions'
+  if (typeof p.command === 'string') request.command = p.command
   if (edit) request.channelDetail = [p.cwd, p.grantRoot, item?.text, '请在 Flowx 中核对文件差异。'].filter(Boolean).join('\n')
   if (permissions) {
     const summary = permissionSummary(p.permissions)
@@ -236,6 +242,7 @@ export async function reverse(event: Event, sink: TurnSink, signal: AbortSignal,
     const tool = p.serverName + ' · ' + meta.tool_name
     const { accept } = await sink.ask({
       kind: 'permissions', title: '允许 Codex 调用 MCP 工具吗？',
+      toolInput: meta.tool_params,
       channelDetail: tool + '\n请在 Flowx 中核对调用参数。',
       detail: [tool, p.environmentId, JSON.stringify(meta.tool_params, null, 2)]
         .filter(Boolean).join('\n'),

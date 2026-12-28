@@ -24,7 +24,8 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   const posts: { url: string; data: any }[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
     if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: 'Ask' }] }] })
+      providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: '由我批准', policy: 'ask' },
+        { id: 'assistant', name: '帮我批准', policy: 'auto' }] }] })
     if (url === '/api/agent/models/fixture') return Response.json([{ id: 'test', name: 'Test', efforts: [] }])
     if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [request] })
     if (init.method === 'POST') {
@@ -67,6 +68,19 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   const other = await wait('.ag-questions input')
   fill(other, '自定义渠道')
   await waitFor(() => !find('.ag-choice[aria-pressed=true]'))
+  const previousStream = events
+  const search = find('.ag-search') as HTMLInputElement
+  fill(search, '天气')
+  await click('[data-nav=main]')
+  assert.equal(other.isConnected, false)
+  await click('[data-nav=agent]')
+  await waitFor(() => events !== previousStream)
+  assert.equal(find('.ag-search'), search)
+  assert.equal(search.value, '天气')
+  assert.equal(find('.ag-questions input'), other)
+  assert.equal((other as HTMLInputElement).value, '自定义渠道')
+  assert.equal(composer.value, '草稿')
+  assert.equal(find('.ag-messages'), thread)
   events.update({ items: [item, { id: 'tool', type: 'activity', text: '查找' }] }, [request])
   await wait('.ag-group-toggle')
   events.update({}, [{ id: 'review', title: '请确认', detail: '读取文件' }, request])
@@ -86,6 +100,12 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   await wait('.ag-followup')
   assert.equal(composer.value, '草稿')
   assert.equal(find('.ag-questions'), null)
+  await click('[aria-label$="权限模式"]')
+  assert.match((await wait('.ag-mode-info')).textContent!, /本轮保持「由我批准」.*下轮生效/)
+  await click('[aria-label="帮我批准"]')
+  await waitFor(() => find('[aria-label$="权限模式"]').textContent === '下轮 · 帮我批准')
+  assert.equal(composer.value, '草稿')
+  assert.equal(thread.scrollTop, 241)
   composer.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }))
   assert.equal(posts.length, 2)
   composer.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -102,9 +122,11 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   events.update({ status: 'completed', steerable: false }, [])
   await wait('[aria-label="发送"]')
   assert.ok(find('.ag-choice[aria-pressed=true]'))
+  await waitFor(() => find('[aria-label$="权限模式"]').textContent === '帮我批准')
   await click(submit + ':enabled')
   assert.equal(posts[4].url, '/api/agent/turns')
   assert.equal(posts[4].data.after, 'one')
+  assert.equal(posts[4].data.mode, 'assistant')
   assert.equal(posts[4].data.text, '城市？ 苏州\n渠道？ 微信')
   assert.ok(!posts.some(p => p.url.endsWith('/interrupt')))
 })

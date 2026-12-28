@@ -1,23 +1,141 @@
-// All tabs have the same pitch. Preview with transforms so the captured button
-// stays in the DOM and focus order changes only when the user commits the move.
-export function installTabReorder(list, pitch, onReorder) {
-  let cancel, suppressClick
+import { h } from '@flowx/client-modules/ui'
+import { navIcon } from './icons.js'
 
-  function move(button, from, to) {
-    if (from === to || !list.children[to] || button !== list.children[from]) return
-    const focused = button === document.activeElement
-    list.insertBefore(button, list.children[to + (to > from ? 1 : 0)] ?? null)
-    if (focused) button.focus({ preventScroll: true })
-    button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-    onReorder(Array.from(list.children, item => item.dataset.nav))
+export function installNavTabs(list, size, gap, select, onReorder) {
+  const pitch = size + gap
+  const more = h('button', {
+    type: 'button', class: 'fx-nav-item fx-nav-more', 'aria-expanded': 'false', 'aria-controls': 'fx-nav-overflow',
+  },
+    h('span', { class: 'fx-nav-item-icon' }, navIcon('M5 12h.5m6.25 0h.5m6.25 0h.5')),
+    h('span', { class: 'fx-nav-item-label' }, '更多'),
+  )
+  const panel = h('div', { id: 'fx-nav-overflow', class: 'fx-nav-overflow', role: 'group', 'aria-label': '更多页面', hidden: true })
+  let items = [], columns = Infinity, visibleCount = 0
+  let cancel, suppressClick, hideTimer
+
+  function open() {
+    clearTimeout(hideTimer)
+    if (!panel.isConnected || list.inert) return
+    panel.hidden = false
+    more.setAttribute('aria-expanded', 'true')
+  }
+  function close() {
+    clearTimeout(hideTimer)
+    if (panel.hidden) return
+    if (panel.contains(document.activeElement)) more.focus({ preventScroll: true })
+    panel.hidden = true
+    more.setAttribute('aria-expanded', 'false')
+  }
+  function leave(event) {
+    if (event.pointerType === 'touch') return
+    clearTimeout(hideTimer)
+    hideTimer = setTimeout(() => {
+      if (!cancel && !panel.contains(document.activeElement)) close()
+    }, 150)
+  }
+  more.onpointerenter = e => { if (e.pointerType !== 'touch') open() }
+  panel.onpointerenter = () => clearTimeout(hideTimer)
+  more.onpointerleave = panel.onpointerleave = leave
+  function focusFirst() {
+    open()
+    panel.firstElementChild?.focus({ preventScroll: true })
+    panel.scrollTop = 0
+  }
+  more.onclick = e => {
+    if (!e.detail) focusFirst()
+    else if (e.pointerType === 'touch' && !panel.hidden) close()
+    else open()
+  }
+  function outside(e) {
+    if (!cancel && !more.contains(e.target) && !panel.contains(e.target)) close()
+  }
+  function escape(e) {
+    if (e.key !== 'Escape') return
+    cancel?.()
+    close()
+  }
+  const lifetime = new window.AbortController()
+  const options = { signal: lifetime.signal }
+  document.addEventListener('pointerdown', outside, { ...options, capture: true })
+  document.addEventListener('focusin', outside, options)
+  window.addEventListener('keydown', escape, options)
+  window.addEventListener('blur', close, options)
+
+  function highlight(animate = false) {
+    const active = items.find(item => item.classList.contains('active'))
+    const overflow = !!active && panel.contains(active)
+    more.classList.toggle('active', overflow)
+    if (active) select(overflow ? more : active, animate)
   }
 
+  // Keep one order for both grids. Only move buttons that changed slots, so
+  // resizing, opening the panel and syncing preferences preserve the live nodes.
+  function place(order) {
+    const limit = columns * 2
+    visibleCount = order.length > limit ? limit - 1 : order.length
+    if (visibleCount === order.length) {
+      close()
+      more.remove()
+      panel.remove()
+    } else {
+      if (!panel.isConnected) list.append(more, panel)
+      panel.style.setProperty('--fx-overflow-columns', Math.min(order.length - visibleCount, 4))
+    }
+    for (let i = 0; i < order.length; i++) {
+      const parent = i < visibleCount ? list : panel
+      const current = parent.children[i < visibleCount ? i : i - visibleCount]
+      if (current !== order[i]) parent.insertBefore(order[i], current ?? null)
+    }
+    highlight()
+  }
+
+  function setItems(next, nextColumns = columns) {
+    if (nextColumns === columns && next.length === items.length && next.every((item, i) => item === items[i])) return
+    cancel?.()
+    columns = nextColumns
+    const focused = document.activeElement
+    for (const item of items) if (!next.includes(item)) item.remove()
+    items = next
+    place(items)
+    if (items.includes(focused)) {
+      if (panel.hidden && panel.contains(focused)) more.focus({ preventScroll: true })
+      else if (focused !== document.activeElement) focused.focus({ preventScroll: true })
+    } else if (focused === more && !more.isConnected) items.at(-1)?.focus({ preventScroll: true })
+  }
+
+  const observer = window.ResizeObserver && new window.ResizeObserver(([entry]) => {
+    const next = Math.max(1, Math.floor((entry.contentRect.width + gap) / pitch))
+    if (next !== columns) setItems(items, next)
+  })
+  observer?.observe(list)
+
+  function moved(from, to) {
+    const order = items.slice()
+    order.splice(from, 1)
+    order.splice(to, 0, items[from])
+    return order
+  }
+  function commit(order) {
+    items = order
+    onReorder(items.map(item => item.dataset.nav))
+  }
   list.onkeydown = event => {
+    if (event.target === more && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+      event.preventDefault()
+      return focusFirst()
+    }
     if (cancel || !event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
-    const from = [...list.children].indexOf(event.target)
+    const from = items.indexOf(event.target)
     if (from < 0) return
     event.preventDefault()
-    move(event.target, from, from + (event.key === 'ArrowLeft' ? -1 : 1))
+    const to = from + (event.key === 'ArrowLeft' ? -1 : 1)
+    if (!items[to]) return
+    const order = moved(from, to)
+    place(order)
+    if (panel.contains(event.target)) open()
+    event.target.focus({ preventScroll: true })
+    event.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    commit(order)
   }
   list.addEventListener('click', event => {
     if (!suppressClick || !event.detail) return
@@ -28,93 +146,131 @@ export function installTabReorder(list, pitch, onReorder) {
   list.onpointerdown = event => {
     if (cancel || event.button !== 0 || list.inert) return
     suppressClick = false
-    const button = event.target.closest('.fx-nav-item')
-    if (!button) return
-    const items = [...list.children]
+    const button = event.target.closest('[data-nav]')
     const from = items.indexOf(button)
-    const { pointerId, clientX: startX } = event
-    const startScroll = list.scrollLeft
+    if (from < 0) return
+    const { pointerId, clientX: startX, clientY: startY } = event
+    const start = button.getBoundingClientRect()
+    const startScroll = panel.scrollTop
     const listeners = new window.AbortController()
     const options = { signal: listeners.signal }
-    let to = from, x = startX, dragging = false, scrolling = false, frame, hold
+    let to = from, x = startX, y = startY, ghost, scrolling, frame, hold
 
-    function preview() {
-      const delta = x - startX + list.scrollLeft - startScroll
-      const offset = Math.max(-from * pitch, Math.min(delta, (items.length - 1 - from) * pitch))
-      button.style.transform = `translateX(${offset}px)`
-      const next = from + Math.round(offset / pitch)
-      if (to === next) return
-      to = next
-      items.forEach((item, i) => {
-        if (i === from) return
-        const shift = i >= to && i < from ? pitch : i > from && i <= to ? -pitch : 0
-        item.style.transform = shift ? `translateX(${shift}px)` : ''
-      })
+    function inside(rect) {
+      return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
     }
-
+    function target() {
+      if (more.isConnected && inside(more.getBoundingClientRect())) {
+        open()
+        return visibleCount
+      }
+      if (!panel.hidden && inside(panel.getBoundingClientRect())) {
+        const index = Array.from(panel.children).findIndex(item => inside(item.getBoundingClientRect()))
+        return index < 0 ? to : visibleCount + index
+      }
+      const rect = list.getBoundingClientRect()
+      if (rect.width && !inside(rect)) return from
+      const first = list.firstElementChild.getBoundingClientRect()
+      const row = y >= first.top + pitch ? 1 : 0
+      const col = Math.max(0, Math.floor((x - first.left) / pitch))
+      const width = Math.min(columns, items.length)
+      const slot = row * width + Math.min(col, width - 1)
+      return Math.min(items.length - 1, slot)
+    }
+    function preview() {
+      ghost.style.transform = `translate(${x - startX}px, ${y - startY}px)`
+      const next = target()
+      if (next === to) return
+      to = next
+      place(moved(from, to))
+    }
     function autoScroll() {
       frame = undefined
-      if (list.scrollWidth <= list.clientWidth) return
-      const { left, right } = list.getBoundingClientRect()
-      const step = x < left + 24 ? -6 : x > right - 24 ? 6 : 0
-      const before = list.scrollLeft
-      if (!step) return
-      list.scrollLeft += step
-      if (list.scrollLeft === before) return
+      if (panel.hidden || panel.scrollHeight <= panel.clientHeight) return
+      const rect = panel.getBoundingClientRect()
+      if (!inside(rect)) return
+      const before = panel.scrollTop
+      panel.scrollTop += y < rect.top + 20 ? -6 : y > rect.bottom - 20 ? 6 : 0
+      if (panel.scrollTop === before) return
       preview()
       frame = window.requestAnimationFrame(autoScroll)
     }
 
     function startDrag() {
-      dragging = suppressClick = true
+      suppressClick = true
+      // Capture on the stationary list. The real button can change parents
+      // while its floating copy follows the pointer outside the scroll area.
+      list.setPointerCapture?.(pointerId)
+      ghost = button.cloneNode(true)
+      ghost.removeAttribute('data-nav')
+      ghost.querySelector('.fx-nav-highlight')?.remove()
+      ghost.setAttribute('aria-hidden', 'true')
+      ghost.inert = true
+      ghost.classList.add('fx-nav-ghost')
+      ghost.style.left = start.left + 'px'
+      ghost.style.top = start.top + 'px'
+      document.body.append(ghost)
       list.classList.add('reordering')
       button.classList.add('dragging')
     }
-    // A quick swipe scrolls an overflowing bar. Holding first picks up the tab.
     if (event.pointerType === 'touch') hold = setTimeout(startDrag, 300)
-    button.setPointerCapture?.(pointerId)
     window.addEventListener('pointermove', e => {
       if (e.pointerId !== pointerId) return
       x = e.clientX
-      if (!dragging && !scrolling) {
-        if (Math.abs(x - startX) < 5) return
+      y = e.clientY
+      if (!ghost && !scrolling) {
+        if (Math.hypot(x - startX, y - startY) < 5) return
         if (hold) {
           clearTimeout(hold)
           scrolling = suppressClick = true
         } else startDrag()
       }
       if (scrolling) {
-        list.scrollLeft = startScroll + startX - x
+        if (panel.contains(button)) panel.scrollTop = startScroll + startY - y
         return
       }
       preview()
       if (frame === undefined) autoScroll()
     }, options)
 
-    cancel = () => {
+    function finish(e) {
+      if (e && e.pointerId !== pointerId) return
+      const drop = ghost && e?.type === 'pointerup'
+      if (drop) {
+        x = e.clientX
+        y = e.clientY
+        preview()
+      }
       listeners.abort()
       cancel = undefined
       clearTimeout(hold)
       if (frame !== undefined) window.cancelAnimationFrame(frame)
-      if (button.hasPointerCapture?.(pointerId)) button.releasePointerCapture(pointerId)
+      if (list.hasPointerCapture?.(pointerId)) list.releasePointerCapture(pointerId)
+      if (!ghost) return
+      ghost.remove()
       list.classList.remove('reordering')
       button.classList.remove('dragging')
-      for (const item of items) item.style.transform = ''
+      if (drop && from !== to) commit(moved(from, to))
+      else place(items)
+      // Pointer capture can swallow pointerleave when the drag crosses grids.
+      if (from < visibleCount || !panel.contains(button)) close()
     }
-    function finish(e) {
-      if (e.pointerId !== pointerId) return
-      cancel()
-      if (dragging && e.type === 'pointerup') move(button, from, to)
-    }
+    cancel = () => finish()
     window.addEventListener('pointerup', finish, options)
     window.addEventListener('pointercancel', finish, options)
-    button.addEventListener('lostpointercapture', finish, options)
+    list.addEventListener('lostpointercapture', e => { if (e.target === list) finish(e) }, options)
     window.addEventListener('blur', cancel, options)
-    window.addEventListener('keydown', e => {
-      if (e.key === 'Escape') cancel()
-    }, options)
   }
-  return () => cancel?.()
+  return {
+    setItems, highlight, close,
+    reset() { cancel?.(); close() },
+    dispose() {
+      cancel?.()
+      close()
+      lifetime.abort()
+      observer?.disconnect()
+    },
+  }
 }
 
 // Wait out brief breakpoint crossings. While moving, keep the wide navigation

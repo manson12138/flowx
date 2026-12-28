@@ -164,6 +164,18 @@ test('a Git market installs only the selected plugin, publishes the client and p
   assert.deepEqual((await (await next.url(base)).json()).repositories, initial)
 })
 
+test('custom markets cannot claim official attribution in listings, installs or owner suggestions', async t => {
+  const { commit, input } = repository()
+  const revision = commit(JSON.stringify({ ...listing, owner: 'Wwog' }))
+  const { url } = await hostFor(t, { enabledPlugins })
+  const catalog = await (await url(base, { method: 'POST', body: input })).json()
+  assert.equal(catalog.plugins[0].owner, undefined)
+  const path = base + '/' + catalog.repository.id
+  const installed = await (await url(path + '/install', { method: 'POST', body: { name: listing.name, revision } })).json()
+  assert.equal(installed.plugin.owner, null)
+  assert.equal((await (await url(updates)).json()).owners[listing.name], undefined)
+})
+
 test('a failed startup refresh keeps the last full catalog and thumbnails until a successful refresh', async t => {
   const source = repository(defaultRepository.dir)
   const originalUrl = defaultRepository.url
@@ -541,7 +553,7 @@ test('Agent marketplace search uses every current market and persists only redac
   assert.equal((await query('missing')).total, 0)
   const name = 'market-fixture'
   ctx.plugin({ name, inject: ['agents'], apply(api) {
-    api.agents.register({ id: name, name, supportsMcp: true, modes: [{ id: 'ask', name: 'Ask' }],
+    api.agents.register({ id: name, name, supportsMcp: true, modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(input, sink) {
         const mcp = input.mcp!
@@ -587,6 +599,28 @@ test('Agent marketplace search uses every current market and persists only redac
   assert.equal((await query('城市天气')).total, 1)
 })
 
+test('full access installs a searched market plugin without a prompt and still checks the revision', async t => {
+  const repo = repository(defaultRepository.dir)
+  const original = defaultRepository.url
+  defaultRepository.url = repo.input.url
+  t.after(() => { defaultRepository.url = original })
+  repo.commit(repo.index)
+  const { host: { ctx } } = await hostFor(t, { enabledPlugins })
+  const { tools: [search, , call] } = ctx.discovery!.session({ scope: 'manage', approval: 'full-access',
+    signal: new AbortController().signal, async approve() { assert.fail('unexpected installation prompt') } })
+  const install = { id: 'action:marketplace.requestInstall', args: { repositoryId: 'flowx', name: listing.name } }
+  assert.equal((await call.execute(install)).success, false)
+  const lookup = () => search.execute({ kind: 'marketplace', query: listing.name })
+  assert.equal((await lookup()).success, true)
+  repo.commit(JSON.stringify(listing))
+  assert.equal((await call.execute(install)).success, false)
+  assert.equal((await lookup()).success, true)
+  const result = await call.execute(install)
+  assert.equal(result.success, true, result.text)
+  assert.equal(JSON.parse(result.text).name, listing.name)
+  assert.equal((await call.execute(install)).success, false)
+})
+
 test('linked chats use the project catalog and approve only a searched, unchanged market plugin', async t => {
   const repo = repository(defaultRepository.dir)
   const original = defaultRepository.url
@@ -605,7 +639,7 @@ test('linked chats use the project catalog and approve only a searched, unchange
   assert.equal((await readonly.tools[0].execute({ kind: 'marketplace', query: listing.name })).success, true)
   assert.equal((await readonly.tools[1].execute({ id: install.id })).success, false)
   assert.equal((await readonly.tools[2].execute(install)).success, false)
-  const denied = ctx.discovery!.session({ scope: 'manage', reviewed: true, signal: new AbortController().signal,
+  const denied = ctx.discovery!.session({ scope: 'manage', approval: 'provider', signal: new AbortController().signal,
     async approve() { approvals++; return false } })
   assert.ok(Buffer.byteLength(denied.instructions) <= 650)
   await denied.tools[0].execute({ kind: 'marketplace', query: listing.name })
@@ -617,7 +651,7 @@ test('linked chats use the project catalog and approve only a searched, unchange
   assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
   const results: { success: boolean; text: string }[] = []
   ctx.plugin({ name, inject: ['agents'], apply(api) {
-    api.agents.register({ id: name, name, supportsTools: true, modes: [{ id: 'auto', name: 'Auto' }],
+    api.agents.register({ id: name, name, supportsTools: true, modes: [{ id: 'auto', policy: 'auto', name: 'Auto' }],
       async models() { return [] },
       async run(input, sink) {
         const { tools: [search, read, call], instructions } = input.tools!

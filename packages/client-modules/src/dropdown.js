@@ -1,7 +1,7 @@
 // Shared by DOM views and React. Values are strings and change bubbles from the trigger.
 let nextId = 0
 
-export function dropdown({ label, options = [], value, className = 'fx-input', onChange }) {
+export function dropdown({ label, options = [], value, className = 'fx-input', onChange, formatValue, minMenuWidth = 112 }) {
   const button = document.createElement('button')
   const doc = button.ownerDocument
   const win = doc.defaultView
@@ -32,8 +32,8 @@ export function dropdown({ label, options = [], value, className = 'fx-input', o
 
   function display(item) {
     button.value = item?.value ?? ''
-    text.textContent = item?.label ?? ''
-    button.title = text.textContent
+    text.textContent = formatValue?.(button.value) ?? item?.label ?? ''
+    button.title = formatValue ? [label, item?.label].filter(Boolean).join(' · ') : text.textContent
   }
 
   button.setOptions = (options, value) => {
@@ -71,7 +71,7 @@ export function dropdown({ label, options = [], value, className = 'fx-input', o
     const rect = button.getBoundingClientRect()
     const below = win.innerHeight - rect.bottom - 12
     const above = rect.top - 12
-    const width = Math.min(Math.max(rect.width, 112), win.innerWidth - 16)
+    const width = Math.min(Math.max(rect.width, minMenuWidth), win.innerWidth - 16)
     list.style.width = width + 'px'
     list.style.left = Math.max(8, Math.min(rect.left, win.innerWidth - width - 8)) + 'px'
     const up = below < Math.min(list.scrollHeight + 2, 272) && above > below

@@ -38,7 +38,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   const paths: string[] = []
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit = {}) => {
     if (path === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: 'Ask' }] }] })
+      providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: 'Ask', policy: 'ask' }] }] })
     if (path.startsWith('/api/agent/models/fixture')) return Response.json([])
     if (path === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
     if (path === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {}, plugins: [],
@@ -139,15 +139,12 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   assert.deepEqual(catalogReads, ['custom', 'flowx', 'custom'])
   button.click()
   await waitFor(() => find('dialog.fx-modal'))
-  chat.mode = 'read-only'
+  chat.connected = false
   refresh()
   await waitFor(() => !find('dialog.fx-modal') && find('.fx-market-card button').textContent === '只读')
   find('.fx-market-card button').click()
   assert.equal(attempts, 2)
   assert.equal(previews, 4)
-  chat.mode = 'ask'
-  chat.connected = false
-  refresh()
   await waitFor(() => find('.ag-disconnected'))
   assert.equal(find('.fx-market-card button').textContent, '只读')
   chat.connected = true

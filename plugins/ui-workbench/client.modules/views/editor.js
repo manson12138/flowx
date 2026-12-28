@@ -8,13 +8,14 @@ import { renderCanvasArea } from './canvas.js'
 import { renderHistoryPage } from './history/page.js'
 import { renderEditorPanel, renderSidebarOnly } from './inspector.js'
 import { renderRunPanel } from './run-panel.js'
-import { renderTopbar } from './topbar.js'
 import { syncTerminals } from './terminal.js'
 import { toastAnnouncements } from '../ui/toast.js'
 
 function renderWorkflowPage(state) {
   return [
-    renderTopbar(state),
+    h('h1', { class: 'fx-sr-only', text: '工作流编辑器' }),
+    h('div', { class: 'fx-workflow-title', 'data-scroll-title': '' },
+      h('bdi', { text: state.workflow?.title || '' })),
     h('div', { class: 'fx-main' }, renderCanvasArea(state), renderEditorPanel(state)),
   ]
 }
@@ -59,7 +60,7 @@ export function renderEditor(app) {
   })
 }
 
-// Keep the top bar, viewport and run picker in place when a newer graph arrives.
+// Keep the title, viewport and run picker in place when a newer graph arrives.
 export function refreshWorkflowGraph(app) {
   const { rootEl, state } = app
   if (state.history.open) return

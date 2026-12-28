@@ -5,7 +5,7 @@ import { id, index, page, preview } from './helpers.ts'
 import { readMetadata } from '../privacy.ts'
 import { start } from './workflows.ts'
 
-export async function run(ctx: Context, action: string, args: Args, approve: Approve) {
+export async function run(ctx: Context, action: string, args: Args, approve: Approve, guardCommands: boolean) {
   const workflows = ctx.workflows
   if (action === 'recent') {
     const limit = index(args.limit, 10)
@@ -13,7 +13,7 @@ export async function run(ctx: Context, action: string, args: Args, approve: App
     const key = args.id === undefined ? undefined : id(args.id, 'id')
     return readMetadata(() => ctx.runStore.recentRuns!(limit, key))
   }
-  if (action === 'start') return start(ctx, id(args.id, 'id'), args.input, approve)
+  if (action === 'start') return start(ctx, id(args.id, 'id'), args.input, approve, guardCommands)
   const runId = id(args.runId, 'runId')
   if (action === 'inspect') {
     const events = await workflows.getEvents(runId)
@@ -44,13 +44,13 @@ export async function run(ctx: Context, action: string, args: Args, approve: App
     if (!view.wait || view.wait.waitId !== args.waitId || args.input === undefined) throw new Error('Provide the current waitId and input')
     await approve('答复并继续工作流', target + '\n' + JSON.stringify({ wait: view.wait.payload, response: args.input }),
       target + '\n答复内容请在 Flowx 核对。')
-    return workflows.resume(view.wait.waitId, args.input)
+    return workflows.resume(view.wait.waitId, args.input, undefined, { guardCommands })
   }
   if (action === 'retry') {
     if (view.status !== 'interrupted' || !view.interruption) throw new Error('Only interrupted runs can retry. Start a new run after failure.')
     const warning = target + '\n可能重复外部副作用。'
     await approve('重试中断的工作流', warning, warning)
-    await workflows.retry(runId, view.interruption)
+    await workflows.retry(runId, view.interruption, { guardCommands })
   } else if (action === 'cancel') {
     await approve('取消运行', target, target)
     await workflows.cancel(runId, 'cancelled by agent')

@@ -94,7 +94,8 @@ export function onPointerDown(app, event) {
     capturePointer(app, event)
     return
   }
-  if (canvas) beginPan(app, event, canvas)
+  // Leave the press uncaptured for the shell's native mousedown handler.
+  if (canvas && !app.get('shell')?.canDragWindow?.(event)) beginPan(app, event, canvas)
 }
 
 function dragPosition(drag, event, zoom) {

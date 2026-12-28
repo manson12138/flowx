@@ -517,7 +517,7 @@ test('manual Agent turns check, test, install and reload external plugins with s
     name: 'test-developer', inject: ['agents'],
     apply(api) {
       api.agents.register({
-        name: 'test', id: 'test', supportsMcp: true, modes: [{ id: 'ask', name: 'ask' }, { id: 'read-only', name: 'read' }],
+        name: 'test', id: 'test', supportsMcp: true, modes: [{ id: 'ask', policy: 'ask', name: 'ask' }],
         async models() { return [] },
         async run(prompt) {
           turns++
@@ -537,19 +537,15 @@ test('manual Agent turns check, test, install and reload external plugins with s
             const response = await call('tools/call', { name: 'flowx_read', arguments: { id } })
             return response.isError ? undefined : JSON.parse(response.content[0].text)
           }
-          assert.equal(plugins.annotations.readOnlyHint, turns === 2)
+          assert.equal(plugins.annotations.readOnlyHint, false)
           assert.equal((await read('plugin:flowx-agent')).source, 'system')
           assert.equal((await invoke('check', { name: 'flowx-agent' })).isError, true)
-          if (turns < 3) {
+          if (turns === 1) {
             assert.equal(await read('plugin:' + name), undefined)
-            assert.equal((await invoke('check')).isError, turns === 2)
-            if (turns === 2) {
-              assert.equal((await invoke('install')).isError, true)
-              assert.equal((await invoke('test')).isError, true)
-            }
+            assert.equal((await invoke('check')).isError, false)
             return
           }
-          if (turns === 4) {
+          if (turns === 3) {
             assert.equal((await read('plugin:' + name)).sourceDir, dir)
             writePlugin(dir, 'two')
             assert.equal((await invoke('reload')).isError, false)
@@ -572,8 +568,8 @@ test('manual Agent turns check, test, install and reload external plugins with s
     },
   })
   let replies = 0
-  for (const [text, mode] of [['hello', 'ask'], ['创建测试插件', 'read-only'], ['创建测试插件', 'ask'], ['更新 demo-live', 'ask']]) {
-    const { chat } = await send('/turns', { project, provider: 'test', text, mode })
+  for (const text of ['hello', '创建测试插件', '更新 demo-live']) {
+    const { chat } = await send('/turns', { project, provider: 'test', text, mode: 'ask' })
     const end = Date.now() + 8000
     while (true) {
       const path = '/chats/' + chat

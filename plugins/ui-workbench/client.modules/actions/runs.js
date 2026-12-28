@@ -3,7 +3,7 @@ import { runSnapshot } from '../model/trace.js'
 import { activeRun, clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS, RECENT_RUNS } from '../model/history.js'
 import { discoverWorkflows } from './sync.js'
 import { openHistory, refreshHistoryDetail, showRunResult } from './history.js'
-import { updateActiveRun, updateRunControls } from '../views/topbar.js'
+import { updateActiveRun, updateRunControls } from '../views/workflow-actions.js'
 import { updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { refreshEditorNodeContext } from '../views/run-context.js'
@@ -29,7 +29,7 @@ export function trackManualRun(app, runId) {
 
 function canShowLiveView(app) {
   return !app.state.busy && !app.state.workflow?.invalidFields?.size && !app.dragState && !app.connectState &&
-    !document.querySelector('.fx-modal[open]') &&
+    !document.querySelector('.fx-modal[open]') && !app.tree?.querySelector('[data-workflow-title]') &&
     !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid')
 }
 

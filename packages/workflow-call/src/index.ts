@@ -131,6 +131,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
             try {
               await ctx.workflows.start(input.definitionId, input.input, {
                 runId: childRunId,
+                guardCommands: exec.guardCommands,
                 trigger: {
                   type: 'workflow',
                   definitionId: input.definitionId,

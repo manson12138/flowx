@@ -32,14 +32,18 @@ export function apply(ctx) {
     return { node, dispose: () => root.unmount() }
   })
   ctx.shell.registerPage({
-    id: 'agent', label: 'Agent', order: -1, sidebar: true,
-  }, ({ sidebar, target }) => {
-    if (target?.project || target?.chat) state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
+    id: 'agent', label: 'Agent', order: -1, sidebar: true, cache: 'pinned',
+  }, ({ sidebar }) => {
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
-    root.render(h(MediaProvider, null, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals,
-      FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
-    return { node, dispose: () => root.unmount() }
+    function activate({ target, signal }) {
+      if (target?.project || target?.chat) {
+        state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
+      }
+      root.render(h(MediaProvider, null, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, visit: signal,
+        FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
+    }
+    return { node, activate, dispose: () => root.unmount() }
   })
 }

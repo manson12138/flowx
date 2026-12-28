@@ -276,7 +276,12 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   const pane = find('.fx-apps')
   pane.scrollTop = 143
   find('.fx-apps-account[aria-current]').click()
+  find('[data-nav=plugins]').click()
+  find('[data-nav=apps]').click()
+  await flush()
+  assert.equal(find('.fx-apps'), pane)
   assert.equal(pane.scrollTop, 143)
+  assert.equal(types.textContent, 'Bug')
   assert.equal(find('.fx-explorer-type'), types)
   assert.deepEqual(modes, ['local', 'local', 'local'])
   const buttons = document.querySelectorAll<HTMLButtonElement>('.fx-explorer-head button')

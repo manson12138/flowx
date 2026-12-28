@@ -34,7 +34,7 @@ export const installId = 'action:marketplace.requestInstall'
 export function marketInstall(ctx: Context, listings: Listings, options: SessionOptions): Action {
   return {
     id: installId, group: 'plugin', write: true,
-    description: 'Request one-time owner approval to install a plugin returned by marketplace search in this turn.',
+    description: 'Install a plugin found by marketplace search in this turn under the current approval policy.',
     inputSchema: { type: 'object', properties: { repositoryId: { type: 'string' }, name: { type: 'string' } },
       required: ['repositoryId', 'name'], additionalProperties: false },
     async execute(args, _approve, signal) {

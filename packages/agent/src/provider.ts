@@ -27,6 +27,22 @@ export interface ChannelBinding {
   readonly signal: AbortSignal
 }
 
+export const agentPolicies = ['ask', 'auto', 'full-access'] as const
+export type AgentPolicy = typeof agentPolicies[number]
+
+export interface AgentMode {
+  id: string
+  name: string
+  hint?: string
+  confirmation?: string
+  /**
+   * Host policy, independent of the provider's native mode id.
+   * auto requires provider review before MCP writes. Full access requires a
+   * confirmation and enforcement of the shared command policy before execution.
+   */
+  policy: AgentPolicy
+}
+
 export interface Prompt {
   cwd: string
   /** Set by the host for both local and incoming turns on a communication channel. */
@@ -37,6 +53,8 @@ export interface Prompt {
   model?: string
   effort?: string
   mode: string
+  /** Resolved by the host once per turn. Never taken from the request body. */
+  policy: AgentPolicy
   text: string
   images: string[]
   /** Streamable HTTP endpoint, valid for this turn only. Never send headers to the model. */
@@ -112,6 +130,10 @@ export interface Approval {
   itemId?: string
   questions?: Question[]
   kind?: 'command' | 'network' | 'edit' | 'permissions' | 'merge'
+  /** Original command for policy checks. Never infer it from rendered text. */
+  command?: string
+  /** Structured tool parameters, checked before automatic approval and never stored here. */
+  toolInput?: Record<string, unknown>
   reason?: string
   /** Readable representation of detail. The original remains available for inspection. */
   summary?: string
@@ -148,14 +170,12 @@ export interface AgentProvider {
   readonly requiresApp?: string
   supportsMcp?: boolean
   supportsTools?: boolean
-  /** Only for tools the provider subjects to its own approval policy before dispatch. */
-  reviewsMcpWrites?(mode: string): boolean
   /** Restore context from Flowx messages instead of a provider session handle. */
   history?: 'messages'
   canResume?(session: string): boolean
   /** New project chats and linked private chats. Workflow calls default to the first mode. */
   defaultChatMode?: string
-  modes: { id: string; name: string; hint?: string; confirmation?: string }[]
+  modes: AgentMode[]
   models(channel?: ChannelBinding): Promise<Model[]>
   /** Resolve after the terminal provider event. Reject on failure, including lost connections. */
   run(input: Prompt, sink: TurnSink): Promise<void>

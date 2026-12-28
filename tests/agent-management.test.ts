@@ -149,7 +149,7 @@ test('read-only MCP rejects writes and workflow-origin turns retain only the two
     name: 'mcp-fixture', inject: ['agents'],
     apply(api) {
       api.agents.register({
-        id: 'fixture', name: 'fixture', supportsMcp: true, modes: [{ id: 'ask', name: 'Ask' }],
+        id: 'fixture', name: 'fixture', supportsMcp: true, modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
         async models() { return [] },
         async run(prompt) {
           assert.deepEqual(Object.keys(prompt.mcp!.labels), ['flowx_read'])
@@ -181,19 +181,20 @@ test('linked chats use the same permission-scoped development tools as the defau
     api.discovery!.register({ name: 'extra', description: 'Live extension',
       operation: { input: api.nodes.z.object({}), async execute() { return true } } })
     api.agents.register({ id: provider, name: provider, supportsTools: true, defaultChatMode: 'auto',
-      modes: ['read-only', 'ask', 'auto', 'full-access'].map(id => ({ id, name: id })), async models() { return [] },
+      modes: (['ask', 'auto', 'full-access'] as const).map(policy => ({
+        id: policy, name: policy, policy, confirmation: policy === 'full-access' ? 'Confirm' : undefined,
+      })), async models() { return [] },
       async run(input, sink) {
         const { tools, instructions } = input.tools!
         const [search, read, call] = tools
-        const writable = input.mode !== 'read-only'
-        const project = ctx.discovery!.session({ scope: writable ? 'manage' : 'read', signal: sink.signal,
+        const project = ctx.discovery!.session({ scope: 'manage', signal: sink.signal,
           async approve() { assert.fail('reference session only reads') } })
         assert.equal(instructions, project.instructions)
         assert.deepEqual(JSON.stringify(tools), JSON.stringify(project.tools))
         const catalog = await search.execute({ kind: 'action', query: '' })
         assert.deepEqual(catalog, await project.tools[0].execute({ kind: 'action' }))
         for (const action of ['workflow.create', 'workflow.triggers', 'run.start', 'plugin.install', provider + '/extra']) {
-          assert.equal(catalog.text.includes('action:' + action), writable, action)
+          assert.ok(catalog.text.includes('action:' + action), action)
         }
         for (const action of ['workflow.get', 'run.inspect', 'workflow.validate']) assert.ok(catalog.text.includes('action:' + action))
         const guide = { id: 'skill:plugin-development', args: { name, node, type: 'node' } }
@@ -206,13 +207,11 @@ test('linked chats use the same permission-scoped development tools as the defau
         assert.deepEqual(guideResult, await project.tools[1].execute(workflowGuide))
         const { operations } = JSON.parse(guideResult.text)
         for (const action of ['workflow.create', 'workflow.triggers']) {
-          assert.equal(operations.some((s: string) => s.startsWith('action:' + action + '(')), writable)
+          assert.ok(operations.some((s: string) => s.startsWith('action:' + action + '(')))
         }
         const create = { id: 'action:workflow.create', args: workflow }
         const test = { id: 'action:plugin.test', args: plugin }
-        if (!writable) {
-          for (const operation of [create, test]) assert.equal((await call.execute(operation)).success, false)
-        } else if (input.text === 'save') {
+        if (input.text === 'save') {
           const result = await call.execute(create)
           assert.equal(result.success, true, result.text)
           const { revision, triggersEnabled } = JSON.parse(result.text)
@@ -243,10 +242,10 @@ test('linked chats use the same permission-scoped development tools as the defau
   const channel = ctx.agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   const path = '/chats/' + chat
   for (const [mode, previous, text, ...expected] of [
-    ['auto', '', 'save', '创建工作流', '开启自动触发'], ['read-only', 'auto', 'inspect'],
-    ['ask', 'read-only', 'test', '测试插件'], ['full-access', 'ask', 'inspect-all'], ['read-only', 'full-access', 'again'],
+    ['auto', '', 'save', '创建工作流', '开启自动触发'], ['ask', 'auto', 'test', '测试插件'],
+    ['full-access', 'ask', 'inspect-all'], ['auto', 'full-access', 'again'],
   ]) {
-    if (previous) await post(path + '/mode', { previous, mode })
+    if (previous) await post(path + '/mode', { previous, mode, confirmed: mode === 'full-access' })
     sent.length = 0
     const done = channel.receive({ id: text, text })
     for (const [i, title] of expected.entries()) {

@@ -209,7 +209,7 @@ export interface AgentProvider {
   /** Read a generated image at a host-recorded project turn, never a client-supplied path. */
   generatedImage?(cwd: string, session: string, item: string, signal: AbortSignal): Promise<string | undefined>
   canResume?(session: string): boolean
-  /** New project chats and linked private chats. Workflow calls default to the first mode. */
+  /** Default for new chats and workflow calls. Falls back to the first mode. */
   defaultChatMode?: string
   modes: AgentMode[]
   models(channel?: ChannelBinding, cwd?: string): Promise<Model[]>

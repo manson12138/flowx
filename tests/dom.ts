@@ -3,9 +3,18 @@ import type { TestContext } from 'node:test'
 import { JSDOM } from 'jsdom'
 
 // @ts-expect-error The browser kernel is a plain JS module.
-import { boot } from '../packages/client-kernel/src/kernel.js'
+import { boot as bootKernel } from '../packages/client-kernel/src/kernel.js'
 
-export { boot }
+// Keep incidental tab changes out of plugin API mocks. Settings tests exercise the real writes.
+export async function boot(manifest: object, persistTabs = false) {
+  const kernel = await bootKernel(manifest)
+  const storage = kernel.plugins.get('ui-shell')?.context.storage
+  if (storage && !persistTabs) {
+    const set = storage.set
+    storage.set = (key: string, value: unknown) => key === 'lastPage' ? Promise.resolve() : set(key, value)
+  }
+  return kernel
+}
 
 // WebKit on macOS 14.0 lacks the grouping API provided by the Node test runner.
 export function withoutMapGroupBy(t: TestContext) {
@@ -46,12 +55,12 @@ export function clientPlugin(name: string) {
 
 export const moduleUrl = (source: string) => 'data:text/javascript,' + encodeURIComponent(source)
 
-export function setupClient(t: TestContext) {
+export function setupClient(t: TestContext, { persistTabs = false } = {}) {
   const restore = installDom()
   let dispose = () => {}
   t.after(() => { dispose(); restore() })
   return async (names: (string | ReturnType<typeof clientPlugin>)[], preferences = {}, events?: string) => {
-    const kernel = await boot({ plugins: names.map(item => typeof item === 'string' ? clientPlugin(item) : item), preferences, events })
+    const kernel = await boot({ plugins: names.map(item => typeof item === 'string' ? clientPlugin(item) : item), preferences, events }, persistTabs)
     dispose = () => kernel.disposePlugins()
     return kernel
   }

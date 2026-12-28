@@ -26,7 +26,7 @@ test('GitHub uses the current official SVG in the Apps list and account sidebar'
   t.mock.method(globalThis, 'fetch', async () => Response.json([{
     id: 'github', name: 'GitHub', category: '开发工具', icon, status: 'connected', view: 'github', label: '@demo',
   }]))
-  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   assert.equal(find('.fx-apps-row img').getAttribute('src'), src)
   assert.equal(find('.fx-apps-account img').getAttribute('src'), src)
@@ -39,7 +39,7 @@ test('Apps keeps only the selected account detail even when the renderer leaves 
   const weixin = { id: 'weixin', name: '微信', category: '即时通讯', icon: '/api/apps/weixin/icon',
     status: 'connected', view: 'weixin', projects: [] }
   t.mock.method(globalThis, 'fetch', async () => Response.json([github, weixin]))
-  await start(['flowx-app-github', 'flowx-app-weixin', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['flowx-app-github', 'flowx-app-weixin', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   const headings = () => [...document.querySelectorAll('.fx-apps h1:not([hidden])')].map(node => node.textContent)
   const selectGitHub = () => find('[data-filter="category:开发工具"] + .fx-apps-account').click()
@@ -63,7 +63,7 @@ test('Apps replaces GitHub details on refresh and removes them when loading fail
     id: 'github', name: 'GitHub', category: '开发工具', icon: '/api/apps/github/icon',
     status: 'connected', view: 'github', label,
   }]) : new Response(null, { status: 503 }))
-  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   find('.fx-apps-account').click()
   label = '@new'
@@ -99,7 +99,7 @@ test('GitHub opens a tab on click and displays only the copyable device code and
     return Response.json([{ id: 'github', name: 'GitHub', category: '开发工具', icon: '/api/apps/github/icon',
       description: 'public_repo 权限说明', status: 'disconnected', oauth: true, device: true, view: 'github' }])
   })
-  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   const root = find('.fx-apps')
   const connect = find('.fx-apps-connect')
@@ -243,7 +243,7 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
     assert.equal(init.body, undefined)
     return Response.json({ url: 'https://example.org/consent', ticket: 'receipt' })
   })
-  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   assert.ok(find('[data-nav="apps"].active'))
   assert.match(find('.fx-apps-row').textContent, /Team/)
@@ -520,7 +520,7 @@ test('a late Apps list cannot restore a stale account after the page refreshes',
     }
     return Response.json([{ ...app, status: 'disconnected', oauth: true }])
   })
-  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }))
   await flush()
@@ -599,7 +599,7 @@ test('disconnect can retry a failed preview, rechecks changed schedules and neve
     confirmations++
     return Response.json({ error: { code: 'APP_WORKFLOWS_CHANGED' } }, { status: 409 })
   })
-  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   find('.fx-apps-row button').click()
   find('dialog .fx-btn-danger').click()
@@ -653,7 +653,7 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
     status = url.endsWith('/disconnect') ? 'disconnected' : 'connected'
     return Response.json({ ok: true, workflowsToEnable: actions.length === 4 ? [{ id: 'agent', title: '分析日报' }] : undefined })
   })
-  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { startup: 'apps' })
+  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   find('[aria-label="＋ 连接 ChatGPT-Codex"]').click()
   await flush()
@@ -734,7 +734,7 @@ test('TAPD cancels on method switches and closes the dialog after a confirmed We
     binding = data
     return Response.json({ ok: true })
   })
-  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   const click = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.fx-apps button')]
     .find(b => b.textContent === label)!.click()
   await flush()
@@ -798,7 +798,7 @@ test('Codex details reopen instantly and refresh silently at shared deadlines on
     }
     return Response.json([app])
   })
-  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { startup: 'apps' })
+  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   const side = '[data-filter="local:codex"]'
   find(side).click()

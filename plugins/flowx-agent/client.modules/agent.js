@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useEffectEvent, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu } from './ui.js'
 import { Sidebar, Dialog, scrollTitle } from './projects.js'
@@ -100,6 +100,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const [retry, setRetry] = useState(0)
   const [dialog, open] = useState(null)
   const [busy, wait] = useState(false)
+  const [branching, setBranching] = useState(null)
   const [upload, setUpload] = useState(null)
   const [error, fail] = useState('')
   const [, edit] = useState(0)
@@ -234,6 +235,26 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       await refresh()
     } finally { wait(false) }
   }
+  const canBranch = provider && history?.id === chat?.id && history?.canBranch && !chat.channel
+  const branchDisabled = running || chat?.running || busy || !!branching
+  const actions = useMemo(() => ({
+    visit, fail, pending: branching, branchDisabled,
+    branch: canBranch ? async turn => {
+      if (branchDisabled) return
+      const initial = state.selection
+      fail('')
+      setBranching(turn)
+      try {
+        const result = await api('/chats/' + encodeURIComponent(chat.id) + '/branch', { turn })
+        await refresh()
+        if (!visit.aborted && state.selection === initial) {
+          select(result.project, { id: result.chat, provider: result.provider })
+        }
+      } catch (e) {
+        if (!visit.aborted && state.selection === initial) fail(e.message)
+      } finally { setBranching(null) }
+    } : undefined,
+  }), [visit, chat?.id, canBranch, branching, branchDisabled])
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main', ref: main },
     h('style', null, css),
@@ -244,7 +265,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
-    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, target: selection.turn && selection, tasks: data.tasks,
+    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       editMessage: provider?.canEditMessages && !chat.channel && !chat.running && !busy ? editMessage : undefined,
       workflowMessages: history?.id === chat.id ? history.workflowMessages : undefined,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {

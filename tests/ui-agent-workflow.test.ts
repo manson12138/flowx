@@ -79,6 +79,7 @@ test('the node picker confirms full access, saves it once and clears it when cha
   await click('[data-option="' + project.id + '"]')
   await waitFor(() => config().project === project.id)
   assert.equal(config().mode, undefined)
+  assert.match(card.textContent, /帮我批准/)
   assert.equal(config().accessGrant, undefined)
   assert.equal(find(route).disabled, false)
 })

@@ -4,8 +4,7 @@ import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { sleep } from './helpers.ts'
-// @ts-expect-error -- browser module without declarations
-import { boot } from '../packages/client-kernel/src/kernel.js'
+import { boot } from './dom.ts'
 
 const shell = { name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }
 const asset = (path: string) => readFileSync(new URL('../src-tauri/' + path, import.meta.url), 'utf8')

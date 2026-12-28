@@ -152,8 +152,8 @@ ${themePalette({
 .ag-model-list small { display:block; padding:6px 9px 2px; border-top:1px solid var(--ag-line); font-size:12px }
 .ag-title .ag-popup { top:calc(100% + 6px); bottom:auto; left:50%; transform:translateX(-50%); max-height:35vh }
 .ag-popup > button { display:flex; width:100%; justify-content:space-between; padding:6px 9px; overflow-wrap:anywhere }
-.ag-side .ag-chat-menu { position:fixed; bottom:auto; z-index:90; min-width:128px; border-radius:11px }
-.ag-side .ag-chat-menu > button { justify-content:flex-start; gap:9px; padding:7px 10px; color:var(--ag-ink) }
+.ag-popup.ag-chat-menu { position:fixed; bottom:auto; z-index:90; min-width:128px; border-radius:11px }
+:is(.ag-side,.fx-agent) .ag-chat-menu > button { justify-content:flex-start; gap:9px; padding:7px 10px; color:var(--ag-ink) }
 @media (prefers-reduced-motion:no-preference) {
   .ag-chat-menu { animation:ag-chat-menu-in 150ms cubic-bezier(.2,.8,.2,1) }
   @keyframes ag-chat-menu-in { from { opacity:0; transform:scale(.92) } }
@@ -226,17 +226,23 @@ ${themePalette({
 }
 .ag-user-actions time { margin-right:7px }
 .ag-user-actions time,.ag-reply-actions time { font-variant-numeric:tabular-nums }
-:is(.ag-user-actions,.ag-reply-actions) button { padding:0; width:28px; height:28px }
+.ag-user-actions button { padding:0; width:28px; height:28px }
 :is(.ag-user-actions,.ag-reply-actions) button:hover { color:var(--ag-ink) }
 /* Keep the same height as the streaming status. Padding joins the reply and button hover areas. */
-.ag-reply-actions { height:37px; padding-top:9px; margin-left:-6px; gap:6px }
+.ag-reply-actions { height:37px; padding-top:9px; margin-left:-4px; gap:2px }
+.ag-reply-actions > button,.ag-reply-actions .ag-menu > button { padding:0; width:26px; height:26px }
+.ag-reply-actions .ag-menu > button[aria-expanded=true] { background:var(--fx-panel-2); color:var(--ag-ink) }
+.ag-reply-actions time { margin-left:4px }
+.ag-speech-loading { width:13px; height:13px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50% }
 @media (hover:hover) and (pointer:fine) {
   .ag-prompt:not(:hover,:has(:focus-visible)) .ag-user-actions,
-  .ag-message:not(:hover,:has(:focus-visible)) > .ag-reply-actions:not(.latest) button,
+  .ag-message:not(:hover,:focus-within) > .ag-reply-actions:not(.latest,:has([aria-pressed=true],[aria-expanded=true],[aria-busy=true])) button,
   .ag-message:not(:hover,:has(:focus-visible)) > .ag-reply-actions time { opacity:0 }
 }
 @media (prefers-reduced-motion:no-preference) {
   .ag-user-actions,.ag-reply-actions button,.ag-reply-actions time { transition:opacity 120ms ease }
+  .ag-speech-loading { animation:ag-audio-load .8s linear infinite }
+  @keyframes ag-audio-load { to { transform:rotate(1turn) } }
 }
 .ag-edit-message { margin-top:6px; padding:12px; border-radius:18px }
 .ag-edit-message small { display:block; padding:4px 5px 0; line-height:1.5 }
@@ -433,7 +439,7 @@ ${themePalette({
 .ag-image-turn .ag-md strong { font-weight:600 }
 .ag-image-turn .ag-md > * + * { margin-block-start:14px }
 .ag-message > * + .ag-generation { margin-top:12px }
-.ag-generation + .ag-reply-actions { padding-top:4px; height:32px }
+.ag-generation + .ag-reply-actions { padding-top:6px; height:32px }
 .ag-generating {
   width:calc((100% - 24px) / 4); aspect-ratio:1; overflow:hidden; container:ag-loading / inline-size;
 }

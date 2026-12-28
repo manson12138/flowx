@@ -1,5 +1,4 @@
 import { el, h, scrollPane, themePalette } from '@flowx/client-modules/ui'
-import { dropdown } from '@flowx/client-modules/dropdown'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
 import { installNavTabs, installNavLayout } from './client.modules/nav.js'
 import { installTitleScroll } from './client.modules/title-scroll.js'
@@ -1696,11 +1695,10 @@ export function apply(ctx) {
     ])
     for (const page of pages.values()) if (page.slot) views.declare(page.slot, page.cache)
     const sections = new Map()
-    let section = 'general'
+    let section = 'appearance'
     let destination
     let destroyed = false
-    const startup = () => ctx.manifest.preferences?.startup || 'main'
-    const initialPage = desktop?.page || startup()
+    const initialPage = desktop?.page || ctx.manifest.preferences?.lastPage || 'main'
     let pendingStartup = !pages.has(initialPage)
     let activeView = pendingStartup ? 'main' : initialPage
     function registerSettings(id, label, iconPath, view) {
@@ -1714,7 +1712,7 @@ export function apply(ctx) {
       owner.effect(() => () => {
         unregister()
         sections.delete(id)
-        if (section === id) section = 'general'
+        if (section === id) section = 'appearance'
         if (!destroyed && activeView === 'settings' && sections.size) renderMain()
       })
       if (activeView === 'settings' && owner !== ctx) renderMain()
@@ -1725,22 +1723,6 @@ export function apply(ctx) {
       node.append(inner)
       inner.append(el('h1', '', title), el('p', '', hint))
       return { node, inner }
-    }
-    function general() {
-      const { node, inner } = preferences('通用设置', '连接到同一主机的窗口共用这些偏好。')
-      const group = el('div', 'fx-pref-group')
-      const row = el('div', 'fx-pref-row')
-      const info = el('div')
-      info.append(el('strong', '', '启动页面'), el('p', '', '每次打开 Flowx 时显示的页面。'))
-      const options = [...pages.values()].filter(p => p.id !== 'settings').map(p => [p.id, p.label])
-      const selector = dropdown({ label: '启动页面', options, value: startup(), onChange: value => save('startup', value) })
-      const dispose = ctx.storage.onChange(key => {
-        if (!key || key === 'startup') selector.setOptions(options, startup())
-      })
-      row.append(info, selector)
-      group.append(row)
-      inner.append(group)
-      return { node, dispose }
     }
     function appearance() {
       const { node, inner } = preferences('外观设置', '选择工作台的主题、界面字体和代码字体。')
@@ -1768,7 +1750,6 @@ export function apply(ctx) {
         disposeFonts()
       } }
     }
-    registerSettings('general', '通用设置', 'M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0', general)
     registerSettings('appearance', '外观设置', themes.light[1], appearance)
     registerSettings('storage', '数据管理', 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0',
       () => storageSettings(preferences('数据管理', '查看 Flowx 在这台主机上的存储用量，管理工作流和插件。'), ctx, navigate, sections.has('agent')))
@@ -1912,6 +1893,7 @@ export function apply(ctx) {
         const icon = pages.get(id).icon
         iconAnimations = animate && icon.node.animate && icon.play ? icon.play() : []
       }
+      if (pendingStartup || activeView !== id) save('lastPage', id)
       pendingStartup = false
       if (activeView === id && !target) return
       if (activeView === 'settings' && id === activeView && target?.section === section &&
@@ -1982,9 +1964,12 @@ export function apply(ctx) {
         renderNav()
         if (wasActive) renderMain()
       })
+      if (pendingStartup && initialPage === id) {
+        pendingStartup = false
+        activeView = id
+      }
       renderNav()
-      if (pendingStartup && initialPage === id) navigate(id)
-      else if (activeView === id) renderMain()
+      if (activeView === id) renderMain()
       return { id, slot }
     }
     ctx.provide('shell', {

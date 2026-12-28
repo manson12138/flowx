@@ -295,7 +295,7 @@ test('plugin details and search filter live view policies, including downgrades 
     assert.equal(url, '/api/plugins')
     return Response.json({ plugins: names.map(name => ({ name, version: '1', source: 'system', enabled: true, active: true })) })
   })
-  const kernel = await start(plugins, { startup: 'plugins' })
+  const kernel = await start(plugins, { lastPage: 'plugins' })
   const shell = kernel.get('shell')
   const rows = () => Array.from(document.querySelectorAll<HTMLElement>('.fx-plugin-row'), el => el.dataset.pluginName)
   await waitFor(() => rows().length === names.length)

@@ -1747,6 +1747,109 @@ test('Codex tool details stay out of chat snapshots and can be read by chat, tur
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
+test('branching keeps only the selected prefix and starts a separate native conversation after restart', async t => {
+  const config = options()
+  config.enabledPlugins.push('flowx-blobs')
+  let host = await startExampleHost(config)
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const send = async (text: string, chat?: string) => {
+    const result = await json(host, '/turns', { ...prompt, project, chat, text })
+    const snapshot = await until(host, result.chat, s => s.turns.at(-1).id === result.turn && s.turns.at(-1).status === 'completed')
+    return snapshot.turns.at(-1)
+  }
+  const first = await send('first')
+  const { chat } = first
+  const photo = await send('generate image', chat)
+  const later = await send('later', chat)
+  const path = '/chats/' + chat
+  assert.equal((await json(host, path)).canBranch, true)
+  const branch = await json(host, path + '/branch', { turn: photo.id })
+  assert.notEqual(branch.chat, chat)
+  assert.equal(branch.provider, prompt.provider)
+  assert.equal(branch.project, project)
+  const fork = '/chats/' + branch.chat
+  const copy = (await json(host, fork)).turns
+  assert.equal(copy.length, 2)
+  assert.notEqual(copy[0].id, first.id)
+  assert.notEqual(copy[1].id, photo.id)
+  assert.deepEqual(copy[1].items, photo.items)
+  assert.deepEqual(copy[1].input, photo.input)
+  assert.equal(copy[1].durationMs, photo.durationMs)
+  assert.equal((await api(host, fork + '/branch', { turn: photo.id })).status, 409)
+  const db = openFlowxDatabase(host.dataDir)
+  assert.equal(db.prepare('SELECT session FROM agent_chats WHERE id=?').get(branch.chat)!.session, null)
+  assert.ok(!db.prepare('SELECT 1 FROM agent_turn_sessions WHERE turn=?').get(copy[1].id))
+  for (const item of ['paint', 'ref']) {
+    const result = await api(host, fork + '/tool-image', { turn: copy[1].id, item, index: 0 })
+    assert.equal(result.status, 200)
+    assert.equal(Buffer.from(await result.arrayBuffer()).toString('base64'), png)
+  }
+  assert.equal((await api(host, fork + '/tool-image', { turn: photo.id, item: 'ref', index: 0 })).status, 404)
+  const nested = await json(host, fork + '/branch', { turn: copy[1].id })
+  await host.host.stop()
+  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  const reply = await send('show-history', branch.chat)
+  const context = JSON.parse(reply.items.at(-1).text)
+  assert.deepEqual(context, [['user', 'first'], ['assistant', 'new first'], ['user', 'generate image'], ['assistant', 'hello world\n画好了。']])
+  const thread = (id: string) => JSON.parse(String(openFlowxDatabase(host.dataDir)
+    .prepare('SELECT session FROM agent_chats WHERE id=?').get(id)!.session)).threadId
+  assert.notEqual(thread(chat), thread(branch.chat))
+  assert.deepEqual((await json(host, path)).turns.map((turn: any) => turn.id), [first.id, photo.id, later.id])
+  const edit = await json(host, fork + '/edit-message', { turn: copy[1].id, after: reply.id, text: 'show-history' })
+  const changed = await until(host, branch.chat, s => s.turns.at(-1)?.id === edit.turn && s.turns.at(-1)?.status === 'completed')
+  assert.equal(changed.turns.length, 2)
+  assert.deepEqual(JSON.parse(changed.turns.at(-1).items.at(-1).text), context.slice(0, 2))
+  assert.equal((await api(host, fork + '/branch', { turn: copy[1].id })).status, 409)
+  const nestedPath = '/chats/' + nested.chat
+  const inherited = (await json(host, nestedPath)).turns[1]
+  assert.equal((await api(host, nestedPath + '/tool-image', { turn: inherited.id, item: 'paint', index: 0 })).status, 200)
+  assert.equal((await json(host, path)).turns.length, 3)
+})
+
+test('branches follow the registered Agent and its history capability without copying grants or full access', async t => {
+  const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const project = (await json(host)).projects[0].id
+  const prompts: Prompt[] = []
+  const register = (name: string) => host.host.ctx.plugin({ name, inject: ['agents'], apply(ctx) {
+    for (const id of ['reader', 'session-only']) {
+      ctx.agents.register({
+        id, name: id, history: id === 'reader' ? 'messages' : undefined,
+        modes: [{ id: 'ask', policy: 'ask', name: 'Ask' },
+          { id: 'full', policy: 'full-access', name: 'Full', confirmation: 'Confirm' }],
+        async models() { return [] },
+        async run(input, sink) {
+          prompts.push(input)
+          sink.item({ id: 'reply', type: 'message', text: 'answer' })
+        },
+      })
+    }
+  } })
+  const original = register('agent-a')
+  const start = async (provider: string, chat?: string) => {
+    const result = await json(host, '/turns', { provider, chat, project, text: 'hello', model: 'm', effort: 'high',
+      ...!chat && { mode: 'full', confirmed: true } })
+    await until(host, result.chat, s => s.turns.at(-1)?.status === 'completed')
+    return result
+  }
+  const unsupported = await start('session-only')
+  assert.equal((await json(host, '/chats/' + unsupported.chat)).canBranch, false)
+  assert.equal((await api(host, '/chats/' + unsupported.chat + '/branch', { turn: unsupported.turn })).status, 400)
+  const { chat, turn } = await start('reader')
+  const path = '/chats/' + chat + '/branch'
+  const branch = await json(host, path, { turn, provider: 'session-only', project: 'other' })
+  assert.equal(branch.provider, 'reader')
+  const summary = (await json(host)).chats.find((c: any) => c.id === branch.chat)
+  assert.equal(summary.mode, 'ask')
+  assert.equal(summary.model, 'm')
+  assert.equal(summary.effort, 'high')
+  await start('reader', branch.chat)
+  assert.deepEqual(prompts.at(-1)!.history, [{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'answer' }])
+  original.dispose()
+  register('agent-b')
+  assert.equal((await api(host, path, { turn })).status, 400)
+})
+
 test('generated images stay out of the transcript and resolve only in their original project turn', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-blobs')
@@ -2153,7 +2256,7 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   assert.deepEqual(await run('find'), { found: false, chat: '', running: false, items: [] })
   const first = await run('fix')
   assert.equal(first.text, 'new fix')
-  assert.equal((await json(h)).chats[0].mode, 'ask')
+  assert.equal((await json(h)).chats[0].mode, 'auto')
   assert.equal(first.reused, false)
   assert.equal(existsSync(join(h.dataDir, 'codex')), false)
   const snapshot = await json(h, '/chats/' + first.chat)

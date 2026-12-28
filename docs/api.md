@@ -216,6 +216,7 @@
 | POST | `/api/agent/tasks/:id/open`、`/api/agent/tasks/step` | 前者按轮次 ID 传空对象，后者传 `runId`、`callIndex`、`attempt`。必要时恢复原会话，返回 `project`、`chat`、`turn` |
 | POST | `/api/agent/tasks/:id/undo` | 以已合并的修复轮次 ID 和空对象创建撤回任务，返回新任务的 `project`、`chat`、`turn`。重复撤回返回 409，合并需在会话中另行确认 |
 | POST | `/api/agent/chats/:id/pin` | 传入布尔字段 `pinned` 置顶或取消置顶。可在运行期间操作。置顶期间不自动归档，取消置顶不改变会话活动时间 |
+| POST | `/api/agent/chats/:id/branch` | 需 `X-Flowx-Agent: 1`。对话快照的 `canBranch` 表示是否支持分支。会话空闲时提交 `{ turn }`，从该会话中已完成的指定轮次创建同项目、同提供者的新聊天，返回 `{ chat, project, provider }`。不支持时返回 400，运行中或目标轮次失效时返回 409 |
 | POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复。已连接的通讯会话可传 `direct: true` 直发文本给绑定账号。缺少微信回复凭据时，直发返回 409 `CHANNEL_NOT_READY`，普通提问记录 `input.localOnly: true` |
 
 `turns` 与 `steer` 至少提供非空 `text`、图片数组 `images` 或文件数组 `files` 中的一项。`files` 每项使用上传接口返回的 `{ upload }` 或 `{ path }` 指定主机上已有文件的绝对路径。最多 16 个文件，单次上传合计最多 1 GiB。消息快照的 `input.files` 和补充消息的 `files` 返回 `{ name, path, size }` 数组。直发只支持文字。

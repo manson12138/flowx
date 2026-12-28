@@ -44,7 +44,7 @@ export function apply(ctx: Context) {
       chat: z.string().trim().optional().meta({ ...choice('会话', 'project', 'provider'), description: '仅指定会话续聊时填写' }),
       text: z.string().trim().min(1).max(200000).meta({ title: '消息', editor: 'multiline' }),
       mode: z.string().trim().optional().meta({ ...choice('权限模式', 'provider'),
-        description: '默认由我批准。在运行详情的「Agent 会话」中处理请求。' }),
+        description: 'Codex 默认帮我批准。在运行详情的「Agent 会话」中处理请求。' }),
       accessGrant: z.string().optional().meta({ editor: 'hidden' }),
       approvalChat: z.string().trim().optional().meta({ title: '同步审批到私聊', literal: true,
         description: '留空仅在 Flowx 审批。私聊不可用时仍可在本机处理。',

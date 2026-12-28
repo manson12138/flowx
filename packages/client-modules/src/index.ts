@@ -267,14 +267,14 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const codeFont = ctx.storage.get('ui-shell:codeFont')
     const navWidth = ctx.storage.get('ui-shell:navWidth')
     const navOrder = ctx.storage.get('ui-shell:navOrder')
-    const startup = ctx.storage.get('ui-shell:startup')
+    const lastPage = ctx.storage.get('ui-shell:lastPage')
     return {
       theme: theme === 'dark' || theme === 'light' || theme === 'system' ? theme : undefined,
       uiFont: typeof uiFont === 'string' && uiFont.length <= 80 ? uiFont : undefined,
       codeFont: typeof codeFont === 'string' && codeFont.length <= 80 ? codeFont : undefined,
       navWidth: typeof navWidth === 'number' ? navWidth : undefined,
       navOrder: Array.isArray(navOrder) ? navOrder.filter(id => typeof id === 'string') : undefined,
-      startup: typeof startup === 'string' ? startup : undefined,
+      lastPage: typeof lastPage === 'string' ? lastPage : undefined,
     }
   }
   const send = eventStream(ctx, '/flowx/client-events', () => ({ plugins: modules.list(), preferences: preferences() }))

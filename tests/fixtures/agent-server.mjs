@@ -204,7 +204,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'thread/images/read') {
     assert.equal(p.index, 0)
     assert.equal(p.itemId, 'ref')
-    assert.equal(stored(p.threadId).positions[0].id, p.turnId)
+    const { positions, history } = stored(p.threadId)
+    const position = positions.find(turn => turn.id === p.turnId)
+    assert.deepEqual(history[position.offset], ['user', 'generate image'])
     reply(option('remote-image') ? { url: 'https://invalid.example/image.png' } : { result: generated })
     continue
   }

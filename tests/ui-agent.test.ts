@@ -5,8 +5,7 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { sleep, waitFor } from './helpers.ts'
-// @ts-expect-error client kernel is a JS module
-import { boot } from '../packages/client-kernel/src/kernel.js'
+import { boot } from './dom.ts'
 
 test('Agent mounts its project tree, sends with the selected model, handles SSE, and releases its sidebar', async t => {
   const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost' })

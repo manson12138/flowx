@@ -3,8 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import { sleep } from './helpers.ts'
-// @ts-expect-error browser client is a plain JS module
-import { boot } from '../packages/client-kernel/src/kernel.js'
+import { boot } from './dom.ts'
 
 test('Settings, issue history, restored Agent chat, queue and run snapshot share the same task identity', async t => {
   const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost', pretendToBeVisual: true })
@@ -110,8 +109,6 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   }
   const click = async (selector: string) => (await wait(selector)).click()
   await click('[data-nav=settings]')
-  await wait('[aria-label=启动页面]')
-  await click('[data-section=appearance]')
   await click('.fx-theme-options button[value=dark]')
   assert.equal(document.documentElement.style.colorScheme, 'dark')
   await click('[data-section=agent]')

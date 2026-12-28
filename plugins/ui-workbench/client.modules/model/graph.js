@@ -98,7 +98,7 @@ export function configSummary(node, state) {
   }
   if (node.type === 'agent.call') {
     const label = key => node.fieldLabels?.[key]?.value === config[key] && node.fieldLabels?.[key]?.label
-    const mode = label('mode') || config.mode || (config.provider && config.provider !== 'codex' ? '默认权限' : '由我批准')
+    const mode = label('mode') || config.mode || (config.provider && config.provider !== 'codex' ? '默认权限' : '帮我批准')
     const route = config.approvalChat && (label('approvalChat') || '同步到私聊')
     return truncate([mode, route].filter(Boolean).join(' · '), 50)
   }

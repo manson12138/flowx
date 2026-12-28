@@ -1,5 +1,6 @@
 import { createElement as h, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, button, Copy, Reveal, icon, PreviewContext, previewImages, sentTime } from './ui.js'
+import { api, button, Reveal, icon, PreviewContext, previewImages } from './ui.js'
+import { ReplyActions } from './reply-actions.js'
 import { openRun, Origin } from './tasks.js'
 import { ActivityGroup, ImageGroup, StandaloneActivity } from './activity.js'
 import { describeActivity } from './activity-summary.js'
@@ -49,7 +50,7 @@ function elapsed(ms) {
 }
 
 const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, edit, editor, pending, task, shell,
-  connected, restoreText, cardView, followTail }) {
+  connected, restoreText, cardView, followTail, actions }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const [startedLive] = useState(running || turn.status === 'queued')
@@ -76,8 +77,8 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
       item?.text && h(RichText, { text: item.text, onFrame: live ? followTail : undefined }),
       outputs,
       final && item === reply && changes,
-      final && item === reply && h('div', { className: latest ? 'ag-reply-actions latest' : 'ag-reply-actions' },
-        h(Copy, { text: item.text }), sentTime(item.sentAt ?? lastMessageAt)))
+      (final || (outputs && turn.status === 'completed' && images.some(image => image.status === 'completed'))) &&
+        item === reply && h(ReplyActions, { turn: turn.id, latest, text: item?.text, time: item?.sentAt ?? lastMessageAt, actions }))
   }
   function render(item) {
     if (item.type === 'user') return h(UserMessage, { key: item.id, message: item, images: turn.input.followupImages?.[item.id] })
@@ -189,7 +190,7 @@ function useChatTimes(first, latest, connected) {
   return times
 }
 
-export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount }) {
+export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount, actions }) {
   const list = useRef(null)
   const visited = useRef(null)
   const [following, follow] = useState(true)
@@ -256,7 +257,7 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
       }),
     } : null
     rows.push(h(Message, { key: turn.id, turn, latest: turn === latest, pending: turn === latest ? pending : null,
-      shell, connected, restoreText, cardView,
+      shell, connected, restoreText, cardView, actions,
       startedAt: times.get('input-' + turn.id), lastMessageAt: times.get('reply-' + turn.id),
       edit: editable && editingIndex < 0 ? beginEdit : undefined, editor,
       followTail: turn.status === 'running' || turn.items.some(generation) ? followTail : undefined,
@@ -266,7 +267,7 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
   return h('div', { className: 'ag-thread' },
     h('div', { className: 'ag-messages fx-scroll', ref: list, onClick: e => {
       const button = e.target.closest('button[aria-expanded]')
-      if (button && !button.matches('.ag-change-row')) follow({ button })
+      if (button && !button.matches('.ag-change-row,[aria-haspopup]')) follow({ button })
     }, onScroll: e => {
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)

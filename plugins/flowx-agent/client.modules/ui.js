@@ -80,6 +80,8 @@ const paths = {
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5',
   plus: 'M12 4v16M4 12h16', close: 'M6 6l12 12M6 18 18 6',
   more: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2',
+  speaker: 'M3 9q0-2 2-2h2l5-4q1-.5 1 1v16q0 1.5-1 1l-5-4H5q-2 0-2-2ZM16.5 8.5a6 6 0 0 1 0 7M20 6a10 10 0 0 1 0 12',
+  branch: 'M6 3v11a5 5 0 0 0 5 5h9m-4-4 4 4-4 4M6 8h8a4 4 0 0 0 4-4V2',
   mic: 'M8 6a4 4 0 1 1 8 0v5a4 4 0 1 1-8 0V6ZM4 11a8 8 0 0 0 16 0m-8 8v3',
   chat: 'M21 11a9 8 0 0 1-9 8c-1.2 0-2.4-.2-3.5-.6L3 21l1.7-5.2A8 8 0 0 1 3 11a9 8 0 0 1 18 0ZM8 11h.1m4 0h.1m4 0h.1',
   send: 'M12 20V4m-7 7 7-7 7 7', stop: 'M7 7h10v10H7z',
@@ -103,6 +105,56 @@ export function button(title, onClick, content, props = {}) {
     .filter(text => typeof text === 'string').join(' ')
   const label = visible && !title.includes(visible) ? visible + '，' + title : title
   return h('button', { type: 'button', title, 'aria-label': label, onClick, ...props }, ...children)
+}
+
+export function ActionMenu({ target, label, dismiss, children }) {
+  const ref = useRef(null)
+  useLayoutEffect(() => {
+    const node = ref.current
+    const { x, y, above, trigger } = target
+    const left = Math.max(8, x + node.offsetWidth + 8 <= window.innerWidth ? x : x - node.offsetWidth)
+    const top = Math.max(8, y + node.offsetHeight + 8 <= window.innerHeight ? y : (above ?? y) - node.offsetHeight)
+    node.style.left = left + 'px'
+    node.style.top = top + 'px'
+    node.style.transformOrigin = (x - left) + 'px ' + (y - top) + 'px'
+    const first = node.querySelector('button:enabled') ?? node
+    first.focus({ preventScroll: true })
+    const outside = e => {
+      if (above != null && trigger.contains(e.target)) e.preventDefault()
+      else if (!node.contains(e.target)) dismiss(null)
+    }
+    const close = () => dismiss(null)
+    document.addEventListener('pointerdown', outside, true)
+    const feed = trigger.closest('.ag-messages')
+    feed?.addEventListener('scroll', close)
+    window.addEventListener('blur', close)
+    window.addEventListener('resize', close)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      feed?.removeEventListener('scroll', close)
+      window.removeEventListener('blur', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [target, dismiss])
+  return h('div', { className: 'ag-popup ag-chat-menu', role: 'menu', tabIndex: -1, 'aria-label': label, ref,
+    onBlur(e) { if (!e.currentTarget.contains(e.relatedTarget)) dismiss(null) },
+    onKeyDown(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        dismiss(null)
+        target.trigger.focus({ preventScroll: true })
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault()
+        const items = [...e.currentTarget.querySelectorAll('button:enabled')]
+        if (!items.length) return
+        const next = items.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)
+        const index = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (next + items.length) % items.length
+        items[index].focus({ preventScroll: true })
+      }
+    },
+  },
+  children)
 }
 
 export function Menu({ title, trigger, triggerRef, children, className = '', closeOnSelect = true, disabled }) {

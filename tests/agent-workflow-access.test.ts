@@ -160,8 +160,15 @@ test('the Codex reviewer can be switched for one workflow invocation without cha
   const sent: string[] = []
   const channel = agents.attachChannel(id, new AbortController().signal, { async send(text) { sent.push(text) } })
   await read(h, '/chats/' + id + '/mode', { previous: 'auto', mode: 'ask' })
+  const origin = { runId: 'review', definitionId: 'review', nodeId: 'step', callIndex: 1 }
+  const input = { provider: 'codex', strategy: 'reuse' as const, taskKey: 'review', text: 'reviewer', model: 'test', effort: 'high' }
+  const manual = await agents.call({ ...input, mode: 'ask' }, origin, signal())
+  assert.equal(manual.text, 'user')
+  const resumed = await agents.call(input, { ...origin, runId: 'resume' }, signal())
+  assert.equal(resumed.chat, manual.chat)
+  assert.equal(resumed.text, 'auto_review')
   definitions.saveGraph({ id: 'weather', nodes: [{ id: 'step', type: 'agent.call', config: {
-    text: 'weather-approval', model: 'test', effort: 'high', approvalChat: id,
+    text: 'weather-approval', mode: 'ask', model: 'test', effort: 'high', approvalChat: id,
   } }], edges: [] })
   for (const round of ['first', 'second']) {
     const start = sent.length

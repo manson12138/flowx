@@ -1,6 +1,6 @@
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
-import { api, button, Dropdown, icon } from './ui.js'
+import { ActionMenu, api, button, Dropdown, icon } from './ui.js'
 
 export function scrollTitle(text) {
   return h('span', { 'data-scroll-title': '' }, h('bdi', null, text))
@@ -85,27 +85,6 @@ function chatLabel(chat) {
 }
 
 function ChatMenu({ target, chat, dismiss, updateChat, open }) {
-  const ref = useRef(null)
-  useLayoutEffect(() => {
-    const node = ref.current
-    const { x, y } = target
-    const left = Math.max(8, x + node.offsetWidth + 8 <= window.innerWidth ? x : x - node.offsetWidth)
-    const top = Math.max(8, y + node.offsetHeight + 8 <= window.innerHeight ? y : y - node.offsetHeight)
-    node.style.left = left + 'px'
-    node.style.top = top + 'px'
-    node.style.transformOrigin = (x - left) + 'px ' + (y - top) + 'px'
-    node.firstElementChild.focus({ preventScroll: true })
-    const outside = e => { if (!node.contains(e.target)) dismiss(null) }
-    const close = () => dismiss(null)
-    document.addEventListener('pointerdown', outside, true)
-    window.addEventListener('blur', close)
-    window.addEventListener('resize', close)
-    return () => {
-      document.removeEventListener('pointerdown', outside, true)
-      window.removeEventListener('blur', close)
-      window.removeEventListener('resize', close)
-    }
-  }, [target, dismiss])
   function item(label, glyph, run, disabled = false) {
     return button(label, () => {
       dismiss(null)
@@ -113,26 +92,10 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
     }, [icon(glyph, 15), label], { role: 'menuitem', title: undefined, tabIndex: -1, disabled })
   }
   const busy = chat.running || chat.queued
-  return h('div', { className: 'ag-popup ag-chat-menu', role: 'menu', 'aria-label': '会话操作', ref,
-    onBlur(e) { if (!e.currentTarget.contains(e.relatedTarget)) dismiss(null) },
-    onKeyDown(e) {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        dismiss(null)
-        target.trigger.focus({ preventScroll: true })
-      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
-        e.preventDefault()
-        const items = [...e.currentTarget.querySelectorAll('button:enabled')]
-        const next = items.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)
-        const index = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (next + items.length) % items.length
-        items[index].focus({ preventScroll: true })
-      }
-    },
-  },
-  item(chat.pinned ? '取消置顶' : '置顶', chat.pinned ? 'unpin' : 'pin', () => updateChat(chat, 'pin', { pinned: !chat.pinned })),
-  !chat.channel && item('重命名', 'rename', () => open({ type: 'rename', chat }), busy),
-  !chat.channel && item('归档', 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
+  return h(ActionMenu, { label: '会话操作', target, dismiss },
+    item(chat.pinned ? '取消置顶' : '置顶', chat.pinned ? 'unpin' : 'pin', () => updateChat(chat, 'pin', { pinned: !chat.pinned })),
+    !chat.channel && item('重命名', 'rename', () => open({ type: 'rename', chat }), busy),
+    !chat.channel && item('归档', 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
 export function Sidebar({ data, project, chatId, section, select, open, showQueue, shell, updateChat, visit }) {

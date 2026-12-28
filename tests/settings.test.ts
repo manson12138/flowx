@@ -44,7 +44,7 @@ test('storage usage counts host files once, ignores links and exposes only manag
 })
 
 test('appearance applies fonts on boot, syncs other windows and resets each font independently', async t => {
-  const start = setupClient(t)
+  const start = setupClient(t, { persistTabs: true })
   const writes: unknown[] = []
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
     writes.push([path, init.method, init.body && JSON.parse(String(init.body)).value])
@@ -55,7 +55,8 @@ test('appearance applies fonts on boot, syncs other windows and resets each font
   assert.match(font('sans'), /"Inter"/)
   assert.equal(font('mono'), '')
   click('[data-nav=settings]')
-  click('[data-section=appearance]')
+  assert.equal(find('[data-section=general]'), null)
+  assert.equal(find('[aria-label=启动页面]'), null)
   function choose(label: string, name: string) {
     click('[role=combobox][aria-label="' + label + '"]')
     Array.from(document.querySelectorAll<HTMLElement>('[role=option]')).find(option => option.textContent === name)!.click()
@@ -71,9 +72,10 @@ test('appearance applies fonts on boot, syncs other windows and resets each font
   assert.equal(input.getAttribute('aria-invalid'), 'true')
   input.value = '本地字体 2'
   click('dialog .fx-btn-primary')
-  await waitFor(() => writes.length === 3)
+  await waitFor(() => writes.length === 4)
   assert.match(font('sans'), /本地字体 2/)
   assert.deepEqual(writes, [
+    ['/flowx/storage/ui-shell?key=lastPage', 'PUT', 'settings'],
     ['/flowx/storage/ui-shell?key=codeFont', 'PUT', 'Menlo'],
     ['/flowx/storage/ui-shell?key=uiFont', 'DELETE', undefined],
     ['/flowx/storage/ui-shell?key=uiFont', 'PUT', '本地字体 2'],
@@ -85,11 +87,11 @@ test('appearance applies fonts on boot, syncs other windows and resets each font
   assert.match(font('mono'), /Monaco/)
   assert.equal(selector.textContent, 'Monaco')
   assert.equal(selector.isConnected, true)
-  assert.equal(writes.length, 3)
+  assert.equal(writes.length, 4)
 })
 
 test('data management refreshes on demand and opens the selected workflow or plugin', async t => {
-  const start = setupClient(t)
+  const start = setupClient(t, { persistTabs: true })
   Object.assign(window.HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true },
     close(this: HTMLDialogElement) { this.open = false },
@@ -98,6 +100,7 @@ test('data management refreshes on demand and opens the selected workflow or plu
   let scans = 0
   const dir = '/sample/data/plugins/demo'
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/flowx/storage/ui-shell?key=lastPage') return Response.json({ ok: true })
     if (path === '/api/plugins') return Response.json({ plugins: [{ name: 'demo', source: 'installed', dir }] })
     if (path === '/api/file-picker/list') {
       const body = JSON.parse(String(init.body))
@@ -119,7 +122,7 @@ test('data management refreshes on demand and opens the selected workflow or plu
       ctx.slots.register('main', props => props.target?.definitionId || 'initial')
     }
   `) }])
-  assert.equal(find('.fx-settings h1').textContent, '通用设置')
+  assert.equal(find('.fx-settings h1').textContent, '外观设置')
   assert.equal(scans, 0)
   click('[data-section=storage]')
   await waitFor(() => find('.fx-storage-chart'))
@@ -149,4 +152,43 @@ test('data management refreshes on demand and opens the selected workflow or plu
   await waitFor(() => find('[data-breakdown=插件] button'))
   click('[data-breakdown=插件] button')
   await waitFor(() => find('.fx-plugin-details[data-plugin-name=demo]'))
+})
+
+test('the shell restores a registered tab without writing it back or following other windows', async t => {
+  const start = setupClient(t, { persistTabs: true })
+  const writes: string[] = []
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    assert.equal(path, '/flowx/storage/ui-shell?key=lastPage')
+    writes.push(JSON.parse(String(init.body)).value)
+    return Response.json({ ok: true })
+  })
+  const kernel = await start(['ui-shell', { name: 'sample', url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      ctx.shell.registerPage({ id: 'sample' }, () => 'sample')
+    }
+  `) }], { lastPage: 'sample' })
+  const active = () => kernel.get('shell').activeView()
+  assert.equal(active(), 'sample')
+  kernel.manifest.preferences = { lastPage: 'plugins' }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'lastPage' })
+  assert.equal(active(), 'sample')
+  assert.deepEqual(writes, [])
+  click('[data-nav=main]')
+  click('[data-nav=plugins]')
+  await waitFor(() => writes.length === 2)
+  assert.deepEqual(writes, ['main', 'plugins'])
+})
+
+test('choosing the fallback tab cancels restoration of a missing page', async t => {
+  const start = setupClient(t, { persistTabs: true })
+  const writes: string[] = []
+  t.mock.method(globalThis, 'fetch', async (_path: string, init: RequestInit) => {
+    writes.push(JSON.parse(String(init.body)).value)
+    return Response.json({ ok: true })
+  })
+  const kernel = await start(['ui-shell'], { lastPage: 'missing' })
+  assert.equal(kernel.get('shell').activeView(), 'main')
+  click('[data-nav=main]')
+  assert.deepEqual(writes, ['main'])
 })

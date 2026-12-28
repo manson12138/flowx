@@ -4,8 +4,7 @@ import test, { type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { sleep } from './helpers.ts'
-// @ts-expect-error browser kernel is a JS module
-import { boot } from '../packages/client-kernel/src/kernel.js'
+import { boot } from './dom.ts'
 // @ts-expect-error browser catalog is a JS module
 import { festivals } from '../plugins/flowx-festivals/client.modules/themes.js'
 

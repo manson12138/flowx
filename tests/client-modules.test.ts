@@ -312,6 +312,7 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   await h.url('/flowx/storage/ui-shell?key=codeFont', { method: 'PUT', body: { value: 'Menlo' } })
   const fonts = await sse.waitForEvent(e => e.data.preferences?.codeFont === 'Menlo', 'font change')
   assert.equal(fonts.data.preferences.uiFont, 'Inter')
+  await h.url('/flowx/storage/ui-shell?key=lastPage', { method: 'PUT', body: { value: 'plugins' } })
   const navOrder = ['plugins', 'unloaded-page', 'main']
   await h.url('/flowx/storage/ui-shell?key=navOrder', { method: 'PUT', body: { value: navOrder } })
   const reordered = await sse.waitForEvent(e => e.data.key === 'navOrder', 'navigation order')
@@ -322,6 +323,7 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   assert.throws(() => storage.get('secret'), /inactive/)
   h = await startExampleHost({ ...options, dataDir: h.dataDir })
   const html = await (await h.url('/')).text()
+  assert.ok(html.includes('"lastPage":"plugins"'))
   assert.ok(html.includes('"navOrder":' + JSON.stringify(navOrder)))
   assert.match(html, /"uiFont":"Inter"/)
   assert.match(html, /"codeFont":"Menlo"/)

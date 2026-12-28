@@ -117,6 +117,15 @@ export function apply(ctx: Context, raw: unknown) {
     if (current.provider.history === 'messages') return !!entry.completed
     return !!entry.session && current.provider.canResume?.(entry.session) !== false
   }
+  function branchMode(entry: Chat, worktree: boolean) {
+    const current = providers.get(entry.provider)
+    if (!entry.project || entry.channel || worktree || current?.owner !== entry.owner ||
+        current.provider.history !== 'messages') return
+    const modes = current.provider.modes
+    const selected = modes.find(mode => mode.id === entry.mode)
+    // A confirmation or session grant belongs only to the original chat.
+    return selected?.confirmation ? modes[0].id : selected?.id
+  }
   function idle(id: string) {
     if (active.has(id)) throw new HttpError(409, 'BUSY', '此对话正在运行')
   }
@@ -171,8 +180,8 @@ export function apply(ctx: Context, raw: unknown) {
       const agent = dynamic.has('provider') ? undefined : providers.get(field('provider') || 'codex')
       if (!agent && !dynamic.has('provider')) return '本机找不到指定的 Agent，请启用对应插件或重新选择'
       if (agent && !dynamic.has('mode')) {
-        const mode = field('mode')
-        const permission = mode ? agent.provider.modes.find(m => m.id === mode) : agent.provider.modes[0]
+        const mode = field('mode') || defaultChatMode(agent.provider)
+        const permission = agent.provider.modes.find(m => m.id === mode)
         if (!permission || (permission.confirmation && permission.policy !== 'full-access')) return '该 Agent 不支持此工作流权限模式，请重新选择'
         if (permission.policy === 'full-access' && (dynamic.has('project') ||
             !authorized(location, agent.owner, agent.provider.id, projectId, mode, config.accessGrant))) return needsApproval
@@ -584,14 +593,16 @@ export function apply(ctx: Context, raw: unknown) {
     const entry = chat(req.params.id)
     const { id, channel } = entry
     const job = active.get(id)
-    const tasks = new Map(store.tasks.forChat(id).map(task => [task.turn, summary(task)]))
+    const records = store.tasks.forChat(id)
+    const tasks = new Map(records.map(task => [task.turn, summary(task)]))
     const turns = store.history(id, messageText(entry))
       .map(t => ({ ...t, ...(job && t.id === job.turn.id ? job.turn : {}), task: tasks.get(t.id) }))
     if (job?.replacing) {
       const index = turns.findIndex(turn => turn.id === job.replacing)
       if (index >= 0) turns.splice(index, turns.length - index - 1)
     }
-    return { turns, requests: requests(job), workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
+    return { turns, requests: requests(job), canBranch: !!branchMode(entry, !!records[0]?.worktree),
+      workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
   post('/chats/:id/pin', (data, id) => {
@@ -837,7 +848,7 @@ export function apply(ctx: Context, raw: unknown) {
     const { text, images } = messageInput(data, options.files)
     if (direct && (images.length || options.files?.length)) invalid('直发仅支持文本')
     // Workflow calls never inherit interactive access, even when resuming a chat.
-    const defaultMode = origin ? agent.modes[0].id : existing?.mode ?? defaultChatMode(agent)
+    const defaultMode = (origin ? undefined : existing?.mode) ?? defaultChatMode(agent)
     const mode = data.mode === undefined ? defaultMode : string(data.mode)
     if (existing?.channel && mode !== existing.mode) invalid('请先在通讯会话的权限菜单中切换模式')
     const permission = agent.modes.find(m => m.id === mode)
@@ -888,6 +899,16 @@ export function apply(ctx: Context, raw: unknown) {
         model: entry.model, effort: entry.effort, text: data.text, images: original.images }, { edit, files })
       return { chat: id, turn: turn.id }
     })
+  })
+  post('/chats/:id/branch', (data, id) => {
+    const entry = chat(id)
+    idle(id)
+    const mode = branchMode(entry, !!store.tasks.latest(id)?.worktree)
+    if (!mode) invalid('当前对话不支持创建分支')
+    project(entry.project)
+    const branch = store.branch(entry, string(data.turn), mode)
+    send('refresh')
+    return { chat: branch, project: entry.project, provider: entry.provider }
   })
 
   post('/turns', data => {

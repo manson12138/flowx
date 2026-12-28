@@ -1,6 +1,7 @@
 import { createElement as h, memo, useId, useMemo, useState } from 'react'
 import { Lexer, Tokenizer, common, createLowlight, decodeHTMLStrict as decode } from './markdown-vendor.js'
 import { Copy, Reveal, icon } from './ui.js'
+import { useReveal } from './reply.js'
 
 class MessageTokenizer extends Tokenizer {
   table(src) {
@@ -173,59 +174,98 @@ function CodeContent({ id, text, language, count, cutoff, end, folded }) {
       h('code', { style: { '--ag-digits': digits } }, content, !folded && text.slice(end)))
 }
 
-// Render only known elements and properties. Model output never becomes HTML.
-function render(tokens, inLink = false) {
-  return tokens.map((token, key) => {
-    const children = () => render(token.tokens, inLink)
-    switch (token.type) {
-      case 'space':
-      case 'def': return null
-      case 'text': return token.tokens ? children() : decode(token.text)
-      case 'escape': return token.text
-      case 'html':
-        if (/^<br\s*\/?>$/i.test(token.raw.trim())) return h('br', { key })
-        return token.block ? h('div', { key, className: 'ag-literal' }, token.text) : token.text
-      case 'paragraph': return h('p', { key }, children())
-      case 'heading': return h('h' + token.depth, { key }, children())
-      case 'hr':
-      case 'br': return h(token.type, { key })
-      case 'blockquote':
-      case 'strong':
-      case 'em':
-      case 'del': return h(token.type, { key }, children())
-      case 'list':
-        return h(token.ordered ? 'ol' : 'ul', { key, start: token.ordered ? token.start : undefined }, render(token.items))
-      case 'list_item': return h('li', { key, className: token.task ? 'ag-md-task' : undefined }, children())
-      case 'checkbox':
-        return h('input', { key, type: 'checkbox', disabled: true, checked: token.checked,
-          'aria-label': token.checked ? '已完成' : '待处理' })
-      case 'codespan': return h('code', { key }, token.text)
-      case 'code': return h(CodeBlock, { key, text: token.text, lang: token.lang })
-      case 'table':
-        return h('div', { key, className: 'ag-table' }, h('table', null,
-          h('thead', null, tableRow(token.header, 0)),
-          h('tbody', null, token.rows.map(tableRow))))
-      case 'image':
-      case 'link': {
-        if (inLink) return decode(token.text)
-        const href = decode(token.href)
-        if (!/^https?:\/\//i.test(href) || !URL.canParse(href)) return token.raw
-        // Changing the URL in a streaming reply must not reuse an earlier opt-in.
-        if (token.type === 'image') return h(ImagePreview, { key: key + href, href, alt: decode(token.text) })
-        return h('a', { key, href, title: token.title ? decode(token.title) : undefined, target: '_blank',
-          rel: 'noreferrer' }, token.text ? render(token.tokens, true) : href)
-      }
-      default: return token.raw
-    }
-  })
+function render(tokens, stream, inLink) {
+  return tokens.map((token, key) => renderToken(token, key, stream, inLink))
 }
 
-export const RichText = memo(function RichText({ text }) {
+// Render only known elements and properties. Model output never becomes HTML.
+function renderToken(token, key, stream, inLink) {
+  // Count decoded prose, not Markdown delimiters or link destinations. Keep
+  // code, tables and media intact so their controls always use complete data.
+  function write(value) {
+    if (!stream) return value
+    if (stream.limit == null) {
+      stream.text += value
+      return value
+    }
+    const visible = value.slice(0, stream.limit)
+    stream.limit -= visible.length
+    stream.clipped = visible.length < value.length
+    return visible
+  }
+  if (stream?.clipped) return null
+  const children = () => render(token.tokens, stream, inLink)
+  switch (token.type) {
+    case 'space':
+    case 'def': return null
+    case 'text': return token.tokens ? children() : write(decode(token.text))
+    case 'escape': return write(token.text)
+    case 'html':
+      if (/^<br\s*\/?>$/i.test(token.raw.trim())) return h('br', { key })
+      return token.block ? h('div', { key, className: 'ag-literal' }, token.text) : write(token.text)
+    case 'paragraph': return h('p', { key }, children())
+    case 'heading': return h('h' + token.depth, { key }, children())
+    case 'hr':
+    case 'br': return h(token.type, { key })
+    case 'blockquote':
+    case 'strong':
+    case 'em':
+    case 'del': return h(token.type, { key }, children())
+    case 'list':
+      return h(token.ordered ? 'ol' : 'ul', { key, start: token.ordered ? token.start : undefined }, render(token.items, stream))
+    case 'list_item': return h('li', { key, className: token.task ? 'ag-md-task' : undefined }, children())
+    case 'checkbox':
+      return h('input', { key, type: 'checkbox', disabled: true, checked: token.checked,
+        'aria-label': token.checked ? '已完成' : '待处理' })
+    case 'codespan': return h('code', { key }, write(token.text))
+    case 'code': return h(CodeBlock, { key, text: token.text, lang: token.lang })
+    case 'table':
+      return h('div', { key, className: 'ag-table' }, h('table', null,
+        h('thead', null, tableRow(token.header, 0)),
+        h('tbody', null, token.rows.map(tableRow))))
+    case 'image':
+    case 'link': {
+      if (inLink) return write(decode(token.text))
+      const href = decode(token.href)
+      if (!/^https?:\/\//i.test(href) || !URL.canParse(href)) return token.raw
+      // Changing the URL in a streaming reply must not reuse an earlier opt-in.
+      if (token.type === 'image') return h(ImagePreview, { key: key + href, href, alt: decode(token.text) })
+      return h('a', { key, href, title: token.title ? decode(token.title) : undefined, target: '_blank',
+        rel: 'noreferrer' }, token.text ? render(token.tokens, stream, true) : write(href))
+    }
+    default: return token.raw
+  }
+}
+
+function parse(text, live) {
   try {
     const tokens = Lexer.lex(text, { gfm: true, breaks: true, tokenizer: new MessageTokenizer() })
-    return h('div', { className: 'ag-md' }, render(tokens))
+    const stream = { text: '' }
+    const ends = []
+    const content = tokens.map((token, key) => {
+      const block = renderToken(token, key, stream)
+      ends.push(stream.text.length)
+      return block
+    })
+    // Only a live reply needs the token tree between deliveries.
+    return { content, prose: stream.text, tokens: live ? tokens : null, ends }
   } catch {
     // Even a pathological Markdown fragment must not take down the chat.
-    return h('div', { className: 'ag-literal' }, text)
+    return { prose: text }
   }
+}
+
+export const RichText = memo(function RichText({ text, onFrame }) {
+  const live = !!onFrame
+  const { tokens, ends, content, prose } = useMemo(() => parse(text, live), [text, live])
+  const limit = useReveal(prose, onFrame)
+  if (!content) return h('div', { className: 'ag-literal' }, text.slice(0, limit))
+  if (!tokens || limit === prose.length) return h('div', { className: 'ag-md' }, content)
+
+  // Reuse complete blocks, including any open code previews or wide tables.
+  // Only the block containing the reveal position changes on animation frames.
+  const index = ends.findIndex(end => end > limit)
+  const visible = content.slice(0, index)
+  visible.push(renderToken(tokens[index], index, { limit: limit - (ends[index - 1] ?? 0) }))
+  return h('div', { className: 'ag-md' }, visible)
 })

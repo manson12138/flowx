@@ -1,16 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { toUSVString } from 'node:util'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
-import { agentStore, directory, inputTitle, type Chat, type Turn } from './store.ts'
+import { agentStore, directory, type Chat, type Turn } from './store.ts'
+import { safeText } from '@flowx/discovery/privacy'
 import { withRuntimeMcp } from './mcp.ts'
 import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { channelDialog, type ChannelPrompt } from './channel-dialog.ts'
 import { channelProgress } from './channel-progress.ts'
-import { rasterType } from './tool-images.ts'
+import { rasterType, viewedImage } from './tool-images.ts'
+import { attachmentStore, filePrompt, type Attachment } from './attachments.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
 import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
@@ -34,10 +37,26 @@ function string(value: unknown, max = 256) {
 function checkImages(images: unknown): asserts images is string[] {
   if (!Array.isArray(images) || images.length > 6 || images.some(s =>
     typeof s !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[a-zA-Z0-9+/]+=*$/.test(s))) invalid('图片格式不正确或超过 6 张')
+  const sizes = images.map(s => Buffer.byteLength(s.slice(s.indexOf(',') + 1), 'base64'))
+  if (sizes.some(size => size > 8 * 1024 * 1024) || sizes.reduce((sum, size) => sum + size, 0) > 16 * 1024 * 1024) {
+    invalid('单张图片最大 8 MB，总大小不超过 16 MB')
+  }
+}
+
+function messageInput(data: Record<string, unknown>, files?: Attachment[]) {
+  const images = data.images ?? []
+  checkImages(images)
+  const text = (images.length || files?.length) && (data.text === undefined || (typeof data.text === 'string' && !data.text.trim()))
+    ? '' : string(data.text, 200000)
+  return { text, images }
+}
+
+function checkHeader(req: FlowxRequest) {
+  if (req.headers['x-flowx-agent'] !== '1') throw new HttpError(403, 'AGENT_HEADER', '请从 Agent 页面操作')
 }
 
 function body(req: FlowxRequest) {
-  if (req.headers['x-flowx-agent'] !== '1') throw new HttpError(403, 'AGENT_HEADER', '请从 Agent 页面操作')
+  checkHeader(req)
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) invalid('缺少请求参数')
   return req.body as Record<string, unknown>
 }
@@ -45,6 +64,7 @@ function body(req: FlowxRequest) {
 export function apply(ctx: Context, raw: unknown) {
   const { dataDir, defaultProjectDir } = raw as { dataDir: string; defaultProjectDir?: string }
   const store = agentStore(dataDir, defaultProjectDir)
+  const attachments = attachmentStore(directory(dataDir))
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
   const { active, enqueue, dispatchQueued, stopTurns, grants } = turnQueue(store, send, () => ctx.blobs)
@@ -308,16 +328,24 @@ export function apply(ctx: Context, raw: unknown) {
   })
   ctx.effect(() => {
     archive()
-    const sweep = setInterval(archive, 60_000)
+    attachments.recover()
+    const sweep = setInterval(() => {
+      archive()
+      attachments.sweep()
+    }, 60_000)
     return () => {
       clearInterval(sweep)
       stopTurns()
     }
   })
 
-  function post(path: string, handler: (data: Record<string, unknown>, id: string) => unknown) {
-    ctx.server.route('POST', '/api/agent' + path, req => handler(body(req), req.params.id))
+  function post(path: string, handler: (data: Record<string, unknown>, id: string, signal: AbortSignal) => unknown) {
+    ctx.server.route('POST', '/api/agent' + path, req => handler(body(req), req.params.id, req.signal))
   }
+  ctx.server.route('POST', '/api/agent/attachments', req => {
+    checkHeader(req)
+    return attachments.upload(req)
+  }, { streamBody: true })
   post('/workflow-access', data => {
     const definitionId = string(data.definitionId)
     const nodeId = string(data.nodeId)
@@ -405,6 +433,7 @@ export function apply(ctx: Context, raw: unknown) {
     settings: store.tasks.settings(),
     providers: Array.from(providers.values(), ({ provider }) => ({
       id: provider.id, name: provider.name, modes: provider.modes, defaultChatMode: defaultChatMode(provider),
+      projectSessions: provider.projectSessions,
     })),
     sources: projectSources(ctx),
     projects: store.projects(),
@@ -418,10 +447,14 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/models/:provider', async req => {
     const entry = provider(req.params.provider)
     const id = req.query.get('channel')
+    const projectId = req.query.get('project')
     const binding = id && channels.get(id)?.binding
     if (id !== null && (!binding || chat(id).provider !== entry.provider.id)) invalid('请选择已连接的通讯会话')
+    if (id !== null && projectId !== null) invalid('不能同时选择项目和通讯会话')
+    const cwd = projectId === null ? undefined : project(string(projectId)).cwd
+    if (cwd && directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
     try {
-      return await entry.provider.models(binding || undefined)
+      return await entry.provider.models(binding || undefined, cwd)
     } catch (e) {
       throw new HttpError(503, 'AGENT_UNAVAILABLE', e instanceof Error ? e.message : '连接失败')
     }
@@ -492,15 +525,29 @@ export function apply(ctx: Context, raw: unknown) {
     const { images, ...text } = toolDetails(data, id)
     return { ...text, imageCount: images?.files.length, omittedImages: images?.omitted || undefined }
   })
+  function imageResponse(bytes: Uint8Array, type: string) {
+    return new HttpResult(bytes, { headers: {
+      'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    } })
+  }
+  post('/chats/:id/viewed-image', async (data, id, signal) => {
+    if (data.index !== 0 || 'path' in data) invalid('请指定查看图片的操作')
+    const chatId = chat(id).id
+    const turn = string(data.turn)
+    const item = string(data.item, 1024)
+    const live = active.get(chatId)?.turn
+    const activity = live?.id === turn ? live.items.find(i => i.id === item) : store.activity(chatId, turn, item)
+    const image = await viewedImage(activity, signal)
+    if (!image) throw new HttpError(404, 'UNKNOWN_VIEWED_IMAGE', '图片不存在或无法预览')
+    return imageResponse(image.bytes, image.type)
+  })
   post('/chats/:id/tool-image', (data, id) => {
     const { index } = data
     if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) invalid('请检查图片序号')
     const image = toolDetails(data, id).images?.files[index]
     const blobs = ctx.blobs
     if (!image || !blobs?.has(image.id)) throw new HttpError(404, 'UNKNOWN_TOOL_IMAGE', '找不到这张工具图片')
-    return new HttpResult(blobs.get(image.id), { headers: {
-      'content-type': image.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-    } })
+    return imageResponse(blobs.get(image.id), image.type)
   })
   post('/chats/:id/workflow-image', (data, id) => {
     const { message, index } = data
@@ -510,9 +557,7 @@ export function apply(ctx: Context, raw: unknown) {
     const bytes = image && ctx.blobs?.has(image) ? ctx.blobs.get(image) : undefined
     const type = bytes && rasterType(bytes)
     if (!bytes || !type) throw new HttpError(404, 'UNKNOWN_WORKFLOW_IMAGE', '找不到这张工作流图片')
-    return new HttpResult(bytes, { headers: {
-      'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-    } })
+    return imageResponse(bytes, type)
   })
   ctx.server.route('GET', '/api/agent/chats/:id', req => {
     const { id, channel } = chat(req.params.id)
@@ -569,8 +614,12 @@ export function apply(ctx: Context, raw: unknown) {
     if (!job?.steer || job.turn.id !== data.turn || (data.request !== undefined && data.request !== job.question?.id)) {
       throw new HttpError(409, 'EXPIRED', '当前提问或轮次已结束，请检查最新消息')
     }
-    if (data.images !== undefined) invalid('运行中仅支持补充文字')
-    await job.steer(string(data.text, 200000))
+    const steer = job.steer
+    await attachments.submit(data.files, files => {
+      const { text, images } = messageInput(data, files)
+      if (images.length && !job.turn.steerImages) invalid('当前轮次不支持补充图片')
+      return steer(text, images, files)
+    })
     return { ok: true }
   })
   post('/chats/:id/reply', (data, id) => {
@@ -599,7 +648,7 @@ export function apply(ctx: Context, raw: unknown) {
     const blocked = channel?.sendBlocked?.()
     if (direct && blocked) throw new HttpError(409, 'CHANNEL_NOT_READY', blocked)
     const deliver = blocked ? undefined : channel?.send
-    const stored = { text: input.text, images: input.images, to: direct ? entry.channel : undefined,
+    const stored = { text: input.text, images: input.images, files: options.files, to: direct ? entry.channel : undefined,
       localOnly: blocked ? true : undefined }
     if (direct) channel?.dialog.update()
     const dialog = deliver && !direct ? channel?.dialog : undefined
@@ -607,6 +656,7 @@ export function apply(ctx: Context, raw: unknown) {
     const autoMode = agent.modes.find(m => m.policy === 'auto' && !m.confirmation)?.id
     const remote = origin && input.policy !== 'full-access' && options.approvalChat
     return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
+      clearSession: !!origin && agent.projectSessions,
       workflowApproval: remote ? (turn, prompt) => routeApproval(remote, turn, prompt) : undefined,
       // A node grant must never elevate a manual follow-up in the same chat.
       manualMode: origin && input.policy === 'full-access' ? agent.modes[0].id : undefined }, execute)
@@ -649,12 +699,27 @@ export function apply(ctx: Context, raw: unknown) {
         }
       }
       if (direct) return deliverText(input.text)
+      if (!entry.title && !origin && !entry.channel && input.text) {
+        const text = toUSVString(safeText(input.text).slice(0, 2000))
+        sink.chatTitle = {
+          text,
+          suggest(value) {
+            if (signal.aborted || providers.get(entry.provider)?.provider !== agent || typeof value !== 'string') return false
+            const title = value.replace(/\s+/g, ' ').trim()
+            if (!title || title.length > 48 || safeText(title) !== title ||
+                text.replace(/\s+/g, ' ').startsWith(title.replace(/[…。.!！?？]+$/, ''))) return false
+            if (!store.suggestTitle(entry.id, title)) return false
+            send('refresh')
+            return true
+          },
+        }
+      }
       // Resolve mutable context when the job gets its slot, not when it queues.
       const current = entry.project ? project(entry.project) : undefined
       if (current && origin?.issue) checkBinding(current, origin.issue)
       const bindings = Object.entries(current?.bindings ?? {}).map(([app, p]) => ({ app, key: p.key }))
-      if (agent.history === 'messages') input.history = store.messages(entry.id)
-      let text = input.text
+      if (agent.history === 'messages' && !input.session) input.history = store.messages(entry.id)
+      let text = filePrompt(input.text, options.files)
       if (message?.loadImages) {
         try {
           const images = await message.loadImages(signal)
@@ -736,10 +801,8 @@ export function apply(ctx: Context, raw: unknown) {
     }
     if (value && origin?.issue) checkBinding(value, origin.issue)
     if (origin?.worktree && existing && agent.history !== 'messages') invalid('此提供者不支持在新 worktree 中恢复消息')
-    const text = string(data.text, 200000)
-    const images = data.images ?? []
-    checkImages(images)
-    if (direct && images.length) invalid('直发仅支持文本')
+    const { text, images } = messageInput(data, options.files)
+    if (direct && (images.length || options.files?.length)) invalid('直发仅支持文本')
     // Workflow calls never inherit interactive access, even when resuming a chat.
     const defaultMode = origin ? agent.modes[0].id : existing?.mode ?? defaultChatMode(agent)
     const mode = data.mode === undefined ? defaultMode : string(data.mode)
@@ -753,18 +816,22 @@ export function apply(ctx: Context, raw: unknown) {
     } else if (permission.confirmation && mode !== existing?.mode && data.confirmed !== true) {
       invalid('此权限模式需要在 Agent 页面手动确认')
     }
+    const projectChat = !!(agent.projectSessions && value && !origin && !existing?.channel)
+    const keepModel = direct || (projectChat && data.model === undefined)
+    const keepEffort = direct || (projectChat && data.effort === undefined && data.model === undefined)
     const entry: Chat = {
       id: existing?.id ?? randomUUID(), project: projectId, provider: agent.id, owner, channel: existing?.channel,
-      title: existing?.title ?? inputTitle(text), updated: Date.now(), mode,
-      model: direct ? existing?.model : data.model ? string(data.model) : undefined,
-      effort: direct ? existing?.effort : data.effort ? string(data.effort) : undefined,
+      title: existing?.title ?? '', updated: Date.now(), mode,
+      model: keepModel ? existing?.model : data.model ? string(data.model) : undefined,
+      effort: keepEffort ? existing?.effort : data.effort ? string(data.effort) : undefined,
     }
     const cwd = value?.cwd ?? join(directory(dataDir), 'agent-workspaces', entry.id)
     if (!value) mkdirSync(cwd, { recursive: true })
     if (directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
     if (existing?.mode !== mode) grants.delete(entry.id)
     return run(entry, agent, { ...options, origin }, {
-      session: agent.history === 'messages' ? undefined : existing?.session ?? undefined,
+      projectChat: projectChat || undefined,
+      session: projectChat || agent.history !== 'messages' ? existing?.session ?? undefined : undefined,
       cwd, text, images, mode, policy: permission.policy,
       model: entry.model, effort: entry.effort,
     })
@@ -774,7 +841,9 @@ export function apply(ctx: Context, raw: unknown) {
     if (data.after !== undefined && store.latestTurn(string(data.chat)) !== string(data.after)) {
       throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查最新提问')
     }
-    const { turn } = start(data, { direct: data.direct === true })
-    return { chat: turn.chat, turn: turn.id }
+    return attachments.submit(data.files, files => {
+      const { turn } = start(data, { direct: data.direct === true, files })
+      return { chat: turn.chat, turn: turn.id }
+    })
   })
 }

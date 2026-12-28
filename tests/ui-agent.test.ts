@@ -4,7 +4,7 @@ import { resolveObjectURL } from 'node:buffer'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
-import { sleep } from './helpers.ts'
+import { sleep, waitFor } from './helpers.ts'
 // @ts-expect-error client kernel is a JS module
 import { boot } from '../packages/client-kernel/src/kernel.js'
 
@@ -37,11 +37,12 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   Object.assign(window, { EventSource: Stream })
   const project = { name: 'flowx', cwd: '/tmp/flowx', id: 'p', bindings: {}, self: true }
   const available = [project]
-  const provider = { name: 'Codex', id: 'codex', defaultChatMode: 'auto', modes: [
+  const provider = { name: 'Codex', id: 'codex', defaultChatMode: 'auto', projectSessions: true, modes: [
     { id: 'ask', name: '由我批准' }, { id: 'auto', name: '帮我批准' },
     { id: 'full-access', policy: 'full-access', name: '完全访问', confirmation: 'Codex 将能执行操作' }] }
   const providers = [provider]
   let sent: any
+  let chatTitle = '新聊天 · 02-03 09:04:12'
   const replies: unknown[] = []
   const turn = { id: 'one', chat: 'c', status: 'running', input: { text: '测试', images: [] }, items: [] }
   const previews: number[] = []
@@ -67,10 +68,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
       return Response.json({ id: 'demo' })
     }
     if (url === '/api/agent') return Response.json({ providers, sources: [{ id: 'jira', name: 'Jira' }], projects: available,
-      channels: [], chats: sent ? [{ id: 'c', title: '测试', running: true, ...sent }] : [] })
+      channels: [], chats: sent ? [{ id: 'c', title: chatTitle, running: true, ...sent }] : [] })
     if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
     if (url === '/api/agent/models/second') return Response.json([{ id: 'other', name: 'Other', efforts: [] }])
-    if (url === '/api/agent/models/codex') return Response.json([
+    if (url === '/api/agent/models/codex?project=p' || url === '/api/agent/models/codex?project=demo') return Response.json([
       { id: 'm', name: 'M', default: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'low' },
       { id: 'n', name: 'N', efforts: ['high'], defaultEffort: 'high' },
     ])
@@ -147,7 +148,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const projectButton = find('[aria-label="flowx，选择项目"]')
   assert.equal(find('.ag-context button'), projectButton)
   assert.equal(find('[aria-label$="选择 Agent"]'), null)
-  providers.push({ ...provider, id: 'second', name: 'Second' })
+  providers.push({ ...provider, id: 'second', name: 'Second', projectSessions: false })
   stream.send('refresh', {})
   await click('[aria-label="Codex，选择 Agent"]')
   assert.doesNotMatch(find('.ag-context')!.textContent!, /此计算机/)
@@ -178,7 +179,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(document.activeElement, search)
   search.blur()
   await click('[aria-label="添加内容"]')
-  await wait('[aria-label="添加图片或文本文件"]')
+  await wait('[aria-label="添加图片和文件"]')
   assert.equal(find('[aria-label="/创建插件"]'), null)
   assert.equal(find('[aria-label="绑定项目"]'), null)
   await click('[aria-label="添加内容"]')
@@ -207,7 +208,11 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await click('.fx-file-picker [title="/home/demo/a b.ts"]')
   await click('.fx-file-picker .fx-picker-confirm:enabled')
   await sleep(15)
-  assert.equal((find('textarea') as HTMLTextAreaElement).value, '文件路径 "/home/demo/a b.ts"\n')
+  assert.equal((find('textarea') as HTMLTextAreaElement).value, '')
+  assert.equal(find('.ag-file-card')!.title, '/home/demo/a b.ts')
+  assert.ok(find('.ag-send:enabled'))
+  await click('[aria-label="移除文件 a b.ts"]')
+  await wait('.ag-send:disabled')
   assert.equal(sent, undefined)
   await click('.ag-side [aria-label="flowx，/tmp/flowx"]')
   await wait('.ag-group .selected [aria-label="flowx，/tmp/flowx"]')
@@ -323,6 +328,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   type('测试')
   ;(await wait('[aria-label="发送"]:enabled')).click()
   await wait('[aria-label="停止"]')
+  assert.equal((find('.ag-box textarea') as HTMLTextAreaElement).value, '')
+  assert.equal(find('[aria-label="发送补充消息"]'), null)
   assert.equal(find('.ag-mascot'), null)
   assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', confirmed: true, images: [] })
   await wait('.ag-nested .ag-chat.selected')
@@ -332,6 +339,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     assert.ok(!find(selector + ' .ag-label')!.hasAttribute('title'))
   }
   const chatLabel = find('.ag-nested .ag-chat .ag-label')!
+  const projectSpin = await wait('.ag-nested .ag-spin circle[stroke-dasharray]')
+  const recentSpin = await wait('.ag-tree > .ag-chat .ag-spin circle[stroke-dasharray]')
+  assert.notEqual(projectSpin, recentSpin)
   chatLabel.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 150 }))
   const pin = await wait('.ag-chat-menu [aria-label="置顶"]:enabled')
   assert.ok(find('.ag-chat-menu [aria-label="重命名"]:disabled'))
@@ -372,8 +382,20 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(clipped.style.getPropertyValue('--tip-anchor'), '45px')
   chatLabel.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true }))
   assert.equal(find('[role=tooltip]'), null)
-  assert.equal(find('.ag-head')!.textContent, '测试')
-  assert.equal(find('.ag-head [data-scroll-title] bdi')!.textContent, '测试')
+  assert.equal(find('.ag-head')!.textContent, chatTitle)
+  const messages = find('.ag-messages')!
+  const snapshots = calls.filter(url => url === '/api/agent/chats/c').length
+  chatTitle = '消息流过渡效果优化'
+  stream.send('refresh', {})
+  await wait('.ag-nested .ag-chat [aria-label="' + chatTitle + '"]')
+  assert.equal(find('.ag-head [data-scroll-title] bdi')!.textContent, chatTitle)
+  assert.equal(window.getComputedStyle(find('.ag-head > span')!).maxWidth, 'min(364px, 85%)')
+  assert.equal(find('.ag-tree > .ag-chat .ag-label')!.textContent, chatTitle)
+  assert.equal(find('.ag-nested .ag-chat .ag-label'), chatLabel)
+  assert.equal(find('.ag-nested .ag-spin circle[stroke-dasharray]'), projectSpin)
+  assert.equal(find('.ag-tree > .ag-chat .ag-spin circle[stroke-dasharray]'), recentSpin)
+  assert.equal(find('.ag-messages'), messages)
+  assert.equal(calls.filter(url => url === '/api/agent/chats/c').length, snapshots)
   assert.equal(find('.ag-head [title]'), null)
   assert.equal(find('.ag-head [aria-label="新建聊天"]'), null)
   const press = (selector: string) => find(selector)!.dispatchEvent(new window.MouseEvent('mousedown', {
@@ -593,7 +615,33 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     ['已读取 1 个文件、搜索 1 次、运行 1 条命令', '已运行 1 条命令'])
   assert.equal(find('.ag-activity'), null)
   assert.equal(document.querySelectorAll('.ag-message').length, 2)
+  assert.equal(find('.ag-working'), null)
+  assert.equal(find('.ag-group-label[role=status]')!.textContent, '已运行 1 条命令')
+  assert.equal(document.querySelectorAll('.ag-messages .ag-shimmer').length, 1)
+  const tail = find('.ag-group-label[role=status]')!
+  const activityLabel = { summary: '检查会话配置', past: '已检查会话配置' }
+  const labelled = [...split.slice(0, -1), { ...split.at(-1), activityLabel }]
+  stream.send('turn', { turn: { ...turn, items: labelled }, requests: [] })
+  await wait('[aria-label="检查会话配置"]')
+  assert.equal(find('.ag-group-label[role=status]'), tail)
+  const next = { ...activity, id: 'next', status: 'inProgress' }
+  stream.send('turn', { turn: { ...turn, items: [...labelled, next], activityTitle: '沿用 Codex 原生持久线程' }, requests: [] })
+  await wait('[aria-label="沿用 Codex 原生持久线程"]')
+  assert.equal(find('.ag-group-label[role=status]'), tail)
+  assert.equal(find('.ag-working'), null)
+  stream.send('turn', { turn: { ...turn, activityTitle: null, items: [...labelled, { ...next, status: 'completed' }] }, requests: [] })
+  await wait('[aria-label="检查会话配置"]')
+  assert.equal(find('.ag-group-label[role=status]'), tail)
+  assert.equal(find('.ag-working'), null)
+  stream.send('turn', { turn: { ...turn, items: [...labelled, { ...next, status: 'failed' }] }, requests: [] })
+  await wait('[aria-label="已运行 2 条命令 · 1 项未成功"]')
+  assert.equal(find('.ag-group-label[role=status]'), tail)
+  assert.equal(find('.ag-working'), null)
+  stream.send('turn', { turn: { ...turn, items: [...labelled, { id: 'note', type: 'message', text: '已核实' }] }, requests: [] })
+  await wait('[aria-label="已检查会话配置"]')
+  assert.equal(tail.hasAttribute('role'), false)
   assert.equal(find('.ag-working')!.textContent, '正在思考')
+  assert.equal(document.querySelectorAll('.ag-messages .ag-shimmer').length, 1)
   stream.send('turn', { turn: { ...turn, items }, requests: [] })
   const group = await wait('.ag-group-toggle[aria-expanded=false] .ag-shimmer')
   assert.equal(group.textContent, '正在运行命令')
@@ -614,7 +662,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ ...request, sessionHint: '运行相同命令' }] })
   const options = await wait('[aria-label="审批选项"]')
   assert.equal(find('.ag-activity-row.active'), null)
-  assert.equal(find('.ag-working')!.textContent, '等待批准')
+  assert.equal(find('.ag-group-label')!.textContent, '等待批准')
+  assert.equal(find('.ag-working'), null)
   assert.equal(find('.ag-shimmer'), null)
   assert.equal(find('.ag-panel footer')!.textContent, '成功')
   assert.equal(find('.ag-output pre')!.textContent, 'first\nsecond')
@@ -655,7 +704,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.deepEqual(replies.at(-1), { request: 'net', accept: false, answers: {} })
   stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ id: 'question', questions: [], title: '选择城市' }] })
   await wait('[aria-label="选择城市"]')
-  assert.equal(find('.ag-working')!.textContent, '等待你的回答')
+  assert.equal(find('.ag-group-label')!.textContent, '等待你的回答')
+  assert.equal(find('.ag-working'), null)
   const answer = { id: 'answer', type: 'message', phase: 'final_answer' }
   const header = '## 八、验收标准\n\n| 验收项目 | 预期结果 |\n|---|---|'
   const partial = header + '\n| 普通聊天 | 不主动加载运行时目录 |'
@@ -676,10 +726,32 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(table.querySelector('tr:last-child td:last-child')!.textContent, 'a|b 和 A|B')
   find('[aria-label="停止"]')!.click()
   assert.ok(calls.includes('/api/agent/chats/c/interrupt'))
-  stream.send('turn', { turn: { ...turn, status: 'completed', items: [
+  const work = find('.ag-live-work')!
+  const liveTrack = work.closest('.ag-reveal')!
+  const closing = Promise.withResolvers<void>()
+  Object.assign(liveTrack, { getAnimations: () => [{ transitionProperty: 'grid-template-rows', finished: closing.promise }] })
+  stream.send('turn', { turn: { ...turn, status: 'completed', durationMs: 692000, items: [
     ...updates, { ...answer, text },
   ] }, requests: [] })
   const steps = await wait('[aria-label$="查看工作过程"]')
+  assert.equal(steps.textContent, '用时 11分钟 32秒')
+  assert.equal(steps.title, '已执行 3 项操作')
+  assert.ok(find('.ag-live-work') === work)
+  assert.equal(liveTrack.hasAttribute('inert'), true)
+  assert.equal(liveTrack.classList.contains('expanded'), false)
+  assert.ok(!find('.ag-history-group'))
+  // An immediate click opens a separate track, leaving the outgoing
+  // compact summaries untouched until their transition actually ends.
+  steps.click()
+  const reopening = await wait('.ag-steps + .ag-reveal.expanded')
+  assert.notEqual(reopening, liveTrack)
+  assert.ok(find('.ag-live-work') === work)
+  assert.ok(reopening.querySelector('.ag-history-group'))
+  closing.resolve()
+  await waitFor(() => !liveTrack.isConnected)
+  assert.ok(find('.ag-steps + .ag-reveal') === reopening)
+  steps.click()
+  await waitFor(() => !reopening.isConnected)
   assert.equal(find('.ag-working'), null)
   assert.equal(find('.ag-shimmer'), null)
   assert.equal(find('.ag-activity'), null)

@@ -1,4 +1,4 @@
-import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 
 // Only simplify the shell wrapper for display. Approval always shows the original request.
@@ -71,27 +71,39 @@ function groupSummary(items, running) {
         || (!running && item.status === 'inProgress')) failed++
   }
   const text = Array.from(total, ([type, n]) => counts[type](n)).join('、')
-  return '已' + text + (failed ? ' · ' + failed + ' 项未成功' : '')
+  return { text: '已' + text + (failed ? ' · ' + failed + ' 项未成功' : ''), failed }
 }
 
-export function ActivityGroup({ items, current, pending, turn, running }) {
+export function ActivityGroup({ items, owner, pending, turn, history }) {
   const [open, toggle] = useState(false)
-  const item = current ?? items.at(-1)
-  const active = !!current && !pending
-  const [glyph, label, target] = summary(item, active, false)
+  const running = turn.status === 'running'
+  const item = owner ?? items.at(-1)
+  const active = !!owner && !pending
+  const executing = active && item.status === 'inProgress'
+  const { text: totals, failed } = groupSummary(items, running)
+  const heading = items[0].activityLabel
+  const settled = !failed && heading ? heading.past : totals
+  const details = () => items.map(entry => h(Activity, { key: entry.id, item: entry, turn, running,
+    waiting: running && pending?.itemId === entry.id }))
+  if (history) return h('div', { className: 'ag-history-group' },
+    heading && h('div', { className: 'ag-group-label' }, settled), details())
+  const [glyph, label, target] = summary(item, executing, false)
   let text
-  if (!current) text = groupSummary(items, running)
+  if (!owner) text = settled
   else if (pending) text = pending.questions ? '等待你的回答' : '等待批准'
+  else if (failed && !executing) text = totals
+  else if (turn.activityTitle || heading) text = turn.activityTitle || heading.summary
+  else if (!executing) text = totals
   else if (glyph === 'terminal') text = '正在运行命令'
   else text = label + (target || '')
   return h('div', { className: 'ag-activity-group' },
     button(text, () => toggle(!open), [
       icon(glyph, 16),
-      h('span', { className: 'ag-group-label' + (active && !open ? ' ag-shimmer' : ''), role: current ? 'status' : undefined }, text),
+      h('span', { className: 'ag-group-label' + (active && (!open || !executing) ? ' ag-shimmer' : ''),
+        role: owner ? 'status' : undefined }, text),
       icon('down', 13),
-    ], { className: 'ag-group-toggle', 'aria-expanded': open }),
-    h(Reveal, { open }, () => h('div', { className: 'ag-process' }, items.map(entry =>
-      h(Activity, { key: entry.id, item: entry, turn, running, waiting: running && pending?.itemId === entry.id })))))
+    ], { className: 'ag-group-toggle', 'aria-expanded': open, title: !executing && !pending ? totals : text }),
+    h(Reveal, { open }, () => h('div', { className: 'ag-process' }, details())))
 }
 
 function Output({ text }) {
@@ -163,12 +175,22 @@ function ToolDetails({ item }) {
     value ? [h('dt', { key }, key), h('dd', { key: key + '-value' }, value)] : []))
 }
 
+function ViewedImage({ chat, turn, item }) {
+  const Preview = useContext(PreviewContext)
+  const images = useMemo(() => previewImages(chat, 'viewed-image', { turn, item }, '已查看的图片', 1),
+    [chat, turn, item])
+  return h('div', { className: 'ag-tool-images' },
+    Preview ? h(Preview, { images }) : '启用「媒体预览」插件可查看图片')
+}
+
 function Panel({ item, turn, command, status }) {
   const [full, expand] = useState(false)
   const ms = item.tool?.durationMs
   return h('div', { className: 'ag-panel' },
     activityType(item) === 'tool' && h(ToolDetails, { item }),
     !command && item.action && !item.detail && h('header', null, item.text),
+    activityType(item) === 'image' && item.status === 'completed' &&
+      h(ViewedImage, { chat: turn.chat, turn: turn.id, item: item.id }),
     command && h('header', null, 'Shell'),
     command && h('div', { className: 'ag-command' },
       button(full ? '收起命令' : '展开命令', () => expand(!full),
@@ -183,7 +205,7 @@ function Panel({ item, turn, command, status }) {
       status === '成功' && icon('check', 13), status))
 }
 
-export function Activity({ item, turn, running, waiting }) {
+function Activity({ item, turn, running, waiting }) {
   const [open, toggle] = useState(false)
   const active = running && !waiting && item.status === 'inProgress'
   const status = waiting ? '等待批准' : active ? '正在运行' : item.status === 'declined' ? '已拒绝'

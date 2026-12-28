@@ -11,9 +11,21 @@ export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const state = { drafts: new Map() }
-  const subscribe = listener => ctx.on('modules-changed', listener)
-  function MediaProvider({ children }) {
-    const preview = useSyncExternalStore(subscribe, () => ctx.get('mediaPreview'))
+  // Keep the grid tracks for scroll restoration, without retaining a source,
+  // an in-flight read or the viewer portal while the cached page is detached.
+  function Placeholders({ images, renderThumbnail }) {
+    const Preview = ctx.get('mediaPreview')
+    return Preview && h(Preview, { images: images.map(({ alt }) => ({ alt })), renderThumbnail })
+  }
+  function MediaProvider({ children, visit }) {
+    const preview = useSyncExternalStore(listener => {
+      const off = ctx.on('modules-changed', listener)
+      visit.addEventListener('abort', listener, { once: true })
+      return () => { off(); visit.removeEventListener('abort', listener) }
+    }, () => {
+      const Preview = ctx.get('mediaPreview')
+      return visit.aborted && Preview ? Placeholders : Preview
+    })
     return h(PreviewContext.Provider, { value: preview }, children)
   }
   const festivals = {
@@ -71,7 +83,7 @@ export function apply(ctx) {
       if (target?.project || target?.chat) {
         state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
       }
-      root.render(h(MediaProvider, null, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, visit: signal,
+      root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, visit: signal,
         FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
     }
     return { node, activate, dispose: () => root.unmount() }

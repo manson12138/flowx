@@ -160,7 +160,7 @@ const images = [{ src: imageUrl, alt: '操作截图' }]
 return Preview ? createElement(Preview, { images }) : '请启用媒体预览插件'
 ```
 
-可传入 `renderThumbnail(button, index)`，用容器包住原缩略图按钮，添加并列的移除按钮等控件。组件挂载时加载图片，缩略图和预览窗口共用原图。替换数组或卸载组件时中止读取并释放组件创建的临时地址。调用方传入的 `src` 由调用方管理。可选依赖可监听 `modules-changed` 重新获取组件，参见 [Agent 页面](../plugins/flowx-agent/client.js)。
+可传入 `renderThumbnail(button, index)`，用容器包住原缩略图按钮，添加并列的移除按钮等控件。组件挂载时加载图片，缩略图和预览窗口共用原图。替换数组或卸载组件时中止读取并释放组件创建的临时地址。调用方传入的 `src` 由调用方管理。缓存页面离开前可卸载预览，另挂一组只含 `alt` 的等高占位，便于返回时恢复滚动位置。可选依赖可监听 `modules-changed` 重新获取组件，参见 [Agent 页面](../plugins/flowx-agent/client.js)。
 
 ## 主机文件选择器
 

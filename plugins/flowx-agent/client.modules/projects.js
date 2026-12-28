@@ -17,6 +17,17 @@ function workflowLink(shell, chat) {
     icon('workflow', 14), { className: 'ag-workflow', title: undefined })
 }
 
+// Animate the stroke in place so WebKit doesn't need a rotating layer for
+// each copy of a running chat in the scrollable project and recent lists.
+function progress(waiting) {
+  if (waiting) return h('i', { className: 'ag-wait', title: '等待确认' })
+  return h('svg', { className: 'ag-spin', width: 11, height: 11, viewBox: '0 0 11 11',
+    fill: 'none', strokeWidth: 1.5, role: 'img', 'aria-label': '进行中' },
+    h('title', null, '进行中'),
+    h('circle', { cx: 5.5, cy: 5.5, r: 4.75, stroke: 'var(--fx-border-strong)' }),
+    h('circle', { cx: 5.5, cy: 5.5, r: 4.75, stroke: 'var(--fx-muted)', pathLength: 100, strokeDasharray: '50 50' }))
+}
+
 function chatLabel(chat) {
   return {
     className: 'ag-label', title: undefined,
@@ -124,7 +135,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       [chat.channel && icon('chat'), scrollTitle(chat.title)], chatLabel(chat)),
     chat.pinned && h('i', { className: 'ag-pinned', role: 'img', 'aria-label': '已置顶' }, icon('pin', 13)),
     chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
-    : chat.running && h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' }))
+    : chat.running && progress(chat.waiting))
   return h('aside', { className: 'ag-side' },
     h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
       'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),
@@ -132,7 +143,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
     button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天'], { className: 'ag-new' }),
     h('div', { className: 'ag-row' + (section === 'queue' ? ' selected' : '') },
       button('Agent 队列', showQueue, [icon('menu'), 'Agent 队列'], { className: 'ag-label' }),
-      queued.some(t => t.waiting) && h('i', { className: 'ag-wait', title: '等待确认' }),
+      queued.some(t => t.waiting) && progress(true),
       queued.length > 0 && h('span', { className: 'fx-side-count' }, queued.length)),
     channels.filter(c => c.connected && matches(c.title)).map(row('channel')),
     h('div', { className: 'ag-tree fx-scroll', onScroll: () => setMenu(null) },

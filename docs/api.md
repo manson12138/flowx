@@ -191,14 +191,16 @@
 |---|---|---|
 | GET | `/api/agent/mascot.webp` | Agent 新聊天的默认吉祥物头像，透明 WebP，独立于节日插件 |
 | GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。`chats` 和 `channels` 的 `pinned` 表示是否置顶。`chats` 中的 `workflowRun` 提供创建会话的首轮 `definitionId` 和 `runId`，手动会话为 `null`。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
-| GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新。通讯会话额外返回 `workflowMessages`。SSE 的 `workflow-message` 按 `chat`、`id` 新增或替换同一条记录，`direction` 为 `sent` 或 `received`，`afterTurn` 为上一轮次 ID 或 `null`，`runs` 列出关联运行及工作流信息。`turn.steerable` 为真时可补充文字。`requests` 中异步提问带 `async: true`、`itemId` 和 `questions`，其他请求使用 `reply` |
+| GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新。包含工具操作的成功轮次通过 `turn.durationMs` 返回执行用时（毫秒），从实际启动算起，不含排队时间。通讯会话额外返回 `workflowMessages`。SSE 的 `workflow-message` 按 `chat`、`id` 新增或替换同一条记录，`direction` 为 `sent` 或 `received`，`afterTurn` 为上一轮次 ID 或 `null`，`runs` 列出关联运行及工作流信息。`turn.steerable` 为真时可补充文字和文件，`turn.steerImages` 为真时还可补充图片。`requests` 中异步提问带 `async: true`、`itemId` 和 `questions`，其他请求使用 `reply` |
 | POST | `/api/agent/chats/:id/mode` | 需 `X-Flowx-Agent: 1`。仅已连接的通讯会话可提交 `{ previous, mode, confirmed? }`。模式须来自所属提供者。带 `confirmation` 的模式要求额外确认并传 `confirmed: true`。当前值与 `previous` 不符时返回 409。修改后清空会话授权，从下一轮起使用新权限。`GET /api/agent` 中的 `channels[].runningMode` 表示在途轮次的模式，`mode` 表示下一轮模式。不能通过发消息切换权限 |
-| POST | `/api/agent/chats/:id/steer` | 提交 `{ turn, text, request? }`，`request` 指定异步提问 ID。提供者确认收到后写入本轮 `user` 消息。请求失效、发送冲突或无法确认送达时返回 409，不会自动重发或另开轮次。若提问已成为上一轮的最终消息，可用 `/api/agent/turns` 发送答案并传 `after` 指定上一轮 ID，期间若已有新轮次则返回 409 |
+| POST | `/api/agent/attachments?name=<文件名>` | 携带 `X-Flowx-Agent: 1`、`Content-Type: application/octet-stream` 和 `Content-Length` 上传单个文件的原始字节，返回一次性引用 `{ upload }`。名称不含路径分隔符或控制字符，最长 255 字节。未提交的上传在 30 分钟后或主机重启时清理 |
+| POST | `/api/agent/chats/:id/steer` | 提交 `{ turn, text?, images?, files?, request? }`，`request` 指定异步提问 ID。提供者确认收到后写入本轮 `user` 消息。请求失效、发送冲突或无法确认送达时返回 409，不会自动重发或另开轮次。若提问已成为上一轮的最终消息，可用 `/api/agent/turns` 发送答案并传 `after` 指定上一轮 ID，期间若已有新轮次则返回 409 |
 | GET | `/api/agent/chats/:id/summary` | 会话开始时间 `startedAt`、消息条数 `messageCount` 和最后消息时间 `lastMessageAt`。时间为 Unix 毫秒，未记录时为 `null`。不返回消息正文 |
 | POST | `/api/agent/chats/:id/file-preview` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和 `turn.changes` 中从零开始的序号 `index`。该列表每项包含 `path`、`added`、`removed`。预览返回 `lines`，每行为 `[符号, 行号, 文本]`（符号为加号、减号或空格），省略段为 `["gap", 行数]`。超过行数上限时有 `truncated: true`。序号格式无效返回 400，记录不存在或不属于该会话时返回 404 |
 | POST | `/api/agent/chats/:id/tool-details` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和调用 ID `item`，返回该调用已有的 `arguments` 和 `result` 文本。有图片时附上已存张数 `imageCount`，有未保存的图片时附上 `omittedImages`。会话、轮次、调用不匹配或未记录详情时返回 404。展开的操作收到新的 `tool.detailsVersion` 后重新读取 |
 | POST | `/api/agent/chats/:id/workflow-image` | 需 `X-Flowx-Agent: 1`。传入工作流消息的数字 ID `message` 和从零开始的图片序号 `index`。只返回当前会话中该条消息的本机图片，找不到返回 404 |
 | POST | `/api/agent/chats/:id/tool-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和已保存图片的从零开始的序号 `index`，按原图格式返回二进制，带 `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。序号格式无效返回 400，图片不存在或不属于该会话及调用时返回 404 |
+| POST | `/api/agent/chats/:id/viewed-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和 `index: 0`，按成功的查看图片记录读取当前本机图片。返回原图二进制，禁止缓存和类型嗅探。传入路径或其他序号返回 400，记录不匹配或文件不可预览返回 404 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
 | GET | `/api/agent/archive` | 已归档项目对话，含与 `chats` 相同的首轮运行信息 `workflowRun`。通讯会话不参与普通改名、归档和恢复 |
@@ -208,6 +210,8 @@
 | POST | `/api/agent/tasks/:id/undo` | 以已合并的修复轮次 ID 和空对象创建撤回任务，返回新任务的 `project`、`chat`、`turn`。重复撤回返回 409，合并需在会话中另行确认 |
 | POST | `/api/agent/chats/:id/pin` | 传入布尔字段 `pinned` 置顶或取消置顶。可在运行期间操作。置顶期间不自动归档，取消置顶不改变会话活动时间 |
 | POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复。已连接的通讯会话可传 `direct: true` 直发文本给绑定账号。缺少微信回复凭据时，直发返回 409 `CHANNEL_NOT_READY`，普通提问记录 `input.localOnly: true` |
+
+`turns` 与 `steer` 至少提供非空 `text`、图片数组 `images` 或文件数组 `files` 中的一项。`files` 每项使用上传接口返回的 `{ upload }` 或 `{ path }` 指定主机上已有文件的绝对路径。最多 16 个文件，单次上传合计最多 1 GiB。消息快照的 `input.files` 和补充消息的 `files` 返回 `{ name, path, size }` 数组。直发只支持文字。
 
 ## Apps 与应用插件
 

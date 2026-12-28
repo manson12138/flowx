@@ -59,7 +59,7 @@ export async function storageUsage(dataDir: string, definitions: DefinitionSumma
     const { size } = await measure(path)
     if (entry.isFile() && databaseFiles.has(entry.name)) bytes.database += size
     else if (entry.name === 'blobs') bytes.blobs += size
-    else if (entry.name === 'agent-workspaces' || entry.name === 'codex') bytes.agent += size
+    else if (entry.name === 'agent-workspaces' || entry.name === 'agent-attachments' || entry.name === 'codex') bytes.agent += size
     else bytes.other += size
   }
   const largestFirst = (a: { bytes: number }, b: { bytes: number }) => b.bytes - a.bytes

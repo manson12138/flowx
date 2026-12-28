@@ -1,6 +1,7 @@
 import type { DiscoveryCard, DiscoverySession } from '@flowx/discovery'
 import type { NodeLocation } from '@flowx/sdk'
 import type { Disposer } from '@flowx/kernel'
+import type { Attachment } from './attachments.ts'
 
 export interface Model {
   id: string
@@ -46,6 +47,8 @@ export interface AgentMode {
 
 export interface Prompt {
   cwd: string
+  /** Set by the host only for interactive turns in a local project. */
+  projectChat?: boolean
   /** Set by the host for both local and incoming turns on a communication channel. */
   channel?: ChannelBinding
   session?: string
@@ -93,11 +96,15 @@ export interface FileChange {
 export interface Item {
   id: string
   type: 'message' | 'user' | 'activity' | 'plan' | 'card'
+  /** Local file references on an acknowledged user follow-up. */
+  files?: Attachment[]
   /** Non-blocking questions on an assistant message. Secret fields must use ask(). */
   questions?: Question[]
   card?: DiscoveryCard
   text: string
   detail?: string
+  /** Display headings for the run of tools starting at this item. */
+  activityLabel?: { summary: string; past: string }
   /** Display-only metadata. Never include raw tool payloads or credentials. */
   tool?: {
     name: string
@@ -153,8 +160,12 @@ export interface Answer {
 
 export interface TurnSink {
   signal: AbortSignal
-  /** Offer text input for this running turn. Resolve only after the provider accepts it. */
-  setSteer?(send?: (text: string) => Promise<void>): void
+  /** A public progress heading for the current turn only. */
+  activityTitle?(title: string): void
+  /** First personal turn only. Suggest a short title separately from the transcript. */
+  chatTitle?: { text: string; suggest(title: string): boolean }
+  /** Resolve only after the active turn accepts the input. Opt in to image attachments per model. */
+  setSteer?(send?: (text: string, images: string[]) => Promise<void>, supportsImages?: boolean): void
   /** Switch the reviewer for subsequent steps of this turn, leaving open requests intact. */
   setAutoReview?(enable: () => Promise<void>): void
   /** Display-only changes for this turn. A new snapshot replaces the previous one. */
@@ -173,11 +184,13 @@ export interface AgentProvider {
   supportsTools?: boolean
   /** Restore context from Flowx messages instead of a provider session handle. */
   history?: 'messages'
+  /** Keep a native handle for project chats. Other turns still use message history. */
+  projectSessions?: boolean
   canResume?(session: string): boolean
   /** New project chats and linked private chats. Workflow calls default to the first mode. */
   defaultChatMode?: string
   modes: AgentMode[]
-  models(channel?: ChannelBinding): Promise<Model[]>
+  models(channel?: ChannelBinding, cwd?: string): Promise<Model[]>
   /** Resolve after the terminal provider event. Reject on failure, including lost connections. */
   run(input: Prompt, sink: TurnSink): Promise<void>
 }

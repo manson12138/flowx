@@ -3,6 +3,7 @@ import { safeText } from '@flowx/discovery/privacy'
 import type { Event, Payload } from './rpc.ts'
 import { editDetail, fileChanges } from './changes.ts'
 import { toolDetails } from './tool-details.ts'
+import { activityLabels, publicHeadings, type GenerateLabel } from './activity-labels.ts'
 
 function tail(text?: string) {
   if (!text || text.length <= 32000) return text
@@ -112,15 +113,26 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
   }
 }
 
-export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
+export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: GenerateLabel) {
   const items = new Map<string, Item>()
   const edits = new Map<string, Payload[]>()
+  const readHeading = publicHeadings(sink)
+  const labels = generate && activityLabels(generate, sink.signal, (id, activityLabel) => {
+    // Merge with the latest output, even if execution finished during generation.
+    const item = items.get(id)
+    if (item?.type === 'activity') put({ ...item, activityLabel })
+  })
   let diff: string | undefined
   function put(item: Item, source?: Payload) {
+    const previous = items.get(item.id)
+    if (previous?.activityLabel) item.activityLabel = previous.activityLabel
+    labels?.observe(item, previous)
     items.set(item.id, item)
     sink.item(item, item.tool && source ? toolDetails(source) : undefined)
   }
-  function record({ method, params: p }: Event) {
+  function record(event: Event) {
+    const { method, params: p } = event
+    readHeading(event)
     if (method === 'hook/completed' && p.run?.eventName === 'preToolUse' &&
         p.run.source === 'sessionFlags' && p.run.status === 'blocked') {
       // Never forward hook input or tool arguments to the transcript.
@@ -168,7 +180,7 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
       put({ id: 'retry', type: 'activity', text: '正在重新连接', detail: p.error?.message })
     }
   }
-  return { record, items, changes: (cwd: string) => fileChanges(cwd, diff, edits.values()) }
+  return { record, items, labels, changes: (cwd: string) => fileChanges(cwd, diff, edits.values()) }
 }
 
 function permissionSummary(profile: Payload) {

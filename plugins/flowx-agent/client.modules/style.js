@@ -63,11 +63,14 @@ ${themePalette({
 .ag-origin button,.ag-origin small,.ag-origin span { font-size:12px; overflow-wrap:anywhere }
 .ag-origin button { color:var(--fx-blue); padding:2px 5px }
 .ag-spacer { flex:1 }
-.ag-spin,.ag-wait { display:inline-block; width:11px; height:11px; margin:0 5px; border:1.5px solid var(--fx-border-strong); border-right-color:var(--fx-muted); border-bottom-color:var(--fx-muted); border-radius:50%; animation:ag-spin .8s linear infinite }
-.ag-wait { animation:none; border:2px solid #eda23b }
-@keyframes ag-spin { to { transform:rotate(360deg) } }
+.ag-spin,.ag-wait { flex:none; width:11px; height:11px; margin:0 5px }
+.ag-wait { border:2px solid #eda23b; border-radius:50% }
+@media(prefers-reduced-motion:no-preference) {
+  .ag-spin circle[stroke-dasharray] { animation:ag-spin .8s linear infinite }
+  @keyframes ag-spin { to { stroke-dashoffset:-100 } }
+}
 .ag-head { padding:9px 16px; height:48px; flex:none; gap:9px; font-size:13px }
-.ag-head > span { max-width:min(20em,75%); font-weight:550 }
+.ag-head > span { max-width:min(28em,85%); font-weight:550 }
 .ag-head small { color:var(--ag-muted); flex:none }
 .ag-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:26px; padding:0 18px 27px }
 .ag-mascot {
@@ -92,6 +95,8 @@ ${themePalette({
   max-height:28vh; background:none; padding:0 5px; font-size:14px; line-height:22px; color:var(--ag-ink) }
 .ag-box textarea::placeholder { color:var(--fx-faint) }
 .ag-bottom { height:30px; margin-top:2px; font-size:13px; gap:6px }
+.ag-bottom .ag-spacer { min-width:0 }
+.ag-upload { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .ag-bottom small,.ag-mode > .ag-menu > button { color:var(--fx-faint); font-size:inherit }
 .ag-mode { flex:none }
 .ag-mode .ag-popup small { display:block; color:var(--fx-muted); font-size:12px; font-weight:400 }
@@ -100,7 +105,6 @@ ${themePalette({
 .ag-unrestricted > .ag-menu > button { color:var(--fx-amber); background:var(--fx-amber-bg); border-radius:16px }
 .ag-bottom .ag-send { background:var(--ag-ink); color:var(--fx-inverse); width:28px; height:28px; border-radius:50%; flex:none; padding:0; margin-left:2px }
 .ag-bottom .ag-send:not(:disabled):hover { background:var(--fx-primary-hover) }
-.ag-bottom .ag-stop { flex:none; width:28px; height:28px; border-radius:50%; background:var(--fx-tint) }
 .ag-menu { position:relative }
 .ag-model { min-width:0 }
 .ag-model > button { gap:4px; max-width:100%; white-space:nowrap; border-radius:16px; padding:4px 9px }
@@ -161,9 +165,22 @@ ${themePalette({
   background:var(--fx-agent-drop-label); color:var(--ag-ink); font-size:13px;
   font-weight:500; border-radius:9px; padding:5px 13px; box-shadow:0 1px 4px #0002,inset 0 0 0 1px var(--fx-border)
 }
-.ag-images { --thumb:min(122px,20vh); gap:10px; overflow:auto; padding:5px 5px 10px; margin-top:-5px; overscroll-behavior-x:contain }
+/* Reserve the horizontal track before WebKit lays out the next attachment. */
+.ag-images { --thumb:min(122px,20vh); gap:10px; overflow:scroll hidden; padding:5px; margin-top:-5px; overscroll-behavior-x:contain }
 .ag-images .fx-media-grid { display:flex; gap:inherit }
 .ag-attachment { position:relative; width:var(--thumb); height:var(--thumb); flex:none }
+.ag-file-card {
+  display:flex; align-items:center; width:210px; max-width:100%; height:54px; border-radius:12px;
+  background:var(--fx-panel-2); color:var(--ag-ink); box-shadow:inset 0 0 0 1px var(--ag-line)
+}
+.ag-file-label { display:flex; align-items:center; gap:9px; padding:7px 12px; min-width:0; white-space:nowrap; text-align:left }
+.ag-file-label > span { min-width:0 }
+.ag-file-label bdi { display:block; overflow:hidden; text-overflow:ellipsis; font-size:13px; font-weight:500; line-height:19px }
+.ag-file-label small { display:block; font-size:11px; line-height:17px; color:var(--ag-muted) }
+.ag-file-label svg { color:var(--ag-muted) }
+.ag-images .ag-file-label { padding-right:32px }
+.fx-agent .ag-file-card button.ag-play { width:100%; height:100%; padding:0; justify-content:start; border-radius:inherit }
+.ag-user .ag-file-card { background:var(--fx-card); margin-block:3px }
 .ag-images .ag-attachment button.fx-media-thumb {
   padding:0; width:100%; height:100%; border-radius:11px; background:var(--fx-panel-2); cursor:zoom-in
 }
@@ -294,23 +311,33 @@ ${themePalette({
 .ag-table :is(th,td) + :is(th,td) { border-left:1px solid var(--ag-line) }
 .ag-plan { white-space:pre-wrap; padding:12px; margin:9px 0 }
 .ag-messages small { color:var(--fx-muted); font-size:13px }
-.ag-working { color:var(--ag-subtle); margin-top:14px }
+.ag-working,.ag-activity-group { margin-top:14px; color:var(--ag-subtle) }
 .fx-agent pre { margin:0; max-height:280px; overflow:auto; padding:10px; white-space:pre-wrap; font:12px/1.55 var(--fx-mono) }
 .fx-agent .ag-latest { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); border:1px solid var(--ag-line); border-radius:20px; background:var(--fx-card); color:var(--ag-label); box-shadow:0 2px 5px var(--fx-shadow); min-width:32px; height:32px; padding:0 9px }
 .fx-agent .ag-latest:not(:disabled):hover { background:var(--fx-panel-2) }
-.fx-agent .ag-steps { padding:0; color:var(--fx-muted); font-weight:500; transition:color 150ms ease }
+.fx-agent .ag-steps {
+  display:flex; width:fit-content; height:23px; padding:0; gap:7px; color:var(--ag-subtle);
+  font:inherit; font-weight:500; white-space:nowrap; transition:color 150ms ease
+}
 .fx-agent button.ag-steps:not(:disabled):hover { color:var(--fx-agent-step-hover); background:none }
+.ag-live-work > :first-child { margin-top:0 }
+.ag-live-work > :last-child { margin-bottom:0 }
+.ag-reveal.expanded + .ag-reveal[inert] .ag-live-work { visibility:hidden }
 .ag-process { margin:12px 0 20px; padding-left:16px; border-left:1px solid var(--ag-line) }
-.fx-agent .ag-group-toggle { max-width:100%; gap:8px; padding:0; font:inherit; color:var(--ag-subtle) }
+.fx-agent .ag-group-toggle { display:flex; max-width:100%; gap:8px; padding:0; font:inherit; color:var(--ag-subtle) }
 .fx-agent button.ag-group-toggle:not(:disabled):hover { color:var(--ag-label); background:none }
-.ag-group-label { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ag-group-label,.ag-working > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ag-history-group > .ag-group-label { color:var(--ag-label); margin-bottom:10px }
 .ag-activity + .ag-activity { margin-top:10px }
 .fx-agent .ag-activity-row { display:flex; align-items:center; width:100%; padding:0; gap:8px; font:inherit; line-height:23px; color:var(--ag-subtle); min-width:0 }
 .fx-agent button.ag-activity-row:not(:disabled):hover { color:var(--ag-label); background:none }
 .ag-summary { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin-right:auto }
 .ag-file { text-decoration:underline dotted; text-underline-offset:2px; text-decoration-thickness:1px }
-.ag-chevron { display:flex; opacity:.7 }
-.ag-activity-row:is(:hover,:focus-visible,[aria-expanded=true]) .ag-chevron { opacity:1 }
+.ag-chevron { display:flex }
+@media(hover:hover) and (forced-colors:none) {
+  .ag-group-toggle:not(:hover,:focus-visible) > svg:last-child,
+  .ag-activity-row:not(:hover,:focus-visible) .ag-chevron { opacity:0 }
+}
 :is(.ag-steps,.ag-group-toggle)[aria-expanded=false] > svg:last-child,
 .ag-activity-row[aria-expanded=false] .ag-chevron { transform:rotate(-90deg) }
 .ag-reveal { display:grid; grid-template-rows:0fr; grid-template-columns:minmax(0,1fr); opacity:0 }
@@ -322,11 +349,22 @@ ${themePalette({
 .ag-reveal.preview > * { min-height:auto; overflow:clip }
 .ag-reveal.preview.measured > * { min-height:0; overflow:visible; margin-top:calc(-1 * var(--ag-preview)) }
 @media(prefers-reduced-motion:no-preference) {
-  .ag-messages { --ag-motion:200ms cubic-bezier(.2,.7,.25,1) }
+  .ag-messages { --ag-motion:230ms cubic-bezier(.32,0,.25,1); --ag-fold:310ms cubic-bezier(.36,0,.26,1) }
   .ag-reveal { transition:grid-template-rows var(--ag-motion), opacity var(--ag-motion) }
+  /* Start long tracks at zero velocity. The incoming summary takes over
+     one line at the same rate as the live work recedes. */
+  .ag-messages article > .ag-reveal,.ag-group-toggle + .ag-reveal {
+    transition:grid-template-rows var(--ag-fold), opacity 220ms ease-in-out
+  }
+  .ag-steps.ag-settle { animation:ag-settle var(--ag-fold) }
+  @keyframes ag-settle {
+    from { height:0; opacity:0 }
+    to { height:23px; opacity:1 }
+  }
   :is(.ag-steps,.ag-group-toggle,.ag-code-toggle,.ag-change-more) > svg:last-child,.ag-chevron {
     transition:transform var(--ag-motion), opacity var(--ag-motion)
   }
+  :is(.ag-steps,.ag-group-toggle) > svg:last-child { transition:transform var(--ag-fold), opacity var(--ag-fold) }
 }
 .ag-result { color:var(--fx-muted); font-size:13px; flex:none }
 @media(prefers-reduced-motion:no-preference) {
@@ -335,7 +373,7 @@ ${themePalette({
     background-image:linear-gradient(90deg,currentColor 37.5%,var(--ag-highlight) 48% 52%,currentColor 62.5%);
     background-size:200% 100%; background-repeat:no-repeat; background-color:currentColor;
     background-clip:text; -webkit-background-clip:text; -webkit-text-fill-color:transparent;
-    animation:ag-sweep 1.5s steps(48,end) infinite;
+    animation:ag-sweep 2s steps(64,end) infinite;
   }
   @keyframes ag-sweep {
     from { background-position:125% 0 }

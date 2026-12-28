@@ -1,13 +1,13 @@
-import { createElement as h, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { openRun, Origin } from './tasks.js'
-import { Activity, ActivityGroup } from './activity.js'
+import { ActivityGroup } from './activity.js'
 import { FileChanges } from './changes.js'
 import { RichText } from './markdown.js'
+import { FileCard } from './files.js'
 
 // Keep each run of tools anchored to its first item as the stream grows.
-function groupActivities(turn, current, pending, running, render) {
-  const { items } = turn
+function groupActivities(turn, items, render, { owner, pending, history }) {
   const rows = []
   for (let i = 0; i < items.length;) {
     const item = items[i++]
@@ -17,37 +17,78 @@ function groupActivities(turn, current, pending, running, render) {
     }
     const group = [item]
     while (items[i]?.type === 'activity') group.push(items[i++])
-    rows.push(h(ActivityGroup, { key: item.id, items: group, turn, running, pending,
-      current: group.includes(current) ? current : null }))
+    rows.push(h(ActivityGroup, { key: item.id, items: group, turn, pending, history,
+      owner: group.includes(owner) ? owner : null }))
   }
   return rows
 }
 
-function Message({ turn, pending, task, shell, connected, restoreText, cardView }) {
+function elapsed(ms) {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  return ['用时', hours && hours + '小时', minutes && minutes + '分钟', seconds % 60 && seconds % 60 + '秒']
+    .filter(Boolean).join(' ')
+}
+
+function userMessage(text, images, files, key) {
+  return h('div', { key, className: key ? 'ag-user ag-followup' : 'ag-user' },
+    files?.map((attachment, i) => h(FileCard, { attachment, key: i })),
+    images?.map((src, i) => h('img', { src, key: i, alt: '附件' })), text)
+}
+
+const Message = memo(function Message({ turn, pending, task, shell, connected, restoreText, cardView, followTail }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
+  const [startedLive] = useState(running || turn.status === 'queued')
   const last = turn.items.at(-1)
   const final = turn.status === 'completed' && last?.type === 'message' && last.phase !== 'commentary' && last.text
   const changes = !running && turn.changes?.length ? h(FileChanges, { turn }) : null
   const count = turn.items.filter(item => item.type === 'activity').length
   const grouped = final && count > 0
-  const current = running && turn.items.findLast(item => item.type === 'activity' &&
-    (pending ? item.id === pending.itemId : item.status === 'inProgress'))
+  const total = '已执行 ' + count + ' 项操作'
+  // The last tool group owns the status even between calls. Never append a
+  // second row just because the next command hasn't arrived yet.
+  const owner = running && (turn.items.findLast(item => item.type === 'activity' &&
+    (pending ? item.id === pending.itemId : item.status === 'inProgress')) ?? (last?.type === 'activity' && last))
   const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
-    : last?.phase === 'final_answer' ? '正在回复' : '正在思考'
+    : last?.phase === 'final_answer' ? '正在回复' : turn.activityTitle || '正在思考'
   function render(item) {
-    if (item.type === 'user') return h('div', { key: item.id, className: 'ag-user ag-followup' }, item.text)
+    if (item.type === 'user') return userMessage(item.text, turn.input.followupImages?.[item.id], item.files, item.id)
     if (pending?.async && pending.itemId === item.id) return null
     if (item.type === 'card') {
       const View = cardView(item.card.kind)
       return View ? h(View, { key: item.id, card: item.card, readOnly: connected === false }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
     }
-    if (item.type === 'activity') return h(Activity, { key: item.id, item, turn, running, waiting: running && pending?.itemId === item.id })
     if (!item.text) return null
     if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
-    return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text }),
+    const live = running && turn.live && item === last && !pending && !item.questions?.length
+    return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text, onFrame: live ? followTail : undefined }),
       final && item === last && changes,
       final && item === last && h(Copy, { text: item.text }))
+  }
+  // Keep the same grid around live work until it finishes closing. User
+  // messages, cards and the reply stay in place outside those grids.
+  const rows = []
+  const items = turn.items
+  let start = 0
+  for (let i = 0; i <= items.length; i++) {
+    const item = items[i]
+    if (item && item.type !== 'card' && item.type !== 'user' &&
+        !(item === last && item.type === 'message' && item.phase !== 'commentary')) continue
+    if (start < i) {
+      const first = start
+      // A click during the automatic close must start a fresh track at zero.
+      // Replacing a shrinking summary with hundreds of rows would multiply
+      // its current height by the size of the new content in one frame.
+      const id = items[first].id
+      if (grouped) rows.push(h(Reveal, { key: 'history-' + id, open: expanded }, () =>
+        h('div', { className: 'ag-process' }, groupActivities(turn, items.slice(first, i), render, { history: true }))))
+      if (!grouped || startedLive) rows.push(h(Reveal, { key: 'work-' + id, live: !grouped, open: !grouped }, () =>
+        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render, { owner, pending }))))
+    }
+    if (item) rows.push(render(item))
+    start = i + 1
   }
   return h('article', null,
     task && h(Origin, { shell, task }),
@@ -55,23 +96,20 @@ function Message({ turn, pending, task, shell, connected, restoreText, cardView 
     turn.input.localOnly && h('small', { className: 'ag-origin' }, '本轮回复仅在 Flowx 显示'),
     turn.input.to && h('small', { className: 'ag-origin' }, '直发' + turn.input.to),
     turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
-    h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
-    grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon('down', 13)],
-      { className: 'ag-steps', 'aria-expanded': expanded }),
-    grouped && h(Reveal, { open: expanded }, () => h('div', { className: 'ag-process' },
-      turn.items.slice(0, -1).filter(i => i.type !== 'card' && i.type !== 'user').map(render))),
-    // Keep the reply in the same keyed list when tools collapse so wide tables retain scrollLeft.
-    grouped ? turn.items.filter(i => i.type === 'card' || i.type === 'user' || i === last).map(render)
-      : groupActivities(turn, current, pending, running, render),
+    userMessage(turn.input.text, turn.input.images, turn.input.files),
+    grouped && button('查看工作过程', () => toggle(!expanded),
+      [Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total, icon('down', 13)],
+      { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded }),
+    rows,
     !final && changes,
-    running && !current && h('div', { className: 'ag-working', role: 'status' },
+    running && !owner && h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && h('small', null, '已停止'),
     turn.error && h('div', { className: 'ag-error' }, turn.error,
       turn.input.to && connected && button('填回输入框', () => restoreText(turn.input.text), undefined, {
         disabled: !restoreText, title: restoreText ? '填回输入框' : '请先清空草稿和附件',
       })))
-}
+})
 
 const timestamp = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
@@ -97,11 +135,15 @@ const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
       attachmentError && h('small', null, attachmentError)))
 })
 
-export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, hasAttachments }) {
+export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount }) {
   const list = useRef(null)
   const visited = useRef(null)
   const [following, follow] = useState(true)
   const running = turns.at(-1)?.status === 'running'
+  const followTail = useCallback(() => {
+    const el = list.current
+    if (following === true && el && el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight
+  }, [following])
   useLayoutEffect(() => {
     if (target && target !== visited.current && turns.length) {
       const index = turns.findIndex(t => t.id === target.turn)
@@ -113,18 +155,18 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
       }
     }
     if (following === false) return
-    const el = list.current
-    const gap = el.scrollHeight - el.clientHeight - el.scrollTop
     // Recheck after a manual resize. The next streamed chunk must not pull an
     // expanded block out from under the reader, even if they were at the end.
     if (typeof following === 'object') {
+      const el = list.current
       // The first frame still has the old height. Pause following until the
       // track settles, then respect the reader's latest scroll position.
       const { button } = following
-      const region = button.closest('header')?.nextElementSibling ?? button.querySelector('.ag-reveal')
+      const region = button.matches('.ag-steps') ? button.closest('article').querySelector(':scope > .ag-reveal')
+        : button.closest('header')?.nextElementSibling ?? button.querySelector('.ag-reveal')
         ?? (button.matches('.ag-change-more') ? button.previousElementSibling : button.nextElementSibling)
       const motion = region?.getAnimations?.().find(a => a.transitionProperty === 'grid-template-rows')
-      if (!motion) return follow(gap <= 1)
+      if (!motion) return follow(el.scrollHeight - el.clientHeight - el.scrollTop <= 1)
       let active = true
       function finish() {
         if (active) follow(el.scrollHeight - el.clientHeight - el.scrollTop <= 1)
@@ -132,8 +174,8 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
       motion.finished.then(finish, finish)
       return () => { active = false }
     }
-    if (gap > 1) el.scrollTop = el.scrollHeight
-  }, [target, turns, workflowMessages, following, pending, hasAttachments])
+    followTail()
+  }, [target, turns, workflowMessages, following, pending, attachmentCount, followTail])
   const rows = []
   let next = 0
   function appendMessages(afterTurn) {
@@ -145,6 +187,7 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
   appendMessages(null)
   for (const turn of turns) {
     rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView,
+      followTail: turn.status === 'running' ? followTail : undefined,
       task: tasks?.find(task => task.turn === turn.id) || turn.task }))
     appendMessages(turn.id)
   }

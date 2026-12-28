@@ -85,7 +85,10 @@ function ModelPanel({ models, model, effort, change, automatic }) {
     h('div', { className: 'ag-tuning-head' },
       h('strong', { 'aria-live': 'polite' }, label(effort) || '模型'),
       button('恢复默认设置', () => {
-        if (automatic) { change({ model: null, effort: null }); expand(false) }
+        if (automatic) {
+          change({ model: null, effort: null })
+          expand(advanced(models.find(m => m.default)?.defaultEffort))
+        }
         else choose(models.find(m => m.default) || models[0])
       }, icon('reset', 15))),
     button('选择模型', () => show(true), [h('span', null, name(model)), icon('right', 10)], { className: 'ag-model-name' }),

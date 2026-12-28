@@ -18,6 +18,8 @@ export interface FlowxRequest {
   query: URLSearchParams
   headers: IncomingHttpHeaders
   body: unknown
+  /** Available only to a streaming handler, after access checks. */
+  stream?: AsyncIterable<Uint8Array>
   /** Raw response, available for SSE / streaming handlers. */
   response: ServerResponse
   /** Aborted when the client connection closes. */
@@ -208,6 +210,8 @@ export const routeGroup = Symbol('flowx.routeGroup')
 
 export interface RouteOptions {
   [routeGroup]?: object
+  /** Receive the raw request stream instead of a buffered body. The route must enforce its own size limit. */
+  streamBody?: boolean
   /** Skip plugin access checks for endpoints that handle their own credentials. */
   public?: boolean
 }
@@ -231,6 +235,7 @@ interface RouteRecord {
   pattern: string
   segments: string[]
   handler: RouteHandler
+  streamBody: boolean
   public: boolean
 }
 
@@ -351,6 +356,7 @@ export class FlowxHttpServer implements ServerService {
       order,
       method, pattern, segments: pattern.split('/').filter(Boolean),
       handler,
+      streamBody: options.streamBody === true,
       public: options.public === true,
     }
     return caller.ctx.effect(() => {
@@ -520,7 +526,6 @@ export class FlowxHttpServer implements ServerService {
         return
       }
 
-      const body = await this.readBody(request)
       const abortController = new AbortController()
       response.once('close', () => abortController.abort())
       const flowxRequest: FlowxRequest = {
@@ -530,7 +535,7 @@ export class FlowxHttpServer implements ServerService {
         params: {},
         query: url.searchParams,
         headers: request.headers,
-        body,
+        body: undefined,
         response,
         signal: abortController.signal,
       }
@@ -546,6 +551,7 @@ export class FlowxHttpServer implements ServerService {
         break
       }
 
+      if (!matched?.streamBody) flowxRequest.body = await this.readBody(request)
       if (!matched?.public) {
         this.checkBrowserRequest(flowxRequest)
         if (!(await this.isAuthorized(flowxRequest))) {
@@ -553,6 +559,7 @@ export class FlowxHttpServer implements ServerService {
         }
       }
       if (!matched) throw new HttpError(404, 'NOT_FOUND', `no route for ${method} ${pathname}`)
+      if (matched.streamBody) flowxRequest.stream = request
       const result = await matched.handler(flowxRequest)
       if (response.writableEnded || response.headersSent) return
       if (result instanceof HttpResult) this.send(response, result)

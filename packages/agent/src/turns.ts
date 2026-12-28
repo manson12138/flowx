@@ -8,6 +8,7 @@ import type { AgentPolicy, FileChange, ChannelMessage, Answer, Item, TurnSink } 
 import type { channelDialog, ChannelPrompt, Request } from './channel-dialog.ts'
 import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
+import { filePrompt, type Attachment } from './attachments.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
 
 interface Active {
@@ -18,7 +19,7 @@ interface Active {
   revokeChannelPermissions(): void
   turn: Turn
   controller: AbortController
-  steer?(text: string): Promise<void>
+  steer?(text: string, images?: string[], files?: Attachment[]): Promise<void>
   question?: Request & { async: true }
   pending: Map<string, { request: Request; reply(answer: Answer): void }>
   pendingDetails: Map<string, StoredDetails>
@@ -26,6 +27,7 @@ interface Active {
 }
 
 export interface TurnOptions {
+  files?: Attachment[]
   signal?: AbortSignal
   origin?: TaskOrigin
   message?: ChannelMessage
@@ -79,7 +81,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     for (const project of projects) dispatch(project, limit)
   }
 
-  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; manualMode?: string },
+  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; manualMode?: string; clearSession?: boolean },
     execute: (turn: Turn, sink: TurnSink) => Promise<void>) {
     const { origin } = options
     const done = Promise.withResolvers<void>()
@@ -96,6 +98,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const running = () => turn.status === 'running' && !signal.aborted
     store.start(options.manualMode ? { ...entry, mode: options.manualMode } : entry, turn, input, origin, options.message?.id)
     let timer: NodeJS.Timeout | undefined
+    let started: number
     let sending = false
     let messageAt: number | undefined
     let autoReview: (() => Promise<void>) | undefined
@@ -126,16 +129,16 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           steer(request.questions!.map(q => q.text + ' ' + answer.answers[q.id]).join('\n'))) })
       } else options.dialog.update()
     }
-    function flush(refresh = false) {
+    function flush(refresh = false, reloadInput = false) {
       clearTimeout(timer)
       timer = undefined
-      store.save(turn, messageAt, pendingDetails, changes)
+      store.save(turn, messageAt, pendingDetails, changes, options.clearSession)
       pendingDetails.clear()
       messageAt = undefined
       send('turn', { turn, requests: requests(job) })
       if (refresh) {
         syncDialog()
-        send('refresh')
+        send('refresh', reloadInput ? { started: entry.id } : undefined)
       }
     }
     const job: Active = {
@@ -148,6 +151,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         flush(true)
       },
       launch() {
+        started = performance.now()
         if (turn.status === 'queued') {
           turn.status = 'running'
           flush(true)
@@ -161,11 +165,17 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         options.progress?.stop()
         if (changes?.length) turn.changes = changes.map(({ path, added, removed }) => ({ path, added, removed }))
         turn.status = signal.aborted ? 'interrupted' : error ? 'failed' : 'completed'
+        const transcript = turn.items
+        if (turn.status === 'completed' && transcript.some(item => item.type === 'activity')) {
+          turn.durationMs = Math.round(performance.now() - started)
+        }
+        if (turn.activityTitle) turn.activityTitle = null
         if (turn.status === 'failed') turn.error = error
         job.steer = undefined
-        const last = turn.items.findLast(i => i.type === 'user' || i.type === 'message')
+        const last = transcript.findLast(i => i.type === 'user' || i.type === 'message')
         if (!options.dialog || turn.status !== 'completed' || last?.id !== job.question?.itemId) job.question = undefined
         turn.steerable = false
+        turn.steerImages = false
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
         active.delete(entry.id)
         flush(true)
@@ -195,30 +205,33 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           job.revokeChannelPermissions()
         }
       },
-      setSteer(send) {
+      setSteer(send, supportsImages) {
         if (!running() || origin || options.direct) return
         turn.steerable = !!send
-        job.steer = send && (async text => {
+        turn.steerImages = !!send && !!supportsImages
+        job.steer = send && (async (text, images = [], files) => {
           if (!running() || sending) throw new HttpError(409, 'BUSY', '请等待当前消息发送完成')
           const question = job.question
           const position = items.size
           sending = true
           try {
-            await send(text)
+            await send(filePrompt(text, files), images)
             if (!running()) throw new Error('Turn ended')
           } catch {
             throw new HttpError(409, 'STEER_FAILED', '未能确认补充消息已送达，请核对当前对话后重试')
           } finally { sending = false }
           if (job.question === question) job.question = undefined
           // A provider may deliver its answer in the same read as the steer
-          // acknowledgement. Commit the user text at its submission position.
+          // acknowledgement. Commit the message at its submission position.
           const later = items.size === position ? [] : [...items].slice(position)
-          sink.item({ type: 'user', id: randomUUID(), text })
+          const itemId = randomUUID()
+          if (images.length) store.attachImages(turn.id, images, itemId)
+          sink.item({ type: 'user', id: itemId, text, files })
           for (const [id, item] of later) {
             items.delete(id)
             items.set(id, item)
           }
-          flush(true)
+          flush(true, images.length > 0)
         })
         if (send) flush()
       },
@@ -228,12 +241,19 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       session(id) {
         if (running()) store.session(entry.id, id)
       },
+      activityTitle(title) {
+        if (!running() || turn.activityTitle === title) return
+        turn.activityTitle = title
+        timer ??= setTimeout(flush, 80)
+      },
       item(item, details) {
         if (turn.status !== 'running') return
         const previous = items.get(item.id)
         // An interrupted provider may still report how an existing tool stopped.
         if (signal.aborted && (item.type !== 'activity' || previous?.status !== 'inProgress')) return
-        if ((item.type === 'message' || item.type === 'user') && item.text && item.text !== previous?.text) messageAt = Date.now()
+        // SSE clients merge turn fields. Clear the live heading explicitly at a message boundary.
+        if (turn.activityTitle && item.type !== 'activity') turn.activityTitle = null
+        if ((item.type === 'message' && item.text || item.type === 'user') && item.text !== previous?.text) messageAt = Date.now()
         if (item.tool) {
           let detailsVersion = previous?.tool?.detailsVersion
           if (details) {
@@ -251,6 +271,9 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
             title: '需要你的回答', detail: '' }
           return flush(true)
         }
+        // Show the first text immediately. Keep batching the rest so a fast
+        // model doesn't serialize the entire turn and write SQLite per token.
+        if (!sending && item.type === 'message' && item.text && !previous?.text) return flush()
         timer ??= setTimeout(flush, 80)
       },
       ask({ session, command, toolInput, ...value }, requestSignal) {

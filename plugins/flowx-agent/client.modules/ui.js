@@ -1,7 +1,7 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
-import { createContext, createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 export const PreviewContext = createContext(null)
 
@@ -41,6 +41,8 @@ export function previewImages(chat, resource, fields, label, count) {
 }
 
 const paths = {
+  document: 'M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM13 2v6h6M8 12h7m-7 4h5',
+  video: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM10 8.5v7l5-3.5Z',
   warning: 'M10.3 4.3a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3ZM12 9v4.5m0 3.5v.1',
   changes: 'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM9 10h6m-3-3v6m-3 4h6',
   reset: 'M3 4v6h6M3.8 9A9 9 0 1 1 4 16',
@@ -119,12 +121,12 @@ export function Copy({ text, label = '复制' }) {
 
 // Mount expensive tool output only on demand. Keep it through the closing
 // transition so a second click can reverse the same grid track in place.
-export function Reveal({ open, inline, preview, children }) {
-  const [mounted, retain] = useState(false)
+export function Reveal({ open, inline, preview, live, children }) {
+  const [mounted, retain] = useState(!!live)
   const host = useRef(null)
   useLayoutEffect(() => {
     const el = host.current
-    if (!el) return
+    if (!el || live) return
     if (open) {
       // A preview keeps its first lines visible at the collapsed endpoint.
       const height = el.getBoundingClientRect().height
@@ -151,10 +153,15 @@ export function Reveal({ open, inline, preview, children }) {
     if (!motion) return finish()
     motion.finished.then(finish, finish)
     return () => { active = false }
-  }, [open])
+  }, [open, live])
   const tag = inline ? 'span' : 'div'
-  if (!open && !mounted && !preview) return null
+  const present = !!(open || mounted || preview)
+  const full = preview && mounted
+  // Retaining an opening panel must not build all its rows a second time.
+  const content = useMemo(() => present && (typeof children === 'function' ? children(full) : children),
+    [present, full, children])
+  if (!present) return null
   return h(tag, {
-    ref: host, className: preview ? 'ag-reveal preview' : 'ag-reveal', inert: !preview && !open,
-  }, h(tag, null, typeof children === 'function' ? children(mounted) : children))
+    ref: host, className: 'ag-reveal' + (preview ? ' preview' : live ? ' expanded' : ''), inert: !preview && !open,
+  }, h(tag, null, content))
 }

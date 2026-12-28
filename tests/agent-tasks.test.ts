@@ -109,13 +109,45 @@ test('Agent nodes without a project keep their own directories, sessions and que
   assert.equal((await api(h, '/turns', { ...input, project: '' })).status, 400)
 })
 
+test('only first personal turns offer a title and late results respect manual names and activity order', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const suggestions: ((title: string) => boolean)[] = []
+  register(h, async (_, sink) => {
+    if (sink.chatTitle) suggestions.push(sink.chatTitle.suggest)
+    sink.item({ id: 'reply', type: 'message', text: '完成' })
+  })
+  const project = (await read(h)).projects[0].id
+  const input = { project, provider: 'fixture', text: '请检查消息动画\n第二行' }
+  const send = async (chat?: string) => {
+    const result = await read(h, '/turns', { ...input, chat })
+    await until(async () => (await read(h, '/chats/' + result.chat)).turns.at(-1).status === 'completed')
+    return result.chat
+  }
+  const first = await send()
+  const second = await send()
+  const before = (await read(h)).chats
+  assert.ok(before.every((c: any) => c.title.startsWith('新聊天 · ')))
+  assert.equal(suggestions[0]('请检查消息动画…'), false)
+  assert.equal(suggestions[0]('   '), false)
+  assert.equal(suggestions[0]('动画'.repeat(30)), false)
+  assert.equal(suggestions[0]('消息  动画检查'), true)
+  assert.equal(suggestions[0]('重复命名'), false)
+  await read(h, '/chats/' + second + '/edit', { title: '自定义名称' })
+  assert.equal(suggestions[1]('延迟返回的标题'), false)
+  const after = (await read(h)).chats
+  assert.deepEqual(after, before.map((c: any) => ({ ...c, title: c.id === first ? '消息 动画检查' : '自定义名称' })))
+  await send(first)
+  await h.host.ctx.agents.call({ ...input, strategy: 'new' }, { runId: 'r', callIndex: 1 }, new AbortController().signal)
+  assert.equal(suggestions.length, 2)
+})
+
 test('workflow chat titles use the first task time, preserving personal chats and explicit renames', () => {
   const store = agentStore(makeTempDir('agent-titles-'))
   const project = store.projects()[0].id
   const input = { text: '同一条提示词'.repeat(30) + '\n不要用作标题', images: [] }
   const origin = { definitionId: 'daily', workflowTitle: '天气简报', runId: 'r', callIndex: 1 }
   for (const [id, seconds] of [['first', 2], ['second', 9], ['personal', 12], ['unnamed', 24]] as const) {
-    const chat = { id, project, title: input.text.slice(0, 64), mode: 'test', provider: 'test', owner: 'test',
+    const chat = { id, project, title: '', mode: 'test', provider: 'test', owner: 'test',
       updated: new Date(2026, 1, 3, 9, 4, seconds).getTime() }
     const turn = { id, chat: id, items: [], status: 'completed' as const }
     store.start(chat, turn, input, id === 'personal' ? undefined :
@@ -125,7 +157,7 @@ test('workflow chat titles use the first task time, preserving personal chats an
   }
   assert.equal(store.chat('first')!.title, '天气简报 · 02-03 09:04:02')
   assert.equal(store.chat('second')!.title, '天气简报 · 02-03 09:04:09')
-  assert.equal(store.chat('personal')!.title, input.text.slice(0, 64))
+  assert.equal(store.chat('personal')!.title, '新聊天 · 02-03 09:04:12')
   assert.equal(store.chats().find(chat => chat.id === 'personal')!.workflowRun, null)
   assert.equal(store.chat('unnamed')!.title, 'daily · 02-03 09:04:24')
   store.edit('first', '自定义标题', true)

@@ -1,0 +1,49 @@
+import type { Model } from '@flowx/agent'
+import type { Connection, Payload } from './rpc.ts'
+
+// Keep project config out of the shared model catalog and the browser response.
+export async function projectModels(rpc: Connection, models: Model[], cwd: string) {
+  const { config } = await rpc.call('config/read', { cwd, includeLayers: false, excludeOrigins: true })
+    .catch(() => { throw new Error('无法读取项目的 Codex 模型配置，请检查本机 Codex 设置') })
+  const selected = models.find(m => m.id === config.model) ?? models.find(m => m.default) ?? models[0]
+  const effort = config.model_reasoning_effort
+  return models.map(m => m === selected
+    ? { ...m, default: true, defaultEffort: m.efforts.includes(effort) ? effort : m.defaultEffort }
+    : { ...m, default: false })
+}
+
+function matches(thread: Payload, cwd: string) {
+  return thread.ephemeral === false && thread.cwd === cwd &&
+    !thread.parentThreadId && !thread.attachedToThreadId && !thread.forkedFromId &&
+    (thread.status?.type === 'idle' || thread.status?.type === 'notLoaded')
+}
+
+// A native thread is also visible to other Codex clients. Never pick one by
+// directory, title or recency, or append to a thread that has changed owners.
+export async function projectThread(rpc: Connection, cwd: string, session?: string) {
+  const changed = 'Codex 线程已变化或不可用，请核对账号和项目，或新建聊天'
+  let saved: { threadId: string; turnId: string } | undefined
+  if (session) {
+    try { saved = JSON.parse(session) } catch { throw new Error(changed) }
+    if (!saved || typeof saved.threadId !== 'string' || !saved.threadId ||
+        typeof saved.turnId !== 'string' || !saved.turnId) throw new Error(changed)
+    const { threadId } = saved
+    const { data } = await rpc.call('thread/list', {
+      cwd, includedThreadIds: [threadId], currentAccountOnly: true, archived: false,
+      sourceKinds: ['appServer', 'vscode', 'cli', 'unknown'], modelProviders: [], useStateDbOnly: true,
+    }).catch(() => { throw new Error(changed) })
+    const thread = data.find((t: Payload) => t.id === threadId)
+    if (!thread || !matches(thread, cwd)) throw new Error(changed)
+  }
+  return {
+    resume: saved?.threadId,
+    verify(result: Payload) {
+      const thread = result.thread
+      if (!matches(thread, cwd)) throw new Error('Codex 未确认项目的持久线程，已停止发送')
+      if (!saved) return
+      const last = result.initialTurnsPage?.data?.[0]
+      if (thread.id !== saved.threadId || last?.id !== saved.turnId ||
+          !['completed', 'interrupted', 'failed'].includes(last.status)) throw new Error(changed)
+    },
+  }
+}

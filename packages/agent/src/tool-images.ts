@@ -1,5 +1,8 @@
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import type { BlobStore } from '@flowx/blobs'
-import type { ToolDetails } from './provider.ts'
+import type { Item, ToolDetails } from './provider.ts'
 
 interface ImageRef {
   id: string
@@ -23,6 +26,31 @@ export function rasterType(bytes: Uint8Array) {
   const hex = header.toString('hex')
   const type = Object.keys(signatures).find(type => hex.startsWith(signatures[type]))
   return type === 'image/webp' && header.toString('ascii', 8, 12) !== 'WEBP' ? undefined : type
+}
+
+// Only an explicit, successful image view identifies a local file. Neither
+// request fields nor paths in arbitrary tool results can select one.
+export async function viewedImage(item: Item | undefined, signal: AbortSignal) {
+  if (item?.type !== 'activity' || item.tool || item.action?.type !== 'image' ||
+      item.status !== 'completed' || item.exitCode || !isAbsolute(item.text)) return
+  try {
+    await using file = await open(item.text, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.size < 12 || stat.size > maxBytes || signal.aborted) return
+    // A file being written concurrently must not grow past the read budget.
+    const bytes = Buffer.allocUnsafe(stat.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      if (signal.aborted) return
+      const { bytesRead } = await file.read(bytes, offset, Math.min(bytes.length - offset, 256 * 1024))
+      if (!bytesRead) return
+      offset += bytesRead
+    }
+    const type = rasterType(bytes)
+    if (type) return { type, bytes }
+  } catch {
+    // A temporary screenshot can disappear before the user expands the row.
+  }
 }
 
 // Only accept inline raster output. Never resolve tool-provided URLs or file paths.

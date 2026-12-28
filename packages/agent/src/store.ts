@@ -7,6 +7,7 @@ import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
 import type { FileChange, HistoryMessage, Item, SessionQuery } from './provider.ts'
 import type { StoredDetails } from './tool-images.ts'
+import type { Attachment } from './attachments.ts'
 import { taskStore, type TaskOrigin } from './tasks.ts'
 import { channelHistory } from './channel-history.ts'
 
@@ -36,6 +37,8 @@ export interface Chat {
 export interface TurnInput {
   text: string
   images: string[]
+  files?: Attachment[]
+  followupImages?: Record<string, string[]>
   to?: string
   localOnly?: boolean
 }
@@ -45,13 +48,12 @@ export interface Turn {
   chat: string
   status: 'queued' | 'running' | 'completed' | 'interrupted' | 'failed'
   items: Item[]
+  durationMs?: number
+  activityTitle?: string | null
   changes?: Omit<FileChange, 'preview'>[]
   steerable?: boolean
+  steerImages?: boolean
   error?: string
-}
-
-export function inputTitle(text: string) {
-  return toUSVString(text.split('\n', 1)[0].slice(0, 64))
 }
 
 export function directory(path: string) {
@@ -90,6 +92,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
       status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS agent_turn_times (
+      turn TEXT PRIMARY KEY REFERENCES agent_turns(id), duration_ms INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS agent_file_changes (
       turn TEXT NOT NULL REFERENCES agent_turns(id), idx INTEGER NOT NULL, path TEXT NOT NULL,
       added INTEGER NOT NULL, removed INTEGER NOT NULL, preview TEXT NOT NULL, PRIMARY KEY(turn,idx)
@@ -127,16 +132,17 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   const tasks = taskStore(db)
   // Resolve the automatic title from the first turn only. A later workflow
   // can resume a personal chat, and a user can give any chat a custom title.
-  db.function('agent_input_title', text => inputTitle(String(text)))
   db.exec(`
     CREATE TEMP VIEW IF NOT EXISTS agent_named_chats AS
     SELECT c.id,c.project,c.provider,c.owner,c.session,c.model,c.effort,c.mode,c.updated,c.archived,
       a.definition_id AS definitionId,w.run_id AS runId,
-      CASE WHEN a.turn IS NOT NULL AND c.title=agent_input_title(substr(t.input->>'text',1,64))
+      CASE WHEN c.title<>'' THEN c.title
+        WHEN a.turn IS NOT NULL
         THEN coalesce(nullif(trim(a.workflow_title),''),a.definition_id,'工作流') || ' · ' ||
           strftime('%m-%d %H:%M:%S',a.created/1000,'unixepoch','localtime')
-        ELSE c.title END AS title
+        ELSE '新聊天 · ' || strftime('%m-%d %H:%M:%S',times.started_at/1000,'unixepoch','localtime') END AS title
     FROM agent_chats c
+    JOIN agent_chat_times times ON times.chat=c.id
     LEFT JOIN agent_turns t ON t.rowid=(SELECT rowid FROM agent_turns WHERE chat=c.id ORDER BY rowid LIMIT 1)
     LEFT JOIN agent_tasks a ON a.turn=t.id
     LEFT JOIN agent_workflow_turns w ON w.turn=t.id
@@ -244,11 +250,16 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         (SELECT count(*) FROM agent_turns WHERE chat=c.id) +
         (SELECT count(*) FROM agent_channel_workflow_messages WHERE chat=c.id) +
         (SELECT count(*) FROM agent_turns t, json_each(t.items) i
-          WHERE t.chat=c.id AND i.value->>'type' IN ('message','user') AND length(i.value->>'text')>0) AS messageCount
+          WHERE t.chat=c.id AND (i.value->>'type'='user' OR
+            (i.value->>'type'='message' AND length(i.value->>'text')>0))) AS messageCount
         FROM agent_chats c LEFT JOIN agent_chat_times a ON a.chat=c.id WHERE c.id=?`).get(id)
     },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
+    },
+    suggestTitle(id: string, title: string) {
+      // A late suggestion must never overwrite a rename or reorder the conversation.
+      return db.prepare("UPDATE agent_chats SET title=? WHERE id=? AND title=''").run(title, id).changes
     },
     sessions(query: SessionQuery, owner: string, messages: boolean) {
       // Order by the last association, independent of later manual messages and wall-clock ties.
@@ -270,13 +281,20 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         if (origin) tasks.create(turn.id, origin, chat.updated)
       })
     },
-    attachImages(turn: string, images: string[]) {
-      const result = db.prepare(`UPDATE agent_turns SET input=json_set(input,'$.images',json(?))
-        WHERE id=? AND status='running'`).run(JSON.stringify(images), turn)
+    attachImages(turn: string, images: string[], item?: string) {
+      // Images live in the input snapshot so streamed deltas never resend the base64.
+      const path = item ? '$.followupImages."' + item + '"' : '$.images'
+      const result = db.prepare(`UPDATE agent_turns SET input=json_set(input,?,json(?))
+        WHERE id=? AND status='running'`).run(path, JSON.stringify(images), turn)
       if (!result.changes) throw new Error('图片所属的轮次已结束')
     },
     session(id: string, session: string) {
       db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
+    },
+    activity(chat: string, turn: string, item: string): Item | undefined {
+      const row = db.prepare(`SELECT i.value FROM agent_turns t, json_each(t.items) i
+        WHERE t.chat=? AND t.id=? AND i.value->>'id'=? AND i.value->>'type'='activity'`).get(chat, turn, item)
+      if (row) return JSON.parse(String(row.value))
     },
     toolDetails(chat: string, turn: string, item: string): StoredDetails | undefined {
       const row = db.prepare(`SELECT d.arguments,d.result,i.images FROM agent_tool_details d JOIN agent_turns t ON t.id=d.turn
@@ -290,7 +308,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         WHERE t.chat=? AND f.turn=? AND f.idx=?`).get(chat, turn, index)
       if (row) return JSON.parse(String(row.preview))
     },
-    save(turn: Turn, messageAt?: number, details?: ReadonlyMap<string, StoredDetails>, changes?: FileChange[]) {
+    save(turn: Turn, messageAt?: number, details?: ReadonlyMap<string, StoredDetails>, changes?: FileChange[], clearSession = false) {
       withTransaction(db, () => {
         const saved = db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status IN ('queued','running')")
           .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
@@ -301,12 +319,17 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         }
         if (messageAt !== undefined) messageTime.run(turn.chat, messageAt)
         if (turn.status !== 'running' && turn.status !== 'queued') {
+          if (turn.durationMs != null) {
+            db.prepare('INSERT INTO agent_turn_times(turn,duration_ms) VALUES (?,?)').run(turn.id, turn.durationMs)
+          }
           if (changes?.length) {
             const insert = db.prepare('INSERT INTO agent_file_changes(turn,idx,path,added,removed,preview) VALUES (?,?,?,?,?,?)')
             changes.forEach(({ path, added, removed, preview }, index) =>
               insert.run(turn.id, index, path, added, removed, JSON.stringify(preview)))
           }
-          db.prepare('UPDATE agent_chats SET updated=? WHERE id=?').run(Date.now(), turn.chat)
+          // A completed workflow advanced the local transcript outside the interactive thread.
+          db.prepare('UPDATE agent_chats SET updated=?, session=CASE WHEN ? THEN NULL ELSE session END WHERE id=?')
+            .run(Date.now(), Number(clearSession && turn.status === 'completed'), turn.chat)
         }
       })
     },
@@ -338,7 +361,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
           messages.push({ role, text: part })
           remaining -= part.length
         }
-        messages.push({ role: 'user', text: toUSVString(prompt.slice(0, size)) })
+        if (size) messages.push({ role: 'user', text: toUSVString(prompt.slice(0, size)) })
         if (remaining <= 0) break
       }
       return messages.reverse()
@@ -347,10 +370,11 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       return db.prepare('SELECT id FROM agent_turns WHERE chat=? ORDER BY rowid DESC LIMIT 1').get(id)?.id
     },
     history(id: string) {
-      return db.prepare(`SELECT t.*, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
+      return db.prepare(`SELECT t.*, d.duration_ms AS durationMs, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
         (SELECT json_group_array(json_object('path',path,'added',added,'removed',removed) ORDER BY idx)
          FROM agent_file_changes WHERE turn=t.id) AS changes
-        FROM agent_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id WHERE t.chat=? ORDER BY t.rowid`).all(id)
+        FROM agent_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id
+        LEFT JOIN agent_turn_times d ON d.turn=t.id WHERE t.chat=? ORDER BY t.rowid`).all(id)
         .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)),
           items: JSON.parse(String(row.items)), changes: row.changes === '[]' ? undefined : JSON.parse(String(row.changes)) }))
     },

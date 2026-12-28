@@ -3,27 +3,26 @@ import { createPortal } from 'react-dom'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { button, icon, Menu, PreviewContext } from './ui.js'
 import { ModelPicker, ModePicker } from './pickers.js'
+import { FileCard } from './files.js'
 
-const read = file => new Promise((resolve, reject) => {
+const readImage = file => new Promise((resolve, reject) => {
   const reader = new window.FileReader()
   reader.onload = () => resolve(reader.result)
   reader.onerror = () => reject(new Error('无法读取附件'))
-  if (file.type.startsWith('image/')) reader.readAsDataURL(file)
-  else reader.readAsText(file)
+  reader.readAsDataURL(file)
 })
 
-function Attachments({ images, remove }) {
+function ImageAttachments({ images, remove }) {
   const Preview = useContext(PreviewContext)
   const sources = useMemo(() => images.map((src, i) => ({ src, alt: '附件 ' + (i + 1) })), [images])
   const renderThumbnail = (thumb, i) => h('div', { className: 'ag-attachment', key: i }, thumb,
     button('移除图片 ' + (i + 1), () => remove(i), icon('close', 16), { className: 'ag-remove' }))
-  return h('div', { className: 'ag-images fx-scroll' },
-    Preview ? h(Preview, { images: sources, renderThumbnail }) : sources.map(({ src, alt }, i) =>
-      renderThumbnail(button('放大查看' + alt, e => {
-        const content = new window.Image()
-        Object.assign(content, { src, alt, className: 'ag-fallback-image' })
-        void confirmModal(e.currentTarget, { title: '图片预览', message: alt, content })
-      }, h('img', { src, alt, draggable: false }), { className: 'fx-media-thumb' }), i)))
+  return Preview ? h(Preview, { images: sources, renderThumbnail }) : sources.map(({ src, alt }, i) =>
+    renderThumbnail(button('放大查看' + alt, e => {
+      const content = new window.Image()
+      Object.assign(content, { src, alt, className: 'ag-fallback-image' })
+      void confirmModal(e.currentTarget, { title: '图片预览', message: alt, content })
+    }, h('img', { src, alt, draggable: false }), { className: 'fx-media-thumb' }), i))
 }
 
 function useFileDrop(main, attach) {
@@ -66,8 +65,8 @@ function useFileDrop(main, attach) {
 }
 
 export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers,
-  mode, chooseProvider, changeChannelMode, busy, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
-  const files = useRef(null)
+  mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
+  const picker = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
   const [browsing, browse] = useState(false)
@@ -78,19 +77,23 @@ export function Composer({ visit, project, projects, select, settings, open, dra
   }
   const model = models.find(m => m.id === draft.model) || models.find(m => m.default) || models[0]
   const effort = model?.efforts.includes(draft.effort) ? draft.effort : model?.defaultEffort
+  const projectDefaults = !!(provider?.projectSessions && project.id && !chat?.channel)
   const images = draft.images || []
+  const files = draft.files || []
+  const hasAttachments = !!(images.length || files.length)
   const bound = Object.keys(project.bindings).length > 0
-  const disabled = !draft.text?.trim() || busy || (!steerable && (!provider || !model))
+  const hasContent = !!text.trim() || hasAttachments
+  const disabled = !hasContent || busy || (running ? !steerable : !provider || !model)
   const send = () => {
     if (disabled) return
-    if (steerable) {
-      if (images.length) return fail('运行中只能补充文字，请移除图片或等本轮结束后再发送')
-      return submit({ text: text.trim() })
-    }
-    if (running) return
+    const message = { text: text.trim(), images, files: files.length ? files : undefined }
+    if (steerable) return submit(message)
     if (images.length && !model.images) return fail('此模型不支持图片，请移除附件或切换模型')
-    // Leave automatic channel choices unset so future messages follow the live catalog.
-    submit({ text: draft.text.trim(), images,
+    // An explicit reset clears the chat override. Displaying a default must not pin it.
+    if (projectDefaults && !draft.model && !draft.effort) {
+      return submit({ ...message, model: draft.model, effort: draft.effort })
+    }
+    submit({ ...message,
       model: !chat?.channel || draft.model === model.id ? model.id : undefined,
       effort: !chat?.channel || draft.effort === effort ? effort : undefined })
   }
@@ -117,43 +120,50 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     session.start()
     record(true)
   }
-  async function attach(list) {
+  async function attach(list, path) {
     const target = input.current
     try {
       const added = []
-      let text = ''
+      const documents = path ? [{ name: path.split(/[/\\]/).at(-1), path }] : []
       for (const file of list) {
-        const image = /^image\/(png|gif|webp|jpeg)$/.test(file.type)
-        if (!image && !file.type.startsWith('text/') && !/\.(json|md|jsx?|tsx?|py|sh|rs|go|toml|ya?ml|csv|log)$/i.test(file.name)) {
-          throw new Error('请选择图片或纯文本文件')
-        }
-        if (file.size > (image ? 8 * 1024 * 1024 : 180000)) throw new Error('单张图片最大 8 MB，文本文件最大 180 KB')
-        const content = await read(file)
-        if (image) added.push(content)
-        else text += '\n' + file.name + '\n\n' + content + '\n'
+        if (/^image\/(png|gif|webp|jpeg)$/.test(file.type)) {
+          if (file.size > 8 * 1024 * 1024) throw new Error('单张图片最大 8 MiB')
+          added.push(await readImage(file))
+        } else documents.push({ file, name: file.name, size: file.size })
       }
       if (target !== input.current) return
       change(current => {
         const next = [...(current.images || []), ...added]
         if (next.length > 6 || next.reduce((n, v) => n + v.length, 0) > 22000000) throw new Error('最多 6 张图片，总大小不超过 16 MB')
-        return { images: next, text: (current.text || '') + text }
+        const refs = [...(current.files || [])]
+        for (const ref of documents) {
+          if (!ref.path || !refs.some(item => item.path === ref.path)) refs.push(ref)
+        }
+        if (refs.length > 16) throw new Error('每条消息最多添加 16 个文件')
+        if (refs.reduce((n, ref) => n + (ref.size || 0), 0) > 1024 ** 3) throw new Error('单次上传合计最大 1 GiB，可改为引用主机文件')
+        return { images: next, files: refs }
       })
       target.focus({ preventScroll: true })
     } catch (e) { if (target === input.current) fail(e.message) }
+  }
+  function remove(field, index) {
+    upload?.abort()
+    change(current => ({ [field]: current[field].filter((_, i) => i !== index) }))
+    input.current.focus({ preventScroll: true })
   }
   const dropOverlay = useFileDrop(main, attach)
   return h('div', { className: 'ag-compose' },
     dropOverlay,
     browsing && h(FilePicker, { mode: 'file', initial: project.cwd, onClose: path => {
       browse(false)
-      if (path) change({ text: (text ? text + '\n' : '') + '文件路径 ' + JSON.stringify(path) + '\n' })
-      input.current?.focus()
+      if (path) attach([], path)
+      else input.current?.focus({ preventScroll: true })
     } }),
     chat?.connected && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
       h('span', { role: 'status' }, chat.sendBlocked || '进度和最终回复会同步到' + chat.channel + '。'),
       button('直发' + chat.channel, () => submit({ direct: true, text: text.trim() }), undefined, {
         title: chat.sendBlocked || '直接发送文字，不调用 Agent',
-        disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || !!images.length,
+        disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || hasAttachments,
       })),
     !chat && h('div', { className: 'ag-context' },
       providers.length > 1 && h(Menu, { title: '选择 Agent', trigger: [h('span', null, provider.name), icon('down', 12)] },
@@ -164,10 +174,9 @@ export function Composer({ visit, project, projects, select, settings, open, dra
       settings && button('项目设置与绑定', settings, icon('more')),
       bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · '))),
     h('div', { className: 'ag-box' },
-      images.length > 0 && h(Attachments, { images, remove: i => {
-        change({ images: images.filter((_, n) => i !== n) })
-        input.current.focus({ preventScroll: true })
-      } }),
+      hasAttachments && h('div', { className: 'ag-images fx-scroll' },
+        images.length > 0 && h(ImageAttachments, { images, remove: i => remove('images', i) }),
+        files.map((attachment, i) => h(FileCard, { key: i, attachment, remove: () => remove('files', i) }))),
       h('textarea', { ref: input, rows: 2, value: text, 'aria-label': '发送消息', autoFocus: true,
         placeholder: steerable ? '补充信息或调整当前任务' : (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问',
         title: steerable ? '补充信息或调整当前任务' : '向 Agent 提问',
@@ -178,21 +187,21 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         onKeyDown,
       }),
       h('div', { className: 'ag-bottom' },
-        h('input', { ref: files, hidden: true, multiple: true, type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp,text/*,.json,.ts,.js,.md,.log,.py,.go,.rs',
+        h('input', { ref: picker, hidden: true, multiple: true, type: 'file',
           onChange: e => { attach([...e.target.files]); e.target.value = '' } }),
         h(Menu, { title: '添加内容', trigger: icon('plus', 20) },
           FilePicker && button('引用主机文件', () => browse(true), [icon('open'), '引用主机文件']),
-          button('添加图片或文本文件', () => files.current.click(), [icon('clip'), '添加图片或文本文件']),
+          button('添加图片和文件', () => picker.current.click(), [icon('clip'), '添加图片和文件']),
           bound ? button('引用工作项', () => open({ type: 'issue', project }), [icon('folder'), '引用工作项'])
             : settings && button('绑定项目', settings, [icon('folder'), '绑定项目'])),
         mode && h(ModePicker, { key: provider.id, mode, provider, channel: chat?.channel, running,
           runningMode: chat?.runningMode ?? (running && chat?.mode),
           change: chat?.channel ? changeChannelMode : change }),
-        h('div', { className: 'ag-spacer' }),
+        h('div', { className: 'ag-spacer' }, upload && h('small', { role: 'status', className: 'ag-upload' }, '正在上传附件…')),
         provider && !model && h('small', null, provider.name),
-        model && h(ModelPicker, { model, models, effort, change, automatic: !!chat?.channel }),
+        model && h(ModelPicker, { model, models, effort, change, automatic: projectDefaults || !!chat?.channel }),
         button(recording ? '停止听写' : '语音输入', dictate, icon('mic', 17), { className: recording ? 'ag-danger' : 'ag-mic' }),
-        running && button('停止', stop, icon('stop', 17), { className: steerable ? 'ag-stop' : 'ag-send' }),
-        (!running || steerable) && button(steerable ? '发送补充消息' : '发送', send, icon('send', 17),
-          { className: 'ag-send', disabled }))))
+        upload ? button('取消上传', () => upload.abort(), icon('close', 17), { className: 'ag-send' })
+          : running && !hasContent ? button('停止', stop, icon('stop', 17), { className: 'ag-send' })
+          : button(running ? '发送补充消息' : '发送', send, icon('send', 17), { className: 'ag-send', disabled }))))
 }

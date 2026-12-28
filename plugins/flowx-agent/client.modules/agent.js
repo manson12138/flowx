@@ -6,13 +6,14 @@ import { Queue } from './tasks.js'
 import { Messages } from './messages.js'
 import { Request } from './request.js'
 import { Composer } from './composer.js'
+import { uploadFiles } from './files.js'
 
 const empty = { projects: [], providers: [], chats: [], channels: [], sources: [] }
 
-function merge(history, change) {
+function merge(history, change, live = false) {
   if (!change || history?.id !== change.turn.chat || !history.turns.some(t => t.id === change.turn.id)) return history
   return { ...history, requests: change.requests,
-    turns: history.turns.map(t => t.id === change.turn.id ? { ...t, ...change.turn } : t) }
+    turns: history.turns.map(t => t.id === change.turn.id ? { ...t, ...change.turn, live } : t) }
 }
 
 function mergeWorkflow(history, messages) {
@@ -49,7 +50,7 @@ function useChatStream(id, refresh, fail, visit) {
     if (change.turn.chat !== id) return
     // A full turn can arrive while the HTTP history is still downloading.
     if (pending.current?.id === id) pending.current.latest = change
-    setHistory(old => merge(old, change))
+    setHistory(old => merge(old, change, true))
   })
   const workflow = useEffectEvent(event => {
     const message = JSON.parse(event.data)
@@ -98,6 +99,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
   const [retry, setRetry] = useState(0)
   const [dialog, open] = useState(null)
   const [busy, wait] = useState(false)
+  const [upload, setUpload] = useState(null)
   const [error, fail] = useState('')
   const [, edit] = useState(0)
   const input = useRef(null)
@@ -110,8 +112,12 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     : data.projects.find(p => p.id === (chat?.project || selection.project)) ?? data.projects[0]
   const provider = chat ? data.providers.find(p => p.id === chat.provider) :
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
+  const modelProject = !channelId && provider?.projectSessions && project?.id
   const key = chat?.id || project?.id
-  const draft = state.drafts.get(key) ?? chat ?? {}
+  // Only model preferences carry over. A chat snapshot must never refill sent content.
+  const draft = state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
+  // Even a second file can resize the composer when WebKit adds a scrollbar.
+  const attachmentCount = (draft.images?.length || 0) + (draft.files?.length || 0)
   const selectedMode = chat?.channel ? chat.mode : draft.mode ?? chat?.mode ?? provider?.defaultChatMode
   // A provider may withdraw a mode. Never replace an existing choice with broader permissions.
   const mode = provider && (provider.modes.find(m => m.id === selectedMode)
@@ -171,37 +177,47 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     let live = true
     setModels([])
     setModelError('')
-    const query = channelId ? '?channel=' + encodeURIComponent(channelId) : ''
+    const query = channelId ? '?channel=' + encodeURIComponent(channelId)
+      : modelProject ? '?project=' + encodeURIComponent(modelProject) : ''
     if (provider && !queue && !disconnected) api('/models/' + provider.id + query).then(result => {
       if (!live) return
       setModels(result)
       if (!result.length) setModelError('没有可用模型')
     }).catch(e => { if (live) setModelError(e.message) })
     return () => { live = false }
-  }, [provider?.id, retry, queue, disconnected, channelId])
+  }, [provider?.id, retry, queue, disconnected, channelId, modelProject])
 
   async function submit(payload, question) {
     if (busy) return
     if (!steerable && !mode?.id) return fail('请在输入框下方重新选择权限模式')
     const initial = state.selection
+    const controller = payload.files?.some(ref => ref.file) ? new AbortController() : null
     wait(true)
     fail('')
     try {
+      if (controller) setUpload({ key, controller })
+      const files = payload.files?.length ? await uploadFiles(payload.files, controller?.signal) : undefined
+      if (controller) {
+        if (controller.signal.aborted) return
+        setUpload(null)
+      }
       const result = steerable
-        ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, request: question?.id })
-        : await api('/turns', { ...payload, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
+        ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text,
+          images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
+        : await api('/turns', { ...payload, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
           ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
       if (state.drafts.get(key) === draft) {
         if (steerable) {
-          if (!question) change({ text: '' })
+          if (!question) change({ text: '', images: [], files: [] })
         } else if (question) change({ mode: undefined, confirmed: undefined })
         else state.drafts.delete(key)
       }
       if (steerable) return
       await refresh()
       if (state.selection === initial) select(project.id, { id: result.chat, provider: provider.id }, provider.id, initial?.section)
-    } catch (e) { fail(e.message) }
-    finally { wait(false) }
+    } catch (e) {
+      if (!controller?.signal.aborted) fail(e.message)
+    } finally { setUpload(null); wait(false) }
   }
 
   const settings = project?.id && !project.self ? () => open({ type: 'project', project }) : null
@@ -221,7 +237,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
       offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, target: selection.turn && selection, tasks: data.tasks,
       workflowMessages: history?.id === chat.id ? history.workflowMessages : undefined,
-      hasAttachments: !!draft.images?.length, connected: chat.connected, restoreText: chat.connected && !draft.text && !draft.images?.length ? text => {
+      attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
         change({ text })
         input.current?.focus()
       } : undefined }) :
@@ -248,6 +264,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
     !queue && project && !disconnected && h(Composer, { key, visit, project, projects: data.projects, FilePicker,
+      upload: upload?.key === key ? upload?.controller : null,
       settings, select, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); select(project.id, null, id) },
       greeting: !chat && festival?.greeting,

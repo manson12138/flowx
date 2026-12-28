@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline'
 import assert from 'node:assert/strict'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 
 const option = name => existsSync(process.argv[1] + '.' + name)
 assert.equal(process.env.CODEX_THREAD_ID, undefined)
@@ -10,8 +11,33 @@ const isolated = process.argv.includes('cli_auth_credentials_store="ephemeral"')
 const write = data => console.log(JSON.stringify(data))
 let session
 const loaded = new Map()
+const threadFile = id => process.argv[1] + '.' + id
+function stored(id) {
+  assert.match(id, /^remote-thread-[0-9a-f-]+$/)
+  const path = threadFile(id)
+  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined
+}
+// Simulate the server's own transcript, including across process restarts.
+function capture(method, params) {
+  const current = loaded.get(session.threadId)
+  if (!current?.native || params.threadId && params.threadId !== session.threadId) return
+  const { messages, native } = current
+  const item = params.item
+  if (method === 'item/agentMessage/delta') {
+    messages.set(params.itemId, ['assistant', (messages.get(params.itemId)?.[1] ?? '') + params.delta])
+  }
+  if (method === 'item/completed' && item.type === 'agentMessage') messages.set(item.id, ['assistant', item.text])
+  if (method !== 'turn/completed') return
+  for (const [role, text] of messages.values()) {
+    const last = history.at(-1)
+    if (role === 'assistant' && last?.[0] === role) last[1] += '\n' + text
+    else history.push([role, text])
+  }
+  writeFileSync(threadFile(native.id), JSON.stringify({ native, last: params.turn, history }))
+}
 const requests = new Map()
 const send = (method, params, id) => {
+  capture(method, params)
   if (id != null) requests.set(id, session.threadId)
   write({ id, method, params: { ...session, ...params } })
 }
@@ -120,7 +146,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   assert.ok(initialized)
   if (method === 'config/read') {
-    assert.ok(isolated)
+    if (!isolated) {
+      assert.ok(p.cwd && p.excludeOrigins && !p.includeLayers)
+      reply({ config: option('configured') ? { model: 'custom', model_reasoning_effort: option('changed') ? 'medium' : 'xhigh',
+        developer_instructions: 'private-config' } : {} })
+      continue
+    }
     reply({ config: { cli_auth_credentials_store: 'ephemeral', sqlite_home: process.env.CODEX_HOME,
       features: { memories: true }, memories: { use_memories: true, generate_memories: true, disable_on_external_context: false } } })
   }
@@ -155,24 +186,63 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'model/list') reply({ data: option('empty') ? [] : [{ model: 'test', displayName: 'Test', isDefault: true,
     inputModalities: option('text-only') ? ['text'] : ['text', 'image'],
-    serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' }] })
-  if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
-  if (method === 'thread/start') {
+    serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' },
+    ...option('configured') ? [{ model: 'custom', defaultReasoningEffort: 'low',
+      supportedReasoningEfforts: ['low', 'medium', 'xhigh'].map(reasoningEffort => ({ reasoningEffort })) }] : []] })
+  if (method === 'thread/list') {
+    assert.equal(p.currentAccountOnly, true)
+    assert.equal(p.archived, false)
+    assert.equal(p.includedThreadIds.length, 1)
+    const thread = stored(p.includedThreadIds[0])?.native
+    if (option('busy')) thread.status.type = 'active'
+    if (option('moved')) thread.cwd = '/another-project'
+    reply({ data: thread && !option('missing') ? [thread] : [] })
+    continue
+  }
+  if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/resume', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
+  if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(released + loaded.size, threads)
-    session = { threadId: 'remote-thread-' + ++threads, turnId: 'remote-turn' }
+    const resume = method === 'thread/resume'
+    const saved = resume && stored(p.threadId)
+    if (resume) {
+      assert.ok(saved && !loaded.has(p.threadId))
+      assert.equal(p.excludeTurns, true)
+      assert.deepEqual(p.initialTurnsPage, { limit: 1, itemsView: 'notLoaded', sortDirection: 'desc' })
+      assert.equal(p.ephemeral, undefined)
+      assert.equal(p.cwd, saved.native.cwd)
+      if (option('foreign-turn')) saved.last.id = 'other-client'
+      if (option('resume-failed')) {
+        write({ id, error: { message: p.threadId } })
+        continue
+      }
+    } else {
+      assert.equal(typeof p.ephemeral, 'boolean')
+      assert.equal(p.threadId, undefined)
+    }
+    threads++
+    session = { threadId: p.threadId ?? 'remote-thread-' + randomUUID(), turnId: randomUUID() }
     if (threads > 1) send('item/completed', { threadId: 'unloaded-thread', item: { type: 'agentMessage', id: 'old', text: 'stale' } })
-    history = []
-    assert.equal(p.ephemeral, true)
-    assert.equal(p.threadId, undefined)
+    history = saved ? saved.history : []
+    if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
     assert.equal(p.dynamicTools, undefined)
     assert.equal('serviceTier' in p, false)
     config = p
-    loaded.set(session.threadId, { session, config, history })
+    if (p.isolatedDynamicTools) {
+      assert.equal(p.permissions, ':read-only')
+      assert.deepEqual(p.environments, [])
+      assert.ok(p.baseInstructions && p.developerInstructions)
+      assert.equal(p.config, undefined)
+    }
+    const thread = { id: session.threadId, ephemeral: p.ephemeral ?? false, cwd: p.cwd, path: null, status: { type: 'idle' } }
+    if (p.model === 'persistent') thread.ephemeral = false
+    if (p.model === 'temporary') thread.ephemeral = true
+    loaded.set(session.threadId, { session, config, history, native: !thread.ephemeral && thread, messages: new Map() })
     const full = p.permissions === ':danger-full-access'
     assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
     assert.ok(!('sandbox' in p))
     assert.ok([':read-only', ':workspace', ':danger-full-access'].includes(p.permissions))
-    reply({ thread: { id: session.threadId, ephemeral: p.model !== 'persistent', path: null }, cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
+    reply({ thread, initialTurnsPage: saved ? { data: [saved.last] } : null, isolatedDynamicTools: p.isolatedDynamicTools,
+      cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
       approvalsReviewer: p.model === 'no-reviewer' ? undefined : p.model === 'manual-review' ? 'user' : p.approvalsReviewer,
       activePermissionProfile: p.model === 'no-profile' ? null : {
         id: p.model === 'bad' ? ':danger-full-access' : p.model === 'restricted' ? ':workspace' : p.permissions,
@@ -195,6 +265,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ status: option('unsubscribe-failed') ? 'notSubscribed' : 'unsubscribed' })
   }
   if (method === 'thread/inject_items') {
+    assert.equal(config.threadId, undefined, 'a native resume must not duplicate message history')
     assert.equal(p.threadId, session.threadId)
     assert.ok(p.items.length)
     for (const item of p.items) {
@@ -214,15 +285,27 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'turn/steer') {
     assert.equal(p.expectedTurnId, session.turnId)
-    const text = p.input[0].text
-    assert.deepEqual(p.input, [{ type: 'text', text, text_elements: [] }])
+    const text = p.input[0].text ?? ''
+    const images = p.input.slice(text ? 1 : 0)
+    if (text) assert.deepEqual(p.input[0], { type: 'text', text, text_elements: [] })
+    for (const image of images) {
+      assert.equal(image.type, 'image')
+      assert.match(image.url, /^data:image\//)
+    }
     if (text === 'fail') {
       write({ id, error: { message: 'invalid steer' } })
       continue
     }
+    if (text === 'wrong-turn') {
+      reply({ turnId: 'stale' })
+      continue
+    }
+    loaded.get(session.threadId).messages.set(randomUUID(), ['user', text])
     reply({ turnId: session.turnId })
     send('item/completed', { item: { type: 'userMessage', id: 'echo', content: p.input } })
-    if (text === '继续') {
+    if (images.length) {
+      send('item/completed', { item: { type: 'agentMessage', id: randomUUID(), text: JSON.stringify(p.input) } })
+    } else if (text === '继续') {
       send('item/completed', { item: { type: 'agentMessage', id: 'answer', phase: 'final_answer', text: '完成' } })
       complete('completed')
     } else {
@@ -232,15 +315,50 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'turn/start') {
     assert.equal(p.threadId, session.threadId)
-    assert.equal(p.effort, 'high')
+    if (config.isolatedDynamicTools) {
+      if (p.outputSchema?.properties?.summary) {
+        assert.deepEqual(p.outputSchema, { type: 'object', properties: { summary: { type: 'string' }, past: { type: 'string' } },
+          required: ['summary', 'past'], additionalProperties: false })
+        assert.equal(p.input.length, 1)
+        assert.equal(history.length, 0)
+        assert.deepEqual(JSON.parse(p.input[0].text), {
+          context: '检查项目的线程设置 [Flowx redacted credential]', tools: ['command', 'read'], locale: 'zh-CN',
+        })
+        reply({ turn: { id: session.turnId } })
+        const text = JSON.stringify({ summary: '沿用 Codex 原生持久线程', past: '已检查 Codex 线程设置' })
+        send('item/completed', { item: { type: 'agentMessage', id: 'label', phase: 'final_answer', text } })
+        complete('completed')
+        continue
+      }
+      assert.deepEqual(p.outputSchema, { type: 'object', properties: { title: { type: 'string' } },
+        required: ['title'], additionalProperties: false })
+      assert.equal(p.input.length, 1)
+      assert.equal(history.length, 0)
+      const source = p.input[0].text
+      assert.ok(source.startsWith('请优化消息流'))
+      assert.doesNotMatch(source, /sk-abc/)
+      reply({ turn: { id: session.turnId } })
+      const text = source.includes('无效结果') ? 'bad json' : JSON.stringify({ title: '优化 Agent 消息过渡' })
+      send('item/completed', { item: { type: 'agentMessage', id: 'title', phase: 'final_answer', text } })
+      complete('completed')
+      continue
+    }
+    assert.equal(p.outputSchema, undefined)
+    if (p.model !== 'custom') assert.equal(p.effort, 'high')
     assert.equal('serviceTier' in p, false)
-    const text = p.input[0].text
+    const text = p.input[0].text ?? ''
+    loaded.get(session.threadId).messages.set(randomUUID(), ['user', text])
     if (text === 'disconnect') process.exit(1)
+    send('thread/name/updated', { threadName: text.startsWith('请优化消息流') ? '请优化消息流' : '示例对话' })
     send('item/agentMessage/delta', { itemId: 'a', delta: 'other', threadId: 'wrong' })
     send('item/agentMessage/delta', { itemId: 'a', delta: 'hello' })
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
-    if (text === 'questions' || text === 'finished questions') {
+    if (text === 'model info') {
+      const data = { model: p.model, effort: p.effort, resumed: !!config.threadId, ephemeral: config.ephemeral ?? false }
+      send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(data) } })
+      complete('completed')
+    } else if (text === 'questions' || text === 'finished questions') {
       send('item/started', { item: weatherQuestion })
       send('item/completed', { item: weatherQuestion })
       if (text === 'finished questions') complete('completed')
@@ -266,6 +384,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       complete('completed')
     } else if (text === 'show-history') {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(history) } })
+      complete('completed')
+    } else if (text === 'view screenshot') {
+      const path = config.cwd + '/截图.png'
+      const image = { id: 'view', type: 'imageView', path }
+      send('item/started', { item: image })
+      send('item/completed', { item: image })
+      send('item/completed', { item: { ...image, id: 'failed', status: 'failed' } })
+      send('item/completed', { item: { id: 'command', type: 'commandExecution', command: path } })
+      send('item/completed', { item: { id: 'message', type: 'agentMessage', text: path } })
       complete('completed')
     } else if (text === 'tool details') {
       const search = { id: 'search', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_search' }
@@ -340,6 +467,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       ].join('\n') })
       send('item/completed', { item: { id: 'final', type: 'agentMessage', phase: 'final_answer', text: 'done' } })
       send('turn/completed', { turn: { status: 'completed', id: session.turnId, items: [edit] } })
+    } else if (text === 'activity headings') {
+      send('item/completed', { item: { type: 'agentMessage', id: 'a', phase: 'commentary',
+        text: '检查项目的线程设置 Bearer private-token' } })
+      const cmd = { type: 'commandExecution', id: 'cmd', command: 'echo private-command' }
+      send('item/started', { item: cmd })
+      send('item/commandExecution/outputDelta', { itemId: 'cmd', delta: 'private-output' })
+      send('item/completed', { item: { ...cmd, exitCode: 0 } })
+      send('item/completed', { item: { ...cmd, id: 'read', commandActions: [{ type: 'read', path: '/private/config' }] } })
+      send('item/reasoning/textDelta', { itemId: 'r', delta: '**private-content**' })
+      for (const delta of ['**检查项', '目配置**\n\n正文']) {
+        send('item/reasoning/summaryTextDelta', { itemId: 'r', summaryIndex: 0, delta })
+      }
     } else if (text === 'stream') {
       const cmd = { id: 'cmd', type: 'commandExecution', command: '/bin/zsh -lc "cat package.json"' }
       send('item/started', { item: { ...cmd, commandActions: [{ type: 'read', name: 'package.json', path: '/repo/package.json' }] } })

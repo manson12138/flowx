@@ -12,35 +12,45 @@ export async function projectModels(rpc: Connection, models: Model[], cwd: strin
     : { ...m, default: false })
 }
 
-function matches(thread: Payload, cwd: string) {
+function matches(thread: Payload, cwd: string, allowActive = false) {
   return thread.ephemeral === false && thread.cwd === cwd &&
     !thread.parentThreadId && !thread.attachedToThreadId && !thread.forkedFromId &&
-    (thread.status?.type === 'idle' || thread.status?.type === 'notLoaded')
+    (allowActive || thread.status?.type === 'idle' || thread.status?.type === 'notLoaded')
 }
 
 // A native thread is also visible to other Codex clients. Never pick one by
 // directory, title or recency, or append to a thread that has changed owners.
+const changed = 'Codex 线程已变化或不可用，请核对账号和项目，或新建聊天'
+function position(session: string) {
+  let saved: { threadId: string; turnId: string }
+  try { saved = JSON.parse(session) } catch { throw new Error(changed) }
+  if (!saved || typeof saved.threadId !== 'string' || !saved.threadId ||
+      typeof saved.turnId !== 'string' || !saved.turnId) throw new Error(changed)
+  return saved
+}
+
+async function checkThread(rpc: Connection, cwd: string, threadId: string, allowActive = false) {
+  const { data } = await rpc.call('thread/list', {
+    cwd, includedThreadIds: [threadId], currentAccountOnly: true, archived: false,
+    sourceKinds: ['appServer', 'vscode', 'cli', 'unknown'], modelProviders: [], useStateDbOnly: true,
+  }).catch(() => { throw new Error(changed) })
+  const thread = data.find((t: Payload) => t.id === threadId)
+  if (!thread || !matches(thread, cwd, allowActive)) throw new Error(changed)
+}
+
+export async function projectImage(rpc: Connection, cwd: string, session: string, itemId: string, signal: AbortSignal) {
+  const { threadId, turnId } = position(session)
+  await checkThread(rpc, cwd, threadId, true)
+  if (signal.aborted) return
+  const image = await rpc.call('thread/images/read', { threadId, turnId, itemId, index: 0 })
+  if (typeof image.result === 'string' && !signal.aborted) return image.result
+}
+
 export async function projectThread(rpc: Connection, cwd: string, session?: string, editSession?: string) {
-  const changed = 'Codex 线程已变化或不可用，请核对账号和项目，或新建聊天'
-  function position(session: string) {
-    let saved: { threadId: string; turnId: string }
-    try { saved = JSON.parse(session) } catch { throw new Error(changed) }
-    if (!saved || typeof saved.threadId !== 'string' || !saved.threadId ||
-        typeof saved.turnId !== 'string' || !saved.turnId) throw new Error(changed)
-    return saved
-  }
   const saved = session ? position(session) : undefined
   const edit = editSession ? position(editSession) : undefined
   if (edit && (!saved || edit.threadId !== saved.threadId)) throw new Error(changed)
-  if (saved) {
-    const { threadId } = saved
-    const { data } = await rpc.call('thread/list', {
-      cwd, includedThreadIds: [threadId], currentAccountOnly: true, archived: false,
-      sourceKinds: ['appServer', 'vscode', 'cli', 'unknown'], modelProviders: [], useStateDbOnly: true,
-    }).catch(() => { throw new Error(changed) })
-    const thread = data.find((t: Payload) => t.id === threadId)
-    if (!thread || !matches(thread, cwd)) throw new Error(changed)
-  }
+  if (saved) await checkThread(rpc, cwd, saved.threadId)
   return {
     resume: saved?.threadId,
     async revert() {

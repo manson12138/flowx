@@ -150,8 +150,8 @@ function summary(item, type, active, status, command, paths) {
       const skill = paths.length === 1 && skillName(paths[0])
       if (skill) {
         const internal = /\/\.system\/internal-knowledge\/SKILL\.md$/i.test(paths[0])
-        return { glyph: internal ? 'knowledge' : 'tool', category: 'skill', label: active ? '正在读取 ' : '已读取 ',
-          target: internal ? '内部知识' : skill + ' 技能', file: true }
+        return { glyph: internal ? 'knowledge' : 'tool', category: 'skill', label: active ? '正在读取' : '已读取',
+          target: internal ? '内部知识' : skill + ' 技能', imageSkill: skill === 'Imagegen' }
       }
       return { glyph: 'book', label: active ? '正在读取 ' : '已读取 ', target: target || path, file: true }
     }
@@ -187,7 +187,7 @@ function summary(item, type, active, status, command, paths) {
     }
     case 'image': return { glyph: 'image', label: active ? '正在查看图片 ' : '已查看图片 ', target: text }
     case 'generate': return { glyph: 'image', label: active ? '正在生成图像' : stopped ? '图像生成已中断'
-      : status === '失败' ? '图像生成失败' : '已生成图像' }
+      : item.status === 'completed' ? '已生成图像' : '图像生成失败' }
     case 'compact': return { glyph: 'compact', label: active ? '正在压缩上下文' : stopped ? '压缩已中断'
       : status === '失败' ? '上下文压缩失败' : '上下文已压缩' }
     case 'wait': return { glyph: 'clock', label: stopped ? '已停止等待' : (active ? '正在等待 ' : '已等待 ') + target }

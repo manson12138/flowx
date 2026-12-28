@@ -5,6 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
 const option = name => existsSync(process.argv[1] + '.' + name)
+const generated = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 assert.equal(process.env.CODEX_THREAD_ID, undefined)
 assert.deepEqual(process.argv.slice(2, 4), ['app-server', '--stdio'])
 const isolated = process.argv.includes('cli_auth_credentials_store="ephemeral"')
@@ -198,6 +199,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (option('busy')) thread.status.type = 'active'
     if (option('moved')) thread.cwd = '/another-project'
     reply({ data: thread && !option('missing') ? [thread] : [] })
+    continue
+  }
+  if (method === 'thread/images/read') {
+    assert.equal(p.index, 0)
+    assert.equal(p.itemId, 'ref')
+    assert.equal(stored(p.threadId).positions[0].id, p.turnId)
+    reply(option('remote-image') ? { url: 'https://invalid.example/image.png' } : { result: generated })
     continue
   }
   if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/resume', 'thread/revert', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
@@ -410,6 +418,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (text === 'show-history') {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(history) } })
       complete('completed')
+    } else if (text === 'generate image') {
+      const image = { id: 'paint', type: 'imageGeneration', revisedPrompt: 'private-prompt', savedPath: '/private-path' }
+      send('item/started', { startedAtMs: 12345, item: { ...image, status: 'in_progress', result: '' } })
+      send('item/completed', { item: { ...image, status: 'completed', result: generated } })
+      send('item/completed', { item: { ...image, id: 'ref', status: 'completed', fileId: 'private-file' } })
+      send('item/completed', { item: { ...image, id: 'failed', status: 'failed', result: generated } })
+      send('item/completed', { item: { id: 'message', type: 'agentMessage', phase: 'final_answer', text: '画好了。' } })
+      send('turn/completed', { turn: { status: 'completed', id: session.turnId, items: [{ ...image, status: 'completed' }] } })
     } else if (text === 'view screenshot') {
       const path = config.cwd + '/截图.png'
       const image = { id: 'view', type: 'imageView', path }

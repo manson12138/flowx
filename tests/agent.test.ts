@@ -587,6 +587,32 @@ test('Codex activity headings update one tool group without adding messages or r
   assert.equal(end.turns[0].items.at(-1).text, '完成')
 })
 
+test('a fast Imagegen skill read gets an image heading without exposing private generation data', async () => {
+  const requests: string[] = []
+  const heading = { summary: '制作水彩风格插画', past: '已制作水彩风格插画' }
+  const { record, items, labels } = transcript({
+    signal: new AbortController().signal, session() {}, async ask() { throw Error() },
+    item(item, details) {
+      assert.doesNotMatch(JSON.stringify([item, details]), /private-prompt|private-result/)
+    },
+  }, undefined, async text => { requests.push(text); return heading })
+  const complete = (item: object) => record({ method: 'item/completed', params: { item } })
+  complete({ type: 'agentMessage', phase: 'commentary', id: 'm', text: '我会画一张水彩风格插画。' })
+  complete({ type: 'commandExecution', id: 'read', command: 'cat SKILL.md',
+    commandActions: [{ type: 'read', path: '/private/.codex/skills/.system/imagegen/SKILL.md' }] })
+  const image = { type: 'imageGeneration', id: 'gen', revisedPrompt: 'private-prompt', result: 'private-result' }
+  record({ method: 'item/started', params: { item: { ...image, status: 'in_progress' }, startedAtMs: 12345 } })
+  await sleep(0)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(JSON.parse(requests[0]), { context: '我会画一张水彩风格插画。', tools: ['imageGeneration'], locale: 'zh-CN' })
+  assert.deepEqual(items.get('read')?.activityLabel, heading)
+  assert.equal(items.get('gen')?.status, 'inProgress')
+  assert.equal(items.get('gen')?.action?.startedAt, 12345)
+  complete({ ...image, failure: { type: 'usageLimitExceeded' }, status: 'completed' })
+  assert.equal(items.get('gen')?.status, 'failed')
+  labels!.stop()
+})
+
 test('Codex keeps only explicit public headings and ignores invalid, repeated or late labels', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const titles: string[] = []
@@ -1720,6 +1746,50 @@ test('Codex tool details stay out of chat snapshots and can be read by chat, tur
 })
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test('generated images stay out of the transcript and resolve only in their original project turn', async t => {
+  const config = options()
+  config.enabledPlugins.push('flowx-blobs')
+  let host = await startExampleHost(config)
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'generate image' })
+  const snapshot = await until(host, chat, s => s.turns[0].status === 'completed')
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-|iVBORw0|image\/png|remote-thread/)
+  const paint = snapshot.turns[0].items.find((item: Item) => item.id === 'paint')
+  assert.deepEqual(paint.action, { type: 'generate', startedAt: 12345 })
+  const path = '/chats/' + chat + '/tool-image'
+  const query = { turn, item: 'paint', index: 0 }
+  const read = async (item: string) => {
+    const res = await api(host, path, { ...query, item })
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('content-type'), 'image/png')
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.equal(Buffer.from(await res.arrayBuffer()).toString('base64'), png)
+  }
+  await read('paint')
+  await read('ref')
+  for (const item of ['failed', 'message', 'absent']) {
+    assert.equal((await api(host, path, { ...query, item })).status, 404)
+  }
+  assert.equal((await api(host, path, { ...query, item: 'ref', index: 1 })).status, 404)
+  assert.equal((await api(host, path, { ...query, path: '/private-path' })).status, 400)
+  const other = await json(host, '/turns', { ...prompt, project, text: 'show-history' })
+  assert.equal((await api(host, '/chats/' + other.chat + '/tool-image', { ...query, item: 'ref' })).status, 404)
+  await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
+  const next = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.doesNotMatch(JSON.stringify(next.turns[1]), /private-|iVBORw0/)
+  await host.host.stop()
+  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  await read('ref')
+  const binary = config.plugins['flowx-agent-codex'].binary
+  writeFileSync(binary + '.remote-image', '')
+  assert.equal((await api(host, path, { ...query, item: 'ref' })).status, 404)
+  unlinkSync(binary + '.remote-image')
+  writeFileSync(binary + '.moved', '')
+  assert.equal((await api(host, path, { ...query, item: 'ref' })).status, 404)
+  await read('paint')
+})
 
 test('viewed images load only from the completed image action in the requested chat and turn', async t => {
   const host = await hostFor(t, options())

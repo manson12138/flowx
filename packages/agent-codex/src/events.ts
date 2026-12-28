@@ -157,7 +157,8 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
     case 'subAgentActivity': return tool(label(item.agentPath) || '子智能体', undefined, { type: 'agent', target: item.kind })
     case 'imageView': return tool(item.path, undefined, { type: 'image' })
     case 'imageGeneration': return { ...tool('生成图像', undefined, { type: 'generate' }),
-      status: status === 'in_progress' ? 'inProgress' : status }
+      status: item.failure ? 'failed' : status === 'in_progress' ? 'inProgress'
+        : status === 'cancelled' || status === 'canceled' ? 'interrupted' : status }
     case 'contextCompaction': return tool('压缩上下文', undefined, { type: 'compact' })
     case 'sleep': return tool('等待', undefined, { type: 'wait', target: Math.ceil(item.durationMs / 1000) + ' 秒' })
     case 'agentMessage': case 'plan': {
@@ -192,7 +193,12 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
     if (previous?.activityLabel) item.activityLabel = previous.activityLabel
     labels?.observe(item, previous)
     items.set(item.id, item)
-    sink.item(item, item.tool && source ? toolDetails(source) : undefined)
+    if (item.action?.type === 'generate') {
+      // The terminal turn can repeat the same item without its image. Never
+      // include the prompt, file path or encoded result in a transcript item.
+      const result = item.status === 'completed' && source?.result
+      sink.item(item, typeof result === 'string' && result ? { images: [result] } : undefined)
+    } else sink.item(item, item.tool && source ? toolDetails(source) : undefined)
   }
   function message(item: Item, complete: boolean) {
     messages.set(item.id, item)
@@ -220,6 +226,9 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
       if (!item) return
       if (item.type === 'activity') {
         item.status ??= method === 'item/completed' ? 'completed' : 'inProgress'
+        if (item.action?.type === 'generate') {
+          item.action.startedAt = previous?.action?.startedAt ?? (Number.isSafeInteger(p.startedAtMs) ? p.startedAtMs : Date.now())
+        }
         if (source.type === 'fileChange' && diff === undefined) {
           if (item.status === 'completed' && source.changes.length) edits.set(item.id, source.changes)
           else if (item.status !== 'completed') edits.delete(item.id)

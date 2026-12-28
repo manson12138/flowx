@@ -12,7 +12,7 @@ import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { channelDialog, type ChannelPrompt } from './channel-dialog.ts'
 import { channelProgress } from './channel-progress.ts'
-import { rasterType, viewedImage } from './tool-images.ts'
+import { decodeImage, rasterType, viewedImage } from './tool-images.ts'
 import { attachmentStore, filePrompt, type Attachment } from './attachments.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
 import { checkBinding, type Task } from './tasks.ts'
@@ -510,16 +510,12 @@ export function apply(ctx: Context, raw: unknown) {
     const entry = chat(req.params.id)
     return store.chatSummary(entry.id, messageText(entry))
   })
-  function toolDetails(data: Record<string, unknown>, id: string) {
-    const { id: chatId } = chat(id)
-    const turn = string(data.turn)
-    const item = string(data.item, 1024)
+  function toolDetails(chatId: string, turn: string, item: string) {
     const saved = store.toolDetails(chatId, turn, item)
     // A live chat snapshot may already include a call awaiting its next flush.
     const job = active.get(chatId)
     const update = job?.turn.id === turn ? job.pendingDetails.get(item) : undefined
-    if (!saved && !update) throw new HttpError(404, 'UNKNOWN_TOOL_CALL', '找不到这次工具调用的详情')
-    return { ...saved, ...update }
+    if (saved || update) return { ...saved, ...update }
   }
   post('/chats/:id/file-preview', (data, id) => {
     const { index } = data
@@ -529,7 +525,9 @@ export function apply(ctx: Context, raw: unknown) {
     return preview
   })
   post('/chats/:id/tool-details', (data, id) => {
-    const { images, ...text } = toolDetails(data, id)
+    const details = toolDetails(chat(id).id, string(data.turn), string(data.item, 1024))
+    if (!details) throw new HttpError(404, 'UNKNOWN_TOOL_CALL', '找不到这次工具调用的详情')
+    const { images, ...text } = details
     return { ...text, imageCount: images?.files.length, omittedImages: images?.omitted || undefined }
   })
   function imageResponse(bytes: Uint8Array, type: string) {
@@ -548,13 +546,29 @@ export function apply(ctx: Context, raw: unknown) {
     if (!image) throw new HttpError(404, 'UNKNOWN_VIEWED_IMAGE', '图片不存在或无法预览')
     return imageResponse(image.bytes, image.type)
   })
-  post('/chats/:id/tool-image', (data, id) => {
+  post('/chats/:id/tool-image', async (data, id, signal) => {
     const { index } = data
-    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) invalid('请检查图片序号')
-    const image = toolDetails(data, id).images?.files[index]
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || 'path' in data) invalid('请检查图片序号')
+    const entry = chat(id)
+    const turn = string(data.turn)
+    const item = string(data.item, 1024)
+    const image = toolDetails(entry.id, turn, item)?.images?.files[index]
     const blobs = ctx.blobs
-    if (!image || !blobs?.has(image.id)) throw new HttpError(404, 'UNKNOWN_TOOL_IMAGE', '找不到这张工具图片')
-    return imageResponse(blobs.get(image.id), image.type)
+    if (image && blobs?.has(image.id)) return imageResponse(blobs.get(image.id), image.type)
+    // A generation can arrive as a provider reference instead of inline bytes.
+    // Only the native handle saved for this exact project turn may resolve it.
+    const current = providers.get(entry.provider)
+    if (index === 0 && !entry.channel && current?.owner === entry.owner && current.provider.generatedImage) {
+      const session = store.generationSession(entry.id, turn, item)
+      if (session) {
+        const source = await current.provider.generatedImage(project(entry.project).cwd, session, item, signal).catch(() => undefined)
+        const result = source && decodeImage(source)
+        if (result && !signal.aborted && store.generationSession(entry.id, turn, item) === session) {
+          return imageResponse(result.bytes, result.type)
+        }
+      }
+    }
+    throw new HttpError(404, 'UNKNOWN_TOOL_IMAGE', '找不到这张工具图片')
   })
   post('/chats/:id/workflow-image', (data, id) => {
     const { message, index } = data

@@ -81,7 +81,7 @@ export interface RuntimeMcp {
 export interface ToolDetails {
   arguments?: string
   result?: string
-  /** Inline raster image data URLs in output order. null marks an unsupported source. */
+  /** Inline raster data URLs or base64 in output order. null marks an unsupported source. */
   images?: (string | null)[]
 }
 
@@ -132,6 +132,8 @@ export interface Item {
     cwd?: string
     count?: number
     change?: 'add' | 'delete'
+    /** Wall clock time for the same generation across reconnects. */
+    startedAt?: number
   }
   exitCode?: number
 }
@@ -204,6 +206,8 @@ export interface AgentProvider {
   projectSessions?: boolean
   /** Supports editing a project turn by its saved native session. */
   projectEdits?: boolean
+  /** Read a generated image at a host-recorded project turn, never a client-supplied path. */
+  generatedImage?(cwd: string, session: string, item: string, signal: AbortSignal): Promise<string | undefined>
   canResume?(session: string): boolean
   /** New project chats and linked private chats. Workflow calls default to the first mode. */
   defaultChatMode?: string

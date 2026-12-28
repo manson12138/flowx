@@ -12,21 +12,29 @@ export function StandaloneActivity({ items: [item], turn, owner, history }) {
           icon(row.glyph, 16), h('span', { className: active ? 'ag-shimmer' : undefined }, row.label)))
 }
 
-export function ActivityGroup({ items, owner, pending, turn, history }) {
-  const [open, toggle] = useDisclosure()
+export function ActivityGroup({ items, owner, pending, turn, history, nextImage }) {
+  const [expanded, toggle] = useDisclosure(null)
   const running = turn.status === 'running'
   const rows = items.map(item => describeActivity(item, running, running && pending?.itemId === item.id))
+  const imageSkill = nextImage && rows.length === 1 && rows[0].imageSkill
+  const open = expanded ?? !!(!history && imageSkill)
   const heading = items[0].activityLabel
-  if (history && !heading && rows.length === 1) {
-    return h('div', { className: 'ag-history-group' }, h(Activity, { row: rows[0], turn }))
+  if ((history && !heading && rows.length === 1) || (imageSkill && turn.status === 'completed')) {
+    return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group' }, h(Activity, { row: rows[0], turn }))
   }
   const current = owner && rows.find(row => row.item === owner)
   const active = !!current && !pending
   const executing = active && current.active
   const { glyph, text: totals, failed } = groupSummary(rows)
-  const description = [failed && heading?.summary, totals, failed && failed + ' 项未成功'].filter(Boolean).join(' · ')
+  const description = imageSkill ? rows[0].label + rows[0].target
+    : [failed && heading?.summary, totals, failed && failed + ' 项未成功'].filter(Boolean).join(' · ')
   let text
-  if (!current) text = !failed && heading ? heading.past : totals
+  if (imageSkill) {
+    const stopped = nextImage.status !== 'completed' && !(running && nextImage.status === 'inProgress')
+    const goal = stopped ? heading?.summary : heading?.past
+    // Keep setup wording on the indented skill row only.
+    text = goal && !/技能|imagegen/i.test(goal) ? goal : nextImage.status === 'completed' ? '已制作图像' : '制作图像'
+  } else if (!current) text = !failed && heading ? heading.past : totals
   else if (pending) text = pending.questions ? '等待你的回答' : '等待批准'
   else if (failed && !executing) text = totals
   else if (turn.activityTitle || heading) text = turn.activityTitle || heading.summary

@@ -85,6 +85,26 @@ test('market indexes validate each line, repository addresses and relative paths
   assert.deepEqual(repositoryInput({ url: url + '/' }), { url, ref: '', dir: '' })
 })
 
+test('refresh repairs missing thumbnails at the same revision without losing cached images', async () => {
+  const { root, input, commit } = repository('market')
+  const repo = { ...defaultRepository, ...input }
+  const signal = new AbortController().signal
+  execFileSync('git', ['config', 'uploadpack.allowFilter', 'true'], { cwd: root })
+  writeFileSync(join(root, 'other/icon.png'), 'png')
+  commit([listing, { ...second, image: 'other/icon.png' },
+    { name: 'missing', dir: 'missing', image: 'missing.svg' }].map(item => JSON.stringify(item)).join('\n'))
+  const cached = await readCatalog(repo, signal)
+  assert.match(cached.plugins[0].image!, /^data:image\/svg/)
+  assert.equal(cached.plugins[1].image, 'data:image/png;base64,cG5n')
+  delete cached.plugins[1].image
+  const restored = await readCatalog(repo, signal, cached)
+  assert.equal(restored.revision, cached.revision)
+  assert.equal(restored.plugins[0].image, cached.plugins[0].image)
+  assert.equal(restored.plugins[1].image, 'data:image/png;base64,cG5n')
+  assert.equal(restored.plugins[2].image, undefined)
+  assert.equal(await readCatalog(repo, signal, restored), restored)
+})
+
 test('the default market reads the remote root index and requires the approved revision', async () => {
   const { input, commit, index } = repository()
   const repo = { ...defaultRepository, ...input }

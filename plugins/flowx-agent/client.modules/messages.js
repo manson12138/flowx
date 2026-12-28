@@ -2,13 +2,19 @@ import { createElement as h, memo, useCallback, useContext, useEffect, useLayout
 import { api, button, Copy, Reveal, icon, PreviewContext, previewImages, sentTime } from './ui.js'
 import { openRun, Origin } from './tasks.js'
 import { ActivityGroup, ImageGroup, StandaloneActivity } from './activity.js'
+import { describeActivity } from './activity-summary.js'
+import { GeneratedImages } from './generation.js'
 import { FileChanges } from './changes.js'
 import { RichText } from './markdown.js'
 import { UserMessage } from './user-message.js'
 
+function generation(item) {
+  return item?.type === 'activity' && item.action?.type === 'generate'
+}
+
 function activityGroup(item) {
-  if (item?.type !== 'activity') return null
-  if (['agent', 'compact', 'generate', 'retry', 'wait'].includes(item.action?.type)) return StandaloneActivity
+  if (item?.type !== 'activity' || generation(item)) return null
+  if (['agent', 'compact', 'retry', 'wait'].includes(item.action?.type)) return StandaloneActivity
   return !item.tool && item.action?.type === 'image' && item.status === 'completed' && !item.exitCode
     ? ImageGroup : ActivityGroup
 }
@@ -18,6 +24,8 @@ function groupActivities(turn, items, render, { owner, pending, history }) {
   const rows = []
   for (let i = 0; i < items.length;) {
     const item = items[i++]
+    // A generation separates tool groups but its gallery belongs to the reply.
+    if (generation(item)) continue
     const Group = activityGroup(item)
     if (!Group) {
       rows.push(render(item))
@@ -26,7 +34,7 @@ function groupActivities(turn, items, render, { owner, pending, history }) {
     const group = [item]
     while (Group !== StandaloneActivity && activityGroup(items[i]) === Group) group.push(items[i++])
     const current = group.includes(owner) ? owner : null
-    rows.push(h(Group, { key: item.id, items: group, turn, pending, history,
+    rows.push(h(Group, { key: item.id, items: group, turn, pending, history, nextImage: generation(items[i]) && items[i],
       owner: current && !pending ? group.findLast(entry => entry.status === 'inProgress') ?? current : current }))
   }
   return rows
@@ -46,10 +54,15 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
   const running = turn.status === 'running'
   const [startedLive] = useState(running || turn.status === 'queued')
   const last = turn.items.at(-1)
-  const final = turn.status === 'completed' && last?.type === 'message' && last.phase !== 'commentary' && last.text
+  const images = turn.items.filter(generation)
+  const tail = images.length ? turn.items.findLast(item => !generation(item)) : last
+  const reply = tail?.type === 'message' && tail.phase !== 'commentary' ? tail : null
+  const final = turn.status === 'completed' && reply?.text
   const changes = !running && turn.changes?.length ? h(FileChanges, { turn }) : null
-  const count = turn.items.filter(item => item.type === 'activity').length
-  const grouped = final && count > 0
+  const tools = turn.items.filter(item => item.type === 'activity' && !generation(item))
+  const count = tools.length
+  // Keep the standalone skill read and commentary visible on image replies.
+  const grouped = final && count > 0 && !(images.length && count === 1 && describeActivity(tools[0]).imageSkill)
   const total = '已执行 ' + count + ' 项操作'
   // The last tool group owns the status even between calls. Never append a
   // second row just because the next command hasn't arrived yet.
@@ -57,6 +70,15 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
     || (last?.type === 'activity' && last))
   const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
     : last?.phase === 'final_answer' ? '正在回复' : turn.activityTitle || '正在思考'
+  function message(item, outputs) {
+    const live = running && turn.live && item === last && !pending && !item?.questions?.length
+    return h('div', { key: outputs ? 'image-reply' : item.id, className: 'ag-message' },
+      item?.text && h(RichText, { text: item.text, onFrame: live ? followTail : undefined }),
+      outputs,
+      final && item === reply && changes,
+      final && item === reply && h('div', { className: latest ? 'ag-reply-actions latest' : 'ag-reply-actions' },
+        h(Copy, { text: item.text }), sentTime(item.sentAt ?? lastMessageAt)))
+  }
   function render(item) {
     if (item.type === 'user') return h(UserMessage, { key: item.id, message: item, images: turn.input.followupImages?.[item.id] })
     if (pending?.async && pending.itemId === item.id) return null
@@ -66,21 +88,16 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
     }
     if (!item.text) return null
     if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
-    const live = running && turn.live && item === last && !pending && !item.questions?.length
-    return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text, onFrame: live ? followTail : undefined }),
-      final && item === last && changes,
-      final && item === last && h('div', { className: latest ? 'ag-reply-actions latest' : 'ag-reply-actions' },
-        h(Copy, { text: item.text }), sentTime(item.sentAt ?? lastMessageAt)))
+    return message(item)
   }
   // Keep the same grid around live work until it finishes closing. User
-  // messages, cards and the reply stay in place outside those grids.
+  // messages, generated images, cards and the reply stay outside those grids.
   const rows = []
   const items = turn.items
   let start = 0
   for (let i = 0; i <= items.length; i++) {
     const item = items[i]
-    if (item && item.type !== 'card' && item.type !== 'user' &&
-        !(item === last && item.type === 'message' && item.phase !== 'commentary')) continue
+    if (item && item.type !== 'card' && item.type !== 'user' && item !== reply) continue
     if (start < i) {
       const first = start
       // A click during the automatic close must start a fresh track at zero.
@@ -90,12 +107,16 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
       if (grouped) rows.push(h(Reveal, { key: 'history-' + id, open: expanded }, () =>
         h('div', { className: 'ag-process' }, groupActivities(turn, items.slice(first, i), render, { history: true }))))
       if (!grouped || startedLive) rows.push(h(Reveal, { key: 'work-' + id, live: !grouped, open: !grouped }, () =>
-        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render, { owner, pending }))))
+        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render,
+          { owner, pending }))))
     }
-    if (item) rows.push(render(item))
+    if (item && !(images.length && item === reply)) rows.push(render(item))
     start = i + 1
   }
-  return h('article', null,
+  // Image events can precede more commentary and the answer. Keep their
+  // keyed previews mounted in the answer slot as its text streams in.
+  if (images.length) rows.push(message(reply, h(GeneratedImages, { items: images, turn, followTail })))
+  return h('article', { className: images.length ? 'ag-image-turn' : undefined },
     task && h(Origin, { shell, task }),
     turn.input.source && h('small', { className: 'ag-origin' }, '来自' + turn.input.source),
     turn.input.localOnly && h('small', { className: 'ag-origin' }, '本轮回复仅在 Flowx 显示'),
@@ -104,11 +125,12 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
     h(UserMessage, { message: turn.input, images: turn.input.images,
       sentAt: turn.input.sentAt ?? task?.created ?? startedAt, edit: edit && (() => edit(turn.id)), editor }),
     grouped && button('查看工作过程', () => toggle(!expanded),
-      [Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total, icon('down', 13)],
+      [h('span', null, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
       { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded }),
     rows,
     !final && changes,
-    running && !owner && h('div', { className: 'ag-working', role: 'status' },
+    running && !owner && (pending || !images.some(item => item.status === 'inProgress')) &&
+    h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && h('small', null, '已停止'),
     turn.error && h('div', { className: 'ag-error' }, turn.error,
@@ -237,7 +259,7 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
       shell, connected, restoreText, cardView,
       startedAt: times.get('input-' + turn.id), lastMessageAt: times.get('reply-' + turn.id),
       edit: editable && editingIndex < 0 ? beginEdit : undefined, editor,
-      followTail: turn.status === 'running' ? followTail : undefined,
+      followTail: turn.status === 'running' || turn.items.some(generation) ? followTail : undefined,
       task: tasks?.find(task => task.turn === turn.id) || turn.task }))
     appendMessages(turn.id)
   }

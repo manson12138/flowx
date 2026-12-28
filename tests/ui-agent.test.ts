@@ -666,6 +666,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('.ag-activity-row.active')!.click()
   assert.equal((await wait('.ag-panel header')).textContent, 'Shell')
   assert.equal(find('.ag-command')!.textContent, '$ pnpm test')
+  assert.notEqual(window.getComputedStyle(find('.ag-command .ag-prompt')!).display, 'grid')
   assert.equal(find('.ag-output pre')!.textContent, 'first')
   const request = { id: 'req', kind: 'command', title: '允许 Codex 运行此命令吗？', reason: '测试', detail: activity.text }
   stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ ...request, sessionHint: '运行相同命令' }] })
@@ -754,6 +755,16 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.notEqual(window.getComputedStyle(scroller).scrollbarGutter, 'stable')
   assert.equal(steps.textContent, '用时 11分钟 32秒')
   assert.equal(steps.title, '已执行 3 项操作')
+  // WebKit skips painting selection gaps inside grid items. Keep both the
+  // transcript and the bubble in a grid, with only the controls excluded.
+  assert.equal(window.getComputedStyle(feed).display, 'grid')
+  assert.equal(window.getComputedStyle(find('.ag-user')!.parentElement!).display, 'grid')
+  for (const selector of ['.ag-user-actions', '.ag-steps', '.ag-reply-actions']) {
+    assert.equal(window.getComputedStyle(find(selector)!).userSelect, 'none', selector)
+  }
+  for (const selector of ['.ag-user', '.ag-md p', '.ag-md td code']) {
+    assert.notEqual(window.getComputedStyle(find(selector)!).userSelect, 'none', selector)
+  }
   assert.ok(find('.ag-live-work') === work)
   assert.equal(liveTrack.hasAttribute('inert'), true)
   assert.equal(liveTrack.classList.contains('expanded'), false)

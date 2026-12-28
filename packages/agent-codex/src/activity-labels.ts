@@ -67,23 +67,26 @@ export function activityLabels(generate: GenerateLabel, parent: AbortSignal, app
 
   function schedule() {
     if (signal.aborted || !group || group.requested || busy || timer || !remaining) return
-    timer = setTimeout(async () => {
-      timer = undefined
-      if (signal.aborted || !group) return
-      const { id, tools } = group
-      group.requested = true
-      remaining--
-      busy = true
-      try {
-        const input = JSON.stringify({ context, tools: [...tools], locale: 'zh-CN' })
-        const label = parseLabel(await generate(input, signal))
-        if (!signal.aborted && label) apply(id, label)
-      } catch { /* Tool progress remains usable without a generated heading. */ }
-      finally {
-        busy = false
-        schedule()
-      }
-    }, 200)
+    timer = setTimeout(request, 200)
+  }
+
+  async function request() {
+    clearTimeout(timer)
+    timer = undefined
+    if (signal.aborted || !group) return
+    const { id, tools } = group
+    group.requested = true
+    remaining--
+    busy = true
+    try {
+      const input = JSON.stringify({ context, tools: [...tools], locale: 'zh-CN' })
+      const label = parseLabel(await generate(input, signal))
+      if (!signal.aborted && label) apply(id, label)
+    } catch { /* Tool progress remains usable without a generated heading. */ }
+    finally {
+      busy = false
+      schedule()
+    }
   }
 
   function reset() {
@@ -94,6 +97,8 @@ export function activityLabels(generate: GenerateLabel, parent: AbortSignal, app
   }
   return {
     observe(item: Item, previous?: Item) {
+      // Flush a fast skill read before the image starts a separate block.
+      if (item.action?.type === 'generate' && timer && group?.tools.has('imageGeneration')) void request()
       if (item.type !== 'activity' || ['agent', 'image', 'compact', 'wait', 'generate', 'retry'].includes(item.action?.type ?? '')) {
         reset()
         if (item.phase === 'commentary' && item.status === 'completed' && !item.questions?.length) {
@@ -105,7 +110,8 @@ export function activityLabels(generate: GenerateLabel, parent: AbortSignal, app
       // Use only the action category. No command lines, file paths, tool arguments or output.
       group ??= { id: item.id, tools: new Set(), requested: false }
       if (group.tools.size >= 3 || (!item.action && item.tool?.name !== item.text)) return
-      group.tools.add(item.action?.type ?? 'tool')
+      const imageSkill = item.action?.type === 'read' && /(?:^|\/)imagegen\/SKILL\.md$/i.test(item.action.path ?? '')
+      group.tools.add(imageSkill ? 'imageGeneration' : item.action?.type ?? 'tool')
       schedule()
     },
     reset,

@@ -11,7 +11,7 @@ type ReadCatalog = (repo: Repository, signal: AbortSignal, previous?: Catalog) =
 
 export class MarketUpdates {
   private readonly indexes = new Map<string, {
-    revision: string; source: Catalog['source']; entries: Map<string, Candidate>; owners: Map<string, string>
+    revision: string; source: Catalog['source']; imageCount: number; entries: Map<string, Candidate>; owners: Map<string, string>
   }>()
   private readonly pending = new Map<string, { controller: AbortController; done: PromiseWithResolvers<void> }>()
   private readonly queue: Repository[] = []
@@ -55,7 +55,8 @@ export class MarketUpdates {
         ...(platforms && { platforms, platformError: platformError(platforms) }) })
       if (owner) owners.set(name, owner)
     }
-    this.indexes.set(repository.id, { revision, source, entries, owners })
+    const imageCount = plugins.filter(item => item.image).length
+    this.indexes.set(repository.id, { revision, source, imageCount, entries, owners })
   }
 
   private restore(id: string) {
@@ -135,7 +136,7 @@ export class MarketUpdates {
       if (!this.indexes.has(repository.id)) this.restore(repository.id)
       const index = this.indexes.get(repository.id)
       const updateFrom: Record<string, string> = {}
-      const state = { repository, revision: index?.revision, checking: this.pending.has(repository.id), updateFrom }
+      const state = { repository, revision: index?.revision, imageCount: index?.imageCount, checking: this.pending.has(repository.id), updateFrom }
       if (!index) return state
       let count = 0
       for (const [name, current] of installed) {

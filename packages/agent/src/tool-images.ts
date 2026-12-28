@@ -54,13 +54,13 @@ export async function viewedImage(item: Item | undefined, signal: AbortSignal) {
 }
 
 // Only accept inline raster output. Never resolve tool-provided URLs or file paths.
-function decode(source: string) {
+export function decodeImage(source: string) {
   if (source.length > Math.ceil(maxBytes / 3) * 4 + 32) return
-  const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(source)
+  const match = /^(?:data:(image\/(?:png|jpeg|gif|webp));base64,)?([a-z0-9+/]+={0,2})$/i.exec(source)
   if (!match || match[2].length % 4 === 1) return
-  const type = match[1].toLowerCase()
   const bytes = Buffer.from(match[2], 'base64')
-  if (bytes.length < 12 || bytes.length > maxBytes || rasterType(bytes) !== type) return
+  const type = rasterType(bytes)
+  if (!type || bytes.length < 12 || bytes.length > maxBytes || (match[1] && match[1].toLowerCase() !== type)) return
   return { type, bytes }
 }
 
@@ -70,7 +70,7 @@ export function storeDetails({ images, ...text }: ToolDetails, blobs?: BlobStore
   let remaining = 16 * 1024 * 1024
   if (blobs) {
     for (const source of images.slice(0, 6)) {
-      const image = source && decode(source)
+      const image = source && decodeImage(source)
       if (!image || image.bytes.length > remaining) continue
       try {
         const { id } = blobs.put(image.bytes)

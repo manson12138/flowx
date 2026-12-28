@@ -353,6 +353,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         WHERE t.chat=? AND t.id=? AND i.value->>'id'=? AND i.value->>'type'='activity'`).get(chat, turn, item)
       if (row) return JSON.parse(String(row.value))
     },
+    generationSession(chat: string, turn: string, item: string) {
+      const row = db.prepare(`SELECT s.session FROM agent_current_turns t JOIN agent_turn_sessions s ON s.turn=t.id,
+        json_each(t.items) i WHERE t.chat=? AND t.id=? AND i.value->>'id'=? AND i.value->>'type'='activity'
+        AND i.value->>'$.action.type'='generate' AND i.value->>'status'='completed'`).get(chat, turn, item)
+      if (row) return String(row.session)
+    },
     toolDetails(chat: string, turn: string, item: string): StoredDetails | undefined {
       const row = db.prepare(`SELECT d.arguments,d.result,i.images FROM agent_tool_details d JOIN agent_current_turns t ON t.id=d.turn
         LEFT JOIN agent_tool_images i ON i.turn=d.turn AND i.item=d.item

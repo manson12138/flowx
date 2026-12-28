@@ -273,12 +273,12 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           // Completion can repeat the final delta. Keep the time of the last text change.
           if (item.type === 'message') item = { ...item, sentAt: changed ? messageAt : previous?.sentAt }
         }
+        if (details && (item.tool || item.action?.type === 'generate' && item.status === 'completed')) {
+          pendingDetails.set(item.id, { ...pendingDetails.get(item.id), ...storeDetails(details, blobs()) })
+        }
         if (item.tool) {
-          let detailsVersion = previous?.tool?.detailsVersion
-          if (details) {
-            pendingDetails.set(item.id, { ...pendingDetails.get(item.id), ...storeDetails(details, blobs()) })
-            detailsVersion = (detailsVersion ?? 0) + 1
-          }
+          const version = previous?.tool?.detailsVersion
+          const detailsVersion = details ? (version ?? 0) + 1 : version
           item = { ...item, tool: { ...item.tool, detailsVersion } }
         }
         items.set(item.id, item)

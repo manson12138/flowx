@@ -40,13 +40,13 @@ export function apply(ctx) {
   }
 
   // Requests belong to the plugin, so remounting a view can reuse a pending read.
-  function cachedCatalog({ repository: { id }, revision }, apiRequest) {
+  function cachedCatalog({ repository: { id }, revision, imageCount }, apiRequest) {
     if (!revision) return
     const previous = catalogs.get(id)
-    if (previous?.revision === revision) return previous
-    const entry = { revision, result: previous?.result }
+    if (previous?.revision === revision && previous.imageCount === imageCount) return previous
+    const entry = { revision, imageCount, result: previous?.result }
     catalogs.set(id, entry)
-    if (entry.result?.revision === revision) return entry
+    if (entry.result?.revision === revision && entry.result.plugins.filter(item => item.image).length === imageCount) return entry
     apiRequest(base + '/' + id + '/plugins', { signal: lifetime.signal })
       .then(result => { entry.result = result }, error => { entry.error = error.message })
       .finally(() => {
@@ -382,8 +382,9 @@ export function apply(ctx) {
       if (showingUpdates) {
         // The badge summary omits thumbnails and owners. Use only the matching revision.
         updateListings.clear()
-        const repos = new Map(summary.plugins.map(item => [item.repository.id, item]))
-        for (const item of repos.values()) {
+        const repos = new Set(summary.plugins.map(item => item.repository.id))
+        for (const item of summary.catalogs) {
+          if (!repos.has(item.repository.id)) continue
           const result = cachedCatalog(item, apiRequest)?.result
           if (result?.revision !== item.revision) continue
           for (const plugin of result.plugins) {
@@ -448,7 +449,7 @@ export function apply(ctx) {
         })
         if (signal.aborted) return
         selected = result.repository.id
-        catalogs.set(selected, { revision: result.revision, result })
+        catalogs.set(selected, { revision: result.revision, imageCount: result.plugins.filter(item => item.image).length, result })
         await refreshUpdates()
         form.reset()
         form.hidden = true

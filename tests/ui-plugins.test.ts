@@ -1675,13 +1675,13 @@ test('the marketplace switches Git sources, filters listings and opens installed
 test('market owner links follow the listing revision and keep focus when plugin metadata updates', async t => {
   const start = setupClient(t)
   const repository = { id: 'flowx', url: 'file:///demo' }
-  const catalog = { repository, revision: 'a', updateFrom: {} }
+  const catalog = { repository, revision: 'a', imageCount: 0, updateFrom: {} }
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/plugins') return Response.json({ plugins: [] })
     if (url === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {}, catalogs: [catalog] })
     if (url.endsWith('/flowx/plugins')) return Response.json({
       ...catalog, plugins: [{
-        name: 'demo', description: catalog.revision, maintainers: [12345678],
+        name: 'demo', image: catalog.imageCount ? 'https://example.org/demo.png' : undefined, description: catalog.revision, maintainers: [12345678],
         owner: ({ a: 'first-owner', b: 'demo-user', c: 'demo-user', official: 'WWOG' } as Record<string, string>)[catalog.revision],
       }],
     })
@@ -1699,6 +1699,10 @@ test('market owner links follow the listing revision and keep focus when plugin 
   assert.match(panel.textContent, /所有者.*GitHub.*@first-owner/)
   assert.doesNotMatch(panel.textContent, /12345678/)
   assert.equal(panel.querySelector('a')?.href, 'https://github.com/first-owner')
+  catalog.imageCount = 1
+  refresh('a')
+  await waitFor(() => tile.querySelector('.fx-market-icon img'), 'repaired icon at same revision')
+  assert.equal(panel.hidden, false)
   refresh('b')
   await waitFor(() => panel.querySelector('p')?.textContent === 'b', 'new owner')
   const link = panel.querySelector('a')!

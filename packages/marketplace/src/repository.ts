@@ -18,6 +18,7 @@ export interface Snapshot {
   revision: string
   plugins: Listing[]
   source: 'git'
+  prefetchImages(paths: string[]): Promise<void>
   readImage(path: string): Promise<Buffer>
   pluginDirectory(dir: string): Promise<string>
 }
@@ -32,6 +33,18 @@ async function gitSnapshot(repo: Repository, root: string, signal: AbortSignal):
     return result.stdout
   }
   const read = (path: string, limit: number) => git(['cat-file', 'blob', 'HEAD:' + posix.join(repo.dir, path)], limit)
+  async function prefetchImages(paths: string[]) {
+    // Partial clones otherwise open a separate network connection per cat-file.
+    const files = paths.map(path => posix.join(repo.dir, path))
+    const tree = await git(['ls-tree', '-z', 'HEAD', '--', ...files])
+    const ids = tree.toString().split('\0').flatMap(line => {
+      const match = /^100[0-7]{3} blob ([a-f0-9]+)\t/.exec(line)
+      return match ? [match[1]] : []
+    })
+    // Advertising HEAD as a common commit would let the server omit its missing blobs.
+    if (ids.length) await git(['-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '--quiet',
+      '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--filter=blob:none', 'origin', ...new Set(ids)])
+  }
   let revision
   try {
     await git(['clone', '--quiet', '--depth=1', '--no-checkout', '--filter=blob:none',
@@ -70,7 +83,7 @@ async function gitSnapshot(repo: Repository, root: string, signal: AbortSignal):
   } catch {
     throw new HttpError(400, 'MARKET_INDEX_MISSING', '无法读取市场目录中的 index.jsonl，请检查路径和文件大小（上限 1 MiB）')
   }
-  return { revision, plugins: parseIndex(index.toString()), source: 'git', readImage: path => read(path, imageLimit), pluginDirectory }
+  return { revision, plugins: parseIndex(index.toString()), source: 'git', prefetchImages, readImage: path => read(path, imageLimit), pluginDirectory }
 }
 
 export async function withRepository<T>(
@@ -101,30 +114,52 @@ export async function withRepository<T>(
 export type Catalog = Pick<Snapshot, 'source' | 'revision' | 'plugins'> & { repository: Repository }
 
 export function catalog(repo: Repository, signal: AbortSignal, previous?: Catalog): Promise<Catalog> {
-  return withRepository(repo, signal, undefined, async snapshot => {
-    if (previous?.revision === snapshot.revision) return previous
-    return snapshotCatalog(repo, snapshot, signal)
-  })
+  return withRepository(repo, signal, undefined, snapshot =>
+    snapshotCatalog(repo, snapshot, signal, previous?.revision === snapshot.revision ? previous : undefined))
 }
 
-export async function snapshotCatalog(repo: Repository, snapshot: Snapshot, signal: AbortSignal): Promise<Catalog> {
+export async function snapshotCatalog(repo: Repository, snapshot: Snapshot, signal: AbortSignal, previous?: Catalog): Promise<Catalog> {
   let budget = 4 * 1024 * 1024
-  for (const plugin of snapshot.plugins) {
+  const pending = []
+  for (const [i, plugin] of snapshot.plugins.entries()) {
     if (!plugin.image || plugin.image.startsWith('https://')) continue
     const path = plugin.image
     const type = imageTypes.get(extname(path).toLowerCase())
     delete plugin.image
-    if (!type || !budget) continue
-    try {
-      const bytes = await snapshot.readImage(path)
-      if (bytes.length <= budget) {
-        plugin.image = 'data:' + type + ';base64,' + bytes.toString('base64')
-        budget -= bytes.length
+    if (!type) continue
+    // The same Git revision fixes both index order and image contents.
+    const cached = previous?.plugins[i]?.image
+    if (cached) {
+      plugin.image = cached
+      budget -= Buffer.byteLength(cached.slice(cached.indexOf(',') + 1), 'base64')
+    } else pending.push({ plugin, path, type })
+  }
+  let added = false
+  for (let i = 0; i < pending.length && budget > 0; i += 32) {
+    const batch = pending.slice(i, i + 32)
+    if (batch.length > 1) {
+      try {
+        await snapshot.prefetchImages(batch.map(item => item.path))
+      } catch {
+        // Fall back to individual reads on servers that reject object IDs.
+        signal.throwIfAborted()
       }
-    } catch {
-      // An unavailable thumbnail should not hide a usable plugin.
-      signal.throwIfAborted()
+    }
+    for (const { plugin, path, type } of batch) {
+      if (!budget) break
+      try {
+        const bytes = await snapshot.readImage(path)
+        if (bytes.length && bytes.length <= budget) {
+          plugin.image = 'data:' + type + ';base64,' + bytes.toString('base64')
+          budget -= bytes.length
+          added = true
+        }
+      } catch {
+        // An unavailable thumbnail should not hide a usable plugin.
+        signal.throwIfAborted()
+      }
     }
   }
+  if (previous && !added) return previous
   return { repository: repo, revision: snapshot.revision, source: snapshot.source, plugins: snapshot.plugins }
 }

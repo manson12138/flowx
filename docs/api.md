@@ -134,7 +134,7 @@
 | POST | `/api/marketplace/repositories/:id/update` | 提交 `{ name, revision, updateFrom, fingerprint }`。只接受版本更高的同名安装副本，返回格式同安装 |
 | POST | `/api/marketplace/repositories/:id/install` | 提交 `{ name, revision, fingerprint? }`。成功返回 `{ ok, plugin, installedDir, restartRequired, hotReloaded }`。仓库更新或同名冲突返回 409 |
 
-主机就绪后异步刷新各仓库索引。客户端在连接或重连 `/flowx/client-events` 时读取更新摘要，收到 `invalidate` 事件且 `key` 为 `marketplace` 时重新读取。`catalogs` 按配置顺序列出 `{ repository, revision?, checking, updateFrom }`，无缓存时省略 `revision`。`updateFrom` 以可更新的插件名为键，值为本地版本。刷新失败时沿用上次成功的列表和 revision。客户端可在 revision 变化时重新读取当前仓库的列表。
+主机就绪后异步刷新各仓库索引。客户端在连接或重连 `/flowx/client-events` 时读取更新摘要，收到 `invalidate` 事件且 `key` 为 `marketplace` 时重新读取。`catalogs` 按配置顺序列出 `{ repository, revision?, imageCount?, checking, updateFrom }`，`imageCount` 为带图标的条目数，无缓存时省略 `revision` 和 `imageCount`。`updateFrom` 以可更新的插件名为键，值为本地版本。刷新失败时沿用上次成功的列表和 revision。客户端在 revision 或 imageCount 变化时重新读取当前仓库的列表。
 
 更新列表 `plugins` 按插件名排序，同名取最高版本，版本相等时按仓库配置顺序选取。每项包含 `name`、`title?`、`description`、`types?`、`updateFrom`、`version`、`repository`、`revision`、`source`。跨市场更新按仓库分组预览，在一次审批中展示所有成功的预览及其来源，再按原仓库和 revision 分组提交更新。
 
@@ -206,7 +206,7 @@
 | POST | `/api/agent/chats/:id/file-preview` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和 `turn.changes` 中从零开始的序号 `index`。该列表每项包含 `path`、`added`、`removed`。预览返回 `lines`，每行为 `[符号, 行号, 文本]`（符号为加号、减号或空格），省略段为 `["gap", 行数]`。超过行数上限时有 `truncated: true`。序号格式无效返回 400，记录不存在或不属于该会话时返回 404 |
 | POST | `/api/agent/chats/:id/tool-details` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和调用 ID `item`，返回该调用已有的 `arguments` 和 `result` 文本。有图片时附上已存张数 `imageCount`，有未保存的图片时附上 `omittedImages`。会话、轮次、调用不匹配或未记录详情时返回 404。展开的操作收到新的 `tool.detailsVersion` 后重新读取 |
 | POST | `/api/agent/chats/:id/workflow-image` | 需 `X-Flowx-Agent: 1`。传入工作流消息的数字 ID `message` 和从零开始的图片序号 `index`。只返回当前会话中该条消息的本机图片，找不到返回 404 |
-| POST | `/api/agent/chats/:id/tool-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和已保存图片的从零开始的序号 `index`，按原图格式返回二进制，带 `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。序号格式无效返回 400，图片不存在或不属于该会话及调用时返回 404 |
+| POST | `/api/agent/chats/:id/tool-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和从零开始的图片序号 `index`。生成的图片用 `index: 0`，本地缺图时可按原项目轮次向提供者读取。按原图格式返回二进制，带 `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。传入路径或序号格式无效返回 400，图片不存在或不属于该会话及调用时返回 404 |
 | POST | `/api/agent/chats/:id/viewed-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和 `index: 0`，按成功的查看图片记录读取当前本机图片。返回原图二进制，禁止缓存和类型嗅探。传入路径或其他序号返回 400，记录不匹配或文件不可预览返回 404 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |

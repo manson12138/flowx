@@ -1,10 +1,11 @@
 import type { PluginStorage } from '@flowx/kernel'
+import { platformError } from '@flowx/host'
 import { isNewer } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { defaultRepository, marketOwner, type Listing, type Repository } from './catalog.ts'
 import type { Catalog } from './repository.ts'
 
-type Candidate = Pick<Listing, 'name' | 'title' | 'description' | 'types' | 'version'>
+type Candidate = Pick<Listing, 'name' | 'title' | 'description' | 'types' | 'version' | 'platforms'> & { platformError?: string }
 type Update = Candidate & Pick<Catalog, 'revision' | 'source' | 'repository'> & { version: string; updateFrom: string }
 type ReadCatalog = (repo: Repository, signal: AbortSignal, previous?: Catalog) => Promise<Catalog>
 
@@ -49,8 +50,9 @@ export class MarketUpdates {
   private index({ repository, revision, source, plugins }: Catalog) {
     const entries = new Map<string, Candidate>()
     const owners = new Map<string, string>()
-    for (const { name, version, title, description, types, owner } of plugins) {
-      entries.set(name, { name, version, title, description, types })
+    for (const { name, version, title, description, types, owner, platforms } of plugins) {
+      entries.set(name, { name, version, title, description, types,
+        ...(platforms && { platforms, platformError: platformError(platforms) }) })
       if (owner) owners.set(name, owner)
     }
     this.indexes.set(repository.id, { revision, source, entries, owners })
@@ -144,7 +146,7 @@ export class MarketUpdates {
           if (!owners.has(name)) owners.set(name, owner)
           else if (owners.get(name) !== owner) owners.set(name, undefined)
         }
-        if (!item?.version || !isNewer(item.version, current)) continue
+        if (!item?.version || item.platformError || !isNewer(item.version, current)) continue
         updateFrom[name] = current
         count++
         const best = newest.get(name)

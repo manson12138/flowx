@@ -50,7 +50,8 @@ test('market cards stay visible in collapsed Agent replies and install only the 
       catalogReads.push('custom')
       await firstRead.promise
       return Response.json({ revision, plugins: [{ name: 'other', image: remoteIcon },
-        { name, image: revision === 'cached' ? localIcon : remoteIcon }] })
+        { name, image: revision === 'cached' ? localIcon : remoteIcon,
+          platformError: revision === 'restricted' ? '仅支持 linux-x64' : undefined }] })
     }
     if (path === '/api/marketplace/repositories/flowx/plugins') {
       catalogReads.push('flowx')
@@ -151,6 +152,12 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   refresh()
   await waitFor(() => find('.fx-market-card button').textContent === '安装')
   assert.equal(thread.scrollTop, 134)
+  revision = 'restricted'
+  kernel.emit('invalidate', 'marketplace')
+  await waitFor(() => find('.fx-market-card button').textContent === '不兼容')
+  assert.match(find('.fx-market-card').textContent!, /linux-x64/)
+  find('.fx-market-card button').click()
+  assert.equal(previews, 4)
   removed = true
   kernel.emit('invalidate', 'marketplace')
   await waitFor(() => find('.fx-market-card button').textContent === '不可用')

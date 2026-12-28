@@ -41,11 +41,21 @@ export function renderWarnings(warnings) {
   return errors
 }
 
-function refreshInspectorWarnings(app, node) {
+// A draft hides outdated host diagnostics until the new check arrives. Keep the
+// fields below them in place, including when an edit rebuilds the whole panel.
+export function reserveWarningSpace(state, previous, slot) {
+  if (!previous || !slot || !state.workflow.check?.issues.some(issue => issue.nodeId === state.selectedNodeId)) return
+  const height = previous.getBoundingClientRect().height
+  if (height) Object.assign(slot.style, { display: 'block', minHeight: height + 'px' })
+}
+
+function refreshInspectorWarnings(app, node, checked = false) {
   if (node.id !== app.state.selectedNodeId) return
   const slot = app.rootEl.querySelector('[data-node-warnings]')
   if (!slot) return
   const warnings = nodeWarnings(app.state, node)
+  if (checked || warnings.length) Object.assign(slot.style, { display: '', minHeight: '' })
+  else if (slot.firstChild) reserveWarningSpace(app.state, slot, slot)
   slot.replaceChildren(...(warnings.length ? [renderWarnings(warnings)] : []))
 }
 
@@ -100,7 +110,7 @@ export function renderNodeCard(state, node, options = {}) {
       },
     },
     nodeHeading(state, node, historyMode),
-    historyMode ? null : h('div', { class: 'fx-node-config', text: configSummary(node) }),
+    historyMode ? null : h('div', { class: 'fx-node-config', text: configSummary(node, state) }),
   )
   if (historyMode) {
     card.appendChild(
@@ -214,10 +224,22 @@ export function refreshNodeCard(app, nodeId) {
   const config = el.querySelector('.fx-node-config')
   if (config) {
     el.querySelector('.fx-terminal')?.remove()
-    config.textContent = configSummary(node)
+    config.textContent = configSummary(node, state)
     updateNodeErrors(state, el, node)
     refreshInspectorWarnings(app, node)
     drawEdges(app)
+  }
+}
+
+// Optional views may start after the first graph has rendered.
+export function refreshNodeSummaries(app) {
+  const { state, rootEl } = app
+  if (!rootEl || state.history.open || !state.draft) return
+  const nodes = new Map(state.draft.nodes.map(node => [node.id, node]))
+  for (const card of rootEl.querySelectorAll('.fx-node')) {
+    const node = nodes.get(card.dataset.nodeId)
+    const config = card.querySelector('.fx-node-config')
+    if (config && node) config.textContent = configSummary(node, state)
   }
 }
 
@@ -233,9 +255,11 @@ export function refreshCatalogCards(app, { checksOnly = false } = {}) {
       card.querySelector('.fx-node-origin')?.remove()
       card.querySelector('.fx-node-desc')?.remove()
       card.querySelector('.fx-node-head').replaceWith(...nodeHeading(state, node, false))
+      const config = card.querySelector('.fx-node-config')
+      if (config) config.textContent = configSummary(node, state)
     }
     updateNodeErrors(state, card, node)
-    refreshInspectorWarnings(app, node)
+    refreshInspectorWarnings(app, node, true)
   }
   drawEdges(app)
 }

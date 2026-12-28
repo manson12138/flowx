@@ -1,15 +1,15 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { device, type GitHub } from '../packages/app-github/src/index.ts'
 import { defaultRepository } from '../packages/marketplace/src/catalog.ts'
 import { delisting } from '../packages/marketplace/src/delisting.ts'
 import { HttpError } from '../packages/server/src/index.ts'
-import { listingPath, review, type Submission } from '../packages/marketplace/src/github.ts'
-import { blobId, inspectFiles, publication } from '../packages/marketplace/src/publication.ts'
+import { review, type Submission } from '../packages/marketplace/src/github.ts'
+import { blobId, inspectFiles, publication, submissionCopy } from '../packages/marketplace/src/publication.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 import { makeTempDir, sleep, waitFor } from './helpers.ts'
 
@@ -17,7 +17,7 @@ const github = '/api/apps/github/'
 const base = '/api/marketplace/submissions'
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
 const indexPath = 'index.jsonl'
-const listing = listingPath('demo')
+const listing = 'listings/demo.json'
 const manifest = { version: '1.0.0', name: 'demo', entry: './index.mjs' }
 const fields = { title: '测试', description: '简介', types: ['页面'], notes: '首次发布', image: '' }
 const auth = { access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 28800, scope: 'public_repo' }
@@ -95,7 +95,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   let files: any[] = []
   const account = { id: 123, login: 'author' }
   let published: any[] = []
-  let index = Buffer.from('')
+  const index = Buffer.from('stale generated listing')
   const pull = () => ({ number: 8 + creates, user: { id: 123 }, head: { ref: branch, sha: head, repo: { owner: { id: 123 } } },
     state: merged ? 'closed' : 'open', merged, mergeable: !conflict, base: { repo: { full_name: 'wwog/flowx-marketplace' }, ref: 'main' } })
   const missing = () => new Response('', { status: 404 })
@@ -110,7 +110,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
       ...(index.length ? [{ path: listing, mode: '100644', sha: blobId(index), size: index.length }] : []),
       ...published.map(f => ({ ...f, sha: blobId(Buffer.from(f.content)), size: Buffer.byteLength(f.content) })),
     ] })
-    if (path === repo + '/git/blobs/' + blobId(index)) return ok({ content: index.toString('base64') })
+    if (path === repo + '/git/blobs/' + blobId(index)) assert.fail('Do not read generated listings')
     const original = published.find(f => path === repo + '/git/blobs/' + blobId(Buffer.from(f.content)))
     if (original) return ok({ content: Buffer.from(original.content).toString('base64') })
     if (path === repo + '/pulls' && method === 'GET') return ok(creates && branch ? [pull()] : [])
@@ -122,7 +122,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     if (path === own + '/git/trees') {
       assert.equal(body.base_tree, 'root')
       files = body.tree
-      assert.ok(files.every(f => f.path === listing || f.path.startsWith('demo/')))
+      assert.ok(files.every(f => f.path.startsWith('demo/')))
       return ok({ sha: blobId(Buffer.from(JSON.stringify(files))) })
     }
     if (path === own + '/git/commits/' + head) return ok({ tree: { sha: tree } })
@@ -159,10 +159,22 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     assert.ok(!JSON.stringify(result).includes('private-'))
     return result
   }
-  const input = { ...fields, source: 'dev:demo' }
+  const input = { ...fields, source: 'dev:demo', platforms: ['macos-arm64', 'linux-x64'] }
+  const info = await request(base + '/inspect', { source: 'folder', files: [
+    { path: 'plugin.json', contentBase64: Buffer.from(JSON.stringify({ ...manifest, description: '源码简介',
+      marketplace: { title: '源码标题', types: ['源码分类'], image: 'media/logo.png', owner: 'ignored', maintainers: [777] },
+    })).toString('base64') },
+    { path: 'index.mjs', contentBase64: 'Cg==' }, { path: 'media/logo.png', contentBase64: 'eA==' },
+  ] })
+  assert.equal(info.title, '源码标题')
+  assert.equal(info.description, '源码简介')
+  assert.equal(info.image, 'media/logo.png')
+  assert.deepEqual(info.types, ['源码分类'])
+  assert.equal(info.owner, undefined)
+  await request(base + '/draft', { ...input, platforms: ['invalid'] }, 400)
   assert.equal((await h.url(base + '/draft', { method: 'POST', body: input })).status, 403)
   await request(base + '/draft', input)
-  assert.equal((await request(base)).drafts.length, 1)
+  assert.deepEqual((await request(base)).drafts[0].fields.platforms, input.platforms)
   await request(base + '/preview', input, 401)
   const connected = async () => (await request('/api/marketplace/updates')).githubConnected
   assert.equal(await connected(), false)
@@ -179,6 +191,14 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   const preview = () => request(base + '/preview', input)
   const submit = async (status = 200) => request(base + '/submit', { ...input, confirm: true, ticket: (await preview()).ticket }, status)
   const draft = await preview()
+  assert.deepEqual(draft.entry.platforms, input.platforms)
+  const submitted = await request(base + '/file', { ...input, path: 'plugin.json', ticket: draft.ticket })
+  assert.deepEqual(JSON.parse(submitted.current), { ...manifest, description: fields.description,
+    platforms: input.platforms, marketplace: { title: fields.title, types: fields.types, maintainers: [123], owner: 'author' } })
+  assert.equal(draft.size, Buffer.byteLength(submitted.current) + readFileSync(join(source, 'index.mjs')).length)
+  await request(base + '/submit', { ...input, title: '改名', confirm: true, ticket: draft.ticket }, 409)
+  assert.equal(readFileSync(join(source, 'plugin.json'), 'utf8'), JSON.stringify(manifest))
+  await request(base + '/submit', { ...input, platforms: ['windows'], confirm: true, ticket: draft.ticket }, 409)
   assert.deepEqual(draft.entry.maintainers, [123])
   assert.equal(draft.entry.owner, 'author')
   assert.ok(draft.changes.every((f: any) => f.action === '新增'))
@@ -192,6 +212,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   const row = async () => (await request(base)).records[0]
   assert.equal((await row()).status, 'failed')
   assert.equal((await submit()).number, 9)
+  assert.equal(files.find(f => f.path === 'demo/plugin.json').content, submitted.current)
   assert.equal(creates, 1)
   assert.equal(count, 1)
   const refresh = async () => { await request(base + '/refresh', {}); return row() }
@@ -206,15 +227,18 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   assert.equal(count, 2)
   assert.equal(creates, 1)
   merged = true
-  index = Buffer.from(files[0].content)
-  published = files.slice(1)
-  writeFileSync(join(repository.dir, indexPath), index)
+  published = files
+  writeFileSync(join(repository.dir, indexPath), JSON.stringify(draft.entry) + '\n')
   repository.commit()
   assert.equal((await refresh()).status, 'merged')
   await waitFor(async () => !(await request('/api/marketplace/updates')).checking, 'market sync')
   assert.equal((await refresh()).status, 'published')
   await request(base + '/preview', input, 400)
-  writeFileSync(join(source, 'plugin.json'), JSON.stringify({ ...manifest, version: '1.1.0' }))
+  writeFileSync(join(source, 'plugin.json'), JSON.stringify({ ...manifest, version: '1.1.0', platforms: ['macos'] }))
+  const portable = await request(base + '/preview', { ...input, platforms: [] })
+  assert.equal(portable.entry.platforms, undefined)
+  const portableFile = await request(base + '/file', { ...input, platforms: [], path: 'plugin.json', ticket: portable.ticket })
+  assert.equal(JSON.parse(portableFile.current).platforms, undefined)
   const upgrade = await preview()
   assert.equal(upgrade.previous, '1.0.0')
   assert.equal(upgrade.changes.find((f: any) => f.path === 'plugin.json').action, '修改')
@@ -223,12 +247,14 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   account.id = 456
   await request(base + '/submit', approved, 409)
   account.id = 123
-  const originalIndex = index
-  index = Buffer.from(JSON.stringify({ ...draft.entry, maintainers: [456] }) + '\n')
+  const remoteManifest = published.find(f => f.path === 'demo/plugin.json')
+  const forgedOwner = JSON.parse(remoteManifest.content)
+  forgedOwner.marketplace.maintainers = [456]
+  remoteManifest.content = JSON.stringify(forgedOwner)
   const forged = { ...approved, author: 456, maintainers: [123], previous: '' }
   assert.equal((await request(base + '/preview', forged, 403)).error.code, 'PLUGIN_AUTHOR_MISMATCH')
   await request(base + '/submit', forged, 403)
-  index = originalIndex
+  remoteManifest.content = submitted.current
   published.push({ path: 'demo/extra', content: 'keep', mode: '100644' })
   await request(base + '/submit', approved, 400)
   published.pop()
@@ -239,15 +265,36 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   writeFileSync(join(source, 'more.mjs'), 'export const updated = true')
   assert.equal((await submit()).number, 10)
   assert.notEqual(branch, firstBranch)
-  assert.deepEqual(files.map(f => f.path), [listing, ...['more.mjs', 'plugin.json'].map(f => 'demo/' + f)])
+  assert.deepEqual(files.map(f => f.path), ['demo/more.mjs', 'demo/plugin.json'])
   assert.ok(files.every(f => f.sha !== null))
-  assert.deepEqual(JSON.parse(files[0].content).maintainers, [123])
-  assert.equal(JSON.parse(files[0].content).owner, 'author')
-  assert.equal(JSON.parse(files[0].content).version, '1.1.0')
+  const updated = JSON.parse(files[1].content)
+  assert.deepEqual(updated.marketplace.maintainers, [123])
+  assert.equal(updated.marketplace.owner, 'author')
+  assert.equal(updated.version, '1.1.0')
   await request(github + 'disconnect', {})
   assert.equal(await connected(), false)
   assert.equal((await request(base)).records.length, 0)
   await assert.rejects(service.session(AbortSignal.timeout(1000)), /连接 GitHub/)
+})
+
+test('the submitted manifest preserves the approved banner and cannot claim an identity from local source', () => {
+  const local = { ...manifest, version: '2', marketplace: { owner: 'spoof', maintainers: [1234], banner: 'forged' } }
+  const snapshot = inspectFiles([
+    { path: 'plugin.json', data: Buffer.from(JSON.stringify(local)) },
+    { path: 'index.mjs', data: Buffer.from('export function apply() {}') },
+    { path: 'icon.png', data: Buffer.from('image') },
+  ], [])
+  const before = JSON.stringify({ name: 'demo', dir: 'demo', version: '1', banner: 'approved', maintainers: [123] })
+  const { entry } = publication(before, 123, snapshot, { ...fields, image: 'icon.png' }, 'author')
+  const copy = submissionCopy(snapshot, entry)
+  const raw = JSON.parse(copy.files[0].data.toString())
+  assert.deepEqual(raw.marketplace, { title: fields.title, types: fields.types, image: 'icon.png',
+    owner: 'author', maintainers: [123], banner: 'approved' })
+  assert.equal(raw.description, fields.description)
+  assert.equal(raw.notes, undefined)
+  assert.equal(entry.image, 'demo/icon.png')
+  assert.deepEqual(JSON.parse(snapshot.files[0].data.toString()), local)
+  assert.throws(() => submissionCopy({ ...snapshot, size: 32 * 1024 * 1024 }, entry), /32 MiB/)
 })
 
 test('a lost PR response can be recovered after merge from the pull list', async () => {
@@ -332,7 +379,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   const input = { name: 'demo', version: '1.0.0', category: '停止维护', reason }
   const entry = { ...manifest, title: '示例', dir: 'demo', maintainers: [123] }
   const other = JSON.stringify({ name: 'other', version: '1', dir: 'other', maintainers: [456] }) + '\n'
-  let index = JSON.stringify(entry) + '\n' + other
+  const index = JSON.stringify(entry) + '\n' + other
   writeFileSync(join(repository.dir, indexPath), index)
   let revision = repository.commit()
   const original = defaultRepository.url
@@ -346,7 +393,8 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   let remotePull = false
   const writes: string[] = []
   let files: any[] = []
-  const text = JSON.stringify(manifest)
+  const remote = (maintainers = [123]) => JSON.stringify({ ...manifest, marketplace: { title: '示例', owner: 'author', maintainers } })
+  let text = remote()
   const blob = (path: string, content: string) => ({ path, sha: blobId(Buffer.from(content)), size: Buffer.byteLength(content), mode: '100644' })
   const pull = () => ({ number: 13, user: { id }, head: { ref: branch, sha: head, repo: { owner: { id } } },
     state: merged || closed ? 'closed' : 'open', merged, base: { ref: 'main', repo: { full_name: slug.slice(6) } } })
@@ -414,9 +462,9 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   const stale = await preview()
   revision = 'new-base'
   await submit(stale.ticket, 409)
-  index = JSON.stringify({ ...entry, maintainers: [456] }) + '\n' + other
+  text = remote([456])
   await submit(stale.ticket, 403)
-  index = JSON.stringify(entry) + '\n' + other
+  text = remote()
   assert.equal(writes.length, 0)
   // A failed upgrade must not lock out an urgent delisting. A lost PR response still counts.
   const source = join(h.dataDir, 'plugin-dev/demo')
@@ -442,11 +490,10 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   assert.notEqual(branch, failedBranch)
   assert.equal((await api()).records.find((r: Submission) => r.branch === failedBranch).status, 'closed')
   await submit(ticket, 409)
-  assert.equal(files[0].sha, null)
-  assert.deepEqual(files.map(f => f.path), [listing, '.delisted/demo.json', 'demo/plugin.json', 'demo/lib/file.js'])
+  assert.deepEqual(files.map(f => f.path), ['.delisted/demo.json', 'demo/plugin.json', 'demo/lib/file.js'])
+  assert.equal(files[1].sha, null)
   assert.equal(files[2].sha, null)
-  assert.equal(files[3].sha, null)
-  assert.deepEqual(JSON.parse(files[1].content), { ...input, author: 123, tree: 'a'.repeat(40) })
+  assert.deepEqual(JSON.parse(files[0].content), { ...input, author: 123, tree: 'a'.repeat(40) })
   assert.equal((await api()).owned.length, 1)
   const refresh = async () => { await api('/refresh', {}); return (await api()).records[0] }
   assert.equal((await refresh()).status, 'review')

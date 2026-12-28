@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { Context } from '@flowx/kernel'
-import { HttpResult } from '@flowx/server'
+import { HttpError, HttpResult } from '@flowx/server'
 import { Solar, type Lunar } from 'lunar-typescript'
 import { decoration, festivalArtwork } from './artwork.ts'
 
@@ -13,6 +13,12 @@ const lunarDates = new Map([
   ['1-1', 'spring'], ['1-15', 'lantern'], ['5-5', 'dragon-boat'],
   ['7-7', 'qixi'], ['8-15', 'mid-autumn'], ['9-9', 'chongyang'],
 ])
+const festivalIds = new Set([...fixedDates.values(), ...lunarDates.values(), 'qingming', 'eve'])
+const previewDurationMs = 24 * 60 * 60 * 1000
+
+function isFestival(id: unknown): id is string {
+  return typeof id === 'string' && festivalIds.has(id)
+}
 
 function monthDay(day: Solar | Lunar) {
   // Leap lunar months are negative and deliberately have no entry.
@@ -42,10 +48,22 @@ export function festivalState(now: Date) {
   const day = now.getDate()
   const refreshAfterMs = new Date(year, month, day + 1).getTime() - now.getTime()
   const active = activeFestival(Solar.fromYmd(year, month + 1, day))
-  return { development: import.meta.filename.endsWith('.ts'), active, refreshAfterMs }
+  return { active, refreshAfterMs }
 }
 
 export function apply(ctx: Context) {
+  // Check once for the whole host, never on midnight refreshes or new windows.
+  ctx.on('flowx/host-ready', () => {
+    const preview = ctx.storage.get('preview')
+    if (preview === undefined) return
+    const now = Date.now()
+    if (!preview || typeof preview !== 'object' ||
+        !('id' in preview) || !isFestival(preview.id) ||
+        !('selectedAt' in preview) || typeof preview.selectedAt !== 'number' ||
+        preview.selectedAt > now || now - preview.selectedAt >= previewDurationMs) {
+      ctx.storage.delete('preview')
+    }
+  })
   for (const file of festivalArtwork) {
     ctx.server.route('GET', '/api/festivals/' + file, () =>
       new HttpResult(readFileSync(new URL(file, import.meta.url)), {
@@ -60,17 +78,27 @@ export function apply(ctx: Context) {
       },
     }) : HttpResult.text('Unknown decoration', { status: 404 })
   })
-  ctx.server.route('GET', '/api/festivals', () => festivalState(new Date()))
+  ctx.server.route('GET', '/api/festivals', () => ({
+    ...festivalState(new Date()), preview: ctx.storage.get('preview') ?? null,
+  }))
+  ctx.server.route('POST', '/api/festivals/preview', ({ body }) => {
+    const id = body && typeof body === 'object' && 'id' in body ? body.id : undefined
+    if (id === null) ctx.storage.delete('preview')
+    else if (isFestival(id)) ctx.storage.set('preview', { id, selectedAt: Date.now() })
+    else throw new HttpError(400, 'INVALID_FESTIVAL', '请选择有效的节日或跟随日期')
+    ctx.emit('flowx/client-invalidate', 'festivals')
+    return { ok: true }
+  })
   // Share playback across windows, but only for the lifetime of this host.
   const played = new Set<string>()
   ctx.server.route('POST', '/api/festivals/intro', ({ body }) => {
     if (!body || typeof body !== 'object') return { play: false }
-    const { development, active } = festivalState(new Date())
-    if (development && 'preview' in body && body.preview === true) {
-      if (played.size) return { play: false }
+    if ('preview' in body && body.preview === true) {
+      if (played.size || !ctx.storage.get('preview')) return { play: false }
       played.add('preview')
       return { play: true }
     }
+    const { active } = festivalState(new Date())
     if (!active || !('id' in body) || body.id !== active.id ||
         !('date' in body) || body.date !== active.date || played.has(active.date)) {
       return { play: false }

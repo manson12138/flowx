@@ -1,7 +1,7 @@
 import { renderSidebarOnly } from '../views/inspector.js'
 import { editNode, flushAutosave, scheduleAutosave } from '../actions/autosave.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
-import { nodeMetaFor, selectedNode } from '../model/graph.js'
+import { nodeMetaFor, nodeView, selectedNode } from '../model/graph.js'
 import { fieldMode, parseSmartValue, sameValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
 import { renderPaletteListOnly } from '../views/palette.js'
@@ -82,13 +82,10 @@ function updateConfig(app, target, node, { key, value, previous, label, kind, ch
     delete config[name]
     if (node.fieldLabels) delete node.fieldLabels[name]
   }
-  if (node.type === 'tmm.receive' && key === 'replyTo') {
-    if (value) clear('chatId')
-    if (previous?.message !== value?.message) clear('sender')
-    renderSidebarOnly(app)
-  }
   const meta = nodeMetaFor(app.state, node.type)
-  let refresh = false
+  const resetFields = nodeView(app.state, node.type)?.resetFields?.({ node, key, value, previous })
+  let refresh = Array.isArray(resetFields)
+  if (refresh) for (const name of resetFields) clear(name)
   if (node.type === 'agent.call') {
     const field = name => target.closest('.fx-fields')?.querySelector('[data-config-key="' + name + '"]')?.closest('.fx-field')
     function reset(name) {

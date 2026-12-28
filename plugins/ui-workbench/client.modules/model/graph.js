@@ -67,7 +67,15 @@ export function nodeDisplayDescription(state, node) {
   return node.description || nodeMetaFor(state, node.type)?.description || ''
 }
 
-export function configSummary(node) {
+export function nodeView(state, type) {
+  if (!state?.nodeView) return
+  const owner = nodeMetaFor(state, type)?.plugin
+  if (owner) return state.nodeView(owner)
+}
+
+export function configSummary(node, state) {
+  const summary = nodeView(state, node.type)?.summary?.(node)
+  if (typeof summary === 'string') return truncate(summary, 50)
   const config = node.config || {}
   if (node.type.startsWith('trigger.')) {
     if (typeof config.cron === 'string' && config.cron) {
@@ -98,10 +106,9 @@ export function configSummary(node) {
     const kind = { text: '文字', image: '图片' }[config.messageType] || '新消息'
     return truncate('等待' + kind + (config.filter ? ' · ' + config.filter : ''), 50)
   }
-  if (node.type.startsWith('tmm.') || node.type === 'weixin.send') {
+  if (node.type === 'weixin.send') {
     const chat = node.fieldLabels?.chatId?.label !== config.chatId && node.fieldLabels?.chatId?.label
-    const content = node.type === 'tmm.card' ? config.title : node.type === 'tmm.receive'
-      ? (config.replyTo ? '等待关联回复' : config.filter || '等待新消息') : config.messageType === 'image' ? '图片' : config.text
+    const content = config.messageType === 'image' ? '图片' : config.text
     return truncate([chat, content].filter(Boolean).join(' · '), 50)
   }
   if (node.type === 'bash') return `$ ${truncate(config.command || '(command 为空)', 512)}`

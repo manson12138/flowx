@@ -73,16 +73,72 @@ function appsIcon() {
 }
 
 export function pluginsIcon() {
-  const piece = path('M5 5h4a2.5 2.5 0 1 1 5 0h3a2 2 0 0 1 2 2v3a2.5 2.5 0 1 1 0 5v4a2 2 0 0 1-2 2h-3a2.5 2.5 0 1 0-5 0H5a2 2 0 0 1-2-2v-4a2.5 2.5 0 1 0 0-5V7a2 2 0 0 1 2-2Z')
-  const node = svg(piece)
+  // Straight sides and curved sides share cubic segments. A zero-radius SVG
+  // arc can truncate the square in WebKit before it draws the first corner.
+  const square = [
+    'M3 5H6C8 5 10 5 11.5 5S15 5 17 5H19Q19 5 19 5',
+    'V7C19 9 19 11 19 12.5S19 16 19 18V21Q19 21 19 21',
+    'H17C15 21 13 21 11.5 21S8 21 6 21H3Q3 21 3 21',
+    'V18C3 16 3 14 3 12.5S3 9 3 7V5Q3 5 3 5Z',
+  ].join('')
+  // Round the corners during the initial pull, then pin them through release.
+  const outline = (top, right, bottom, left) =>
+    `M5 5${top}H17Q19 5 19 7${right}V19Q19 21 17 21${bottom}H5Q3 21 3 19${left}V7Q3 5 5 5Z`
+  // Start with a broad bend before the pull concentrates at each midpoint.
+  const bow = outline(
+    'H6C8 5 9 3 11.5 3S15 5 17 5',
+    'V7C19 9 21 10 21 12.5S19 16 19 18',
+    'H17C15 21 14 22 11.5 22S8 21 6 21',
+    'V18C3 16 2 15 2 12.5S3 9 3 7',
+  )
+  const stretch = outline(
+    'H7C9.5 5 10 1 11.5 1S13.5 5 16 5',
+    'V8C19 10.5 23 11 23 12.5S19 14.5 19 17',
+    'H16C13.5 21 13 23 11.5 23S9.5 21 7 21',
+    'V17C3 14.5 1 14 1 12.5S3 10.5 3 8',
+  )
+  // All four sides spring out together: the tabs extend as the sockets flatten.
+  const puzzle = displacement => {
+    const tab = 2.5 + displacement
+    const socket = 2.5 - displacement
+    return outline(
+      `H9C9 ${5 - tab * .55} 10.1 ${5 - tab} 11.5 ${5 - tab}S14 ${5 - tab * .55} 14 5`,
+      `V10C${19 + tab * .55} 10 ${19 + tab} 11.1 ${19 + tab} 12.5S${19 + tab * .55} 15 19 15`,
+      `H14C14 ${21 - socket * .55} 12.9 ${21 - socket} 11.5 ${21 - socket}S9 ${21 - socket * .55} 9 21`,
+      `V15C${3 + socket * .55} 15 ${3 + socket} 13.9 ${3 + socket} 12.5S${3 + socket * .55} 10 3 10`,
+    )
+  }
+  const rest = puzzle(0)
+  const piece = path(rest)
+  const duration = 1320
+  const frames = [
+    { offset: 0, d: square, spline: '.32 0 .67 .54' },
+    { offset: .19, d: bow, spline: '.33 .46 .68 1' },
+    { offset: .38, d: stretch },
+    { offset: .41, d: stretch },
+    { offset: .51, d: puzzle(-2.35) },
+    { offset: .61, d: puzzle(1.45) },
+    { offset: .70, d: puzzle(-1) },
+    { offset: .78, d: puzzle(.7) },
+    { offset: .86, d: puzzle(-.44) },
+    { offset: .93, d: puzzle(.26) },
+    { offset: 1, d: rest },
+  ]
+  const morph = document.createElementNS(piece.namespaceURI, 'animate')
+  morph.setAttribute('attributeName', 'd')
+  morph.setAttribute('begin', 'indefinite')
+  morph.setAttribute('dur', duration + 'ms')
+  morph.setAttribute('calcMode', 'spline')
+  morph.setAttribute('keyTimes', frames.map(frame => frame.offset).join(';'))
+  morph.setAttribute('keySplines', frames.slice(0, -1).map(frame => frame.spline || '.42 0 .58 1').join(';'))
+  morph.setAttribute('values', frames.map(frame => frame.d).join(';'))
   return {
-    node,
-    play: () => [node.animate([
-      { transform: 'none' },
-      { transform: 'translate(2px, -2px) rotate(20deg) scale(.88)', offset: .36 },
-      { transform: 'rotate(-5deg) scale(1.09)', offset: .72 },
-      { transform: 'none' },
-    ], { duration: 480, easing: 'ease-in-out' })],
+    node: svg(piece),
+    play() {
+      piece.append(morph)
+      morph.beginElement?.()
+      return [{ cancel: () => morph.remove() }]
+    },
   }
 }
 
@@ -144,10 +200,50 @@ function rssIcon() {
   }
 }
 
+function packageIcon() {
+  const base = { transformOrigin: '12px 22px' }
+  const box = path('M3 7v10l9 5 9-5V7l-9 5-9-5M12 12v10', { style: base })
+  const seal = path('M3 7l9-5 9 5M7.5 4.5l9 5v4', { style: base })
+  const flaps = path('M4.8 10 1.3 4 8.5 8 12 14 15.5 8 22.7 4 19.2 10', {
+    opacity: 0, style: { transformOrigin: '12px 14px' },
+  })
+  const parcel = path('M12 0l4 2.25-4 2.25-4-2.25ZM7.6 3.2l3.9 2.2V10L7.6 7.8ZM16.4 3.2l-3.9 2.2V10l3.9-2.2Z', {
+    fill: 'var(--fx-accent)', stroke: 'none', opacity: 0, style: { transformOrigin: '12px 5px' },
+  })
+  // Reverse the opening sequence so the parcel settles before the flaps close.
+  const timing = { duration: 440, iterations: 2, direction: 'alternate' }
+  return {
+    node: svg(parcel, box, seal, flaps),
+    play: () => [
+      box.animate([
+        { transform: 'none', easing: 'ease-out' },
+        { transform: 'scale(.8)', offset: .45 },
+        { transform: 'scale(.8)' },
+      ], timing),
+      seal.animate([
+        { transform: 'none', opacity: 1 },
+        { transform: 'scale(.85)', opacity: 0, offset: .28 },
+        { opacity: 0 },
+      ], timing),
+      flaps.animate([
+        { transform: 'translateY(-1px) scaleX(.65)', opacity: 0, offset: .12, easing: 'ease-out' },
+        { transform: 'none', opacity: 1, offset: .5 },
+        { transform: 'none', opacity: 1 },
+      ], timing),
+      parcel.animate([
+        { transform: 'translateY(6px) scale(.55)', opacity: 0, offset: .32, easing: 'ease-out' },
+        { transform: 'none', opacity: 1, offset: .9 },
+        { transform: 'none', opacity: 1 },
+      ], timing),
+    ],
+  }
+}
+
 export function pageIcon(owner, id, iconPath, icon) {
   if (owner === 'flowx-agent' && id === 'agent') return agentIcon()
   if (owner === 'flowx-apps' && id === 'apps') return appsIcon()
   if (owner === 'flowx-city-weather' && id === 'city-weather' && iconPath) return weatherIcon(iconPath)
   if (owner === 'flowx-rss' && id === 'rss') return rssIcon()
+  if (owner === 'flowx-package-viewer' && id === 'package-viewer') return packageIcon()
   return { node: iconPath ? navIcon(iconPath) : icon }
 }

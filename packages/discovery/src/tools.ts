@@ -109,7 +109,7 @@ export function session(ctx: Context, directory: ReturnType<typeof catalog>, opt
   if (scope === 'read') guide.push('Read-only. Do not create files or bypass via shell, HTTP or UI.')
   else guide.push('Save workflows via flowx_call, never substitute a JSON file.')
   if (marketplace) {
-    guide.push('For market plugins use flowx_search kind=marketplace query=plugin name.')
+    guide.push('flowx_search kind=marketplace. Skip installs with platformError.')
     if (scope === 'manage') guide.push(directory.listings && options.marketplaceUI === 'approval'
       ? 'To install use flowx_call ' + installId + ' with args {repositoryId,name}. Ask to restart only if restartRequired.'
       : 'Ask the user to install from the result card.')

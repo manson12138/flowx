@@ -6,7 +6,6 @@ import { dirname, join, parse, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { skillFiles } from '../packages/discovery/src/skills.ts'
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
-import { buildTmm, nativeDir, nativeFile } from './build-tmm.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const output = join(root, 'dist/cli')
@@ -45,7 +44,7 @@ export async function assembleCli(dest: string) {
   }
   for (const file of [
     'client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js',
-    'app-github/src/icon.svg', 'app-jira/src/icon.svg', 'app-tapd/src/icon.svg', 'app-tmm/src/icon.png',
+    'app-github/src/icon.svg', 'app-jira/src/icon.svg', 'app-tapd/src/icon.svg',
     'app-weixin/src/icon.png', 'agent-codex/src/icon.png', 'agent/src/mascot.webp',
     ...festivalArtwork.map(file => 'festivals/src/' + file),
   ]) {
@@ -82,8 +81,6 @@ export async function assembleCli(dest: string) {
     }
     json(manifest, plugin)
   }
-  copy(join(nativeDir, nativeFile))
-  copy(join(nativeDir, 'LICENSE'))
   json('package.json', { private: true, type: 'module' })
   await build({
     entryPoints: entries, outdir: dest, bundle: true, format: 'esm',
@@ -98,7 +95,6 @@ export async function assembleCli(dest: string) {
 
 if (import.meta.main) {
   process.chdir(root)
-  if (!existsSync(join(nativeDir, nativeFile))) buildTmm()
   mkdirSync('dist', { recursive: true })
   const staging = mkdtempSync(join(root, 'dist/.cli-'))
   try {

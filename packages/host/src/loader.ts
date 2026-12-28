@@ -4,11 +4,13 @@ import { pathToFileURL } from 'node:url'
 import type { PluginLike } from '@flowx/kernel'
 import type { ResolvedHostConfig } from './config.ts'
 import type { HotPlugins } from './hot-plugins.ts'
+import { validPlatforms } from './platforms.ts'
 
 export interface PluginManifest {
   name: string
   version: string
   description?: string
+  platforms?: string[]
   /** External host plugins explicitly opt in to the restricted reload lifecycle. */
   hotReload?: boolean
   /** Host entry, absolute path. */
@@ -54,6 +56,12 @@ export function readPluginManifest(dir: string): PluginManifest {
     name: data.name,
     version: data.version,
     dir: absolute,
+  }
+  if (data.platforms !== undefined) {
+    if (!validPlatforms(data.platforms)) {
+      throw new Error(`plugin manifest ${manifestPath}: "platforms" 需要非空、不重复的平台列表，支持 macos、windows、linux 和可选的 -arm64 或 -x64 后缀`)
+    }
+    manifest.platforms = data.platforms
   }
   if (data.hotReload !== undefined && typeof data.hotReload !== 'boolean') {
     throw new Error(`plugin manifest ${manifestPath}: "hotReload" must be a boolean`)
@@ -184,8 +192,6 @@ export function resolvePluginConfig(
       return { dataDir: host.dataDir, workflowDir: host.workflowsDir }
     case 'flowx-agent':
       return { ...base, dataDir: host.dataDir, defaultProjectDir: host.appDataDir ? undefined : host.configDir }
-    case 'flowx-app-tmm':
-      return { dataDir: host.dataDir, pluginDir: manifest.dir }
     case 'flowx-marketplace':
       return { dataDir: host.dataDir, configDir: host.configDir }
     case 'flowx-api':

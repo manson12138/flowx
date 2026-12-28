@@ -9,7 +9,7 @@ import { parseIndex, type Listing } from './catalog.ts'
 import { imageTypes } from './repository.ts'
 
 export type File = { path: string; data: Buffer }
-export type Metadata = { title: string; description: string; types: string[]; image: string; notes: string }
+export type Metadata = { title: string; description: string; types: string[]; image: string; notes: string; platforms?: string[] }
 
 export function invalid(message: string): never {
   throw new HttpError(400, 'INVALID_PUBLICATION', message)
@@ -39,7 +39,7 @@ export function readSource(dir: string) {
       if (stat.isDirectory()) visit(file, path + '/')
       else {
         if (!stat.isFile()) invalid('不能提交链接或特殊文件：' + path)
-        if ((size += stat.size) > MAX_UPLOAD_BYTES || files.length >= MAX_UPLOAD_FILES) invalid('插件限 4000 个文件、16 MiB')
+        if ((size += stat.size) > MAX_UPLOAD_BYTES || files.length >= MAX_UPLOAD_FILES) invalid('插件限 4000 个文件、32 MiB')
         files.push({ path, data: readFileSync(file) })
       }
     }
@@ -80,7 +80,7 @@ export function inspectFiles(input: File[], systems: string[], strict = false) {
       const key = path.normalize().toLowerCase()
       if (seen.has(key)) invalid('文件名冲突：' + path)
       seen.add(key)
-      if ((size += data.length) > MAX_UPLOAD_BYTES || files.length >= MAX_UPLOAD_FILES) invalid('插件限 4000 个文件、16 MiB')
+      if ((size += data.length) > MAX_UPLOAD_BYTES || files.length >= MAX_UPLOAD_FILES) invalid('插件限 4000 个文件、32 MiB')
       if (secret.test(data.toString())) invalid('文件中可能包含密钥，请检查：' + path)
       const dest = join(root, path)
       mkdirSync(dirname(dest), { recursive: true })
@@ -98,7 +98,7 @@ export function inspectFiles(input: File[], systems: string[], strict = false) {
     }
     const icons = files.filter(f => imageTypes.has(extname(f.path).toLowerCase()) && f.data.length <= 256 * 1024)
       .map(f => f.path)
-    return { name, version, description, registrations: registrations(manifest), files, size, icons,
+    return { name, version, description, platforms: manifest.platforms, registrations: registrations(manifest), files, size, icons,
       warnings: files.some(f => /^readme\.md$/i.test(f.path)) ? [] : ['未提供 README.md'] }
   } catch (error) {
     if (error instanceof HttpError) throw error
@@ -110,7 +110,7 @@ export type Snapshot = ReturnType<typeof inspectFiles>
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const blobId = (bytes: Buffer) => createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex')
 
-// Only the unique account recorded in the trusted index can issue a new release.
+// Only the unique account recorded on the trusted base can issue a new release.
 export function submissionAuthor(entry: Listing) {
   return entry.maintainers?.length === 1 ? entry.maintainers[0] : undefined
 }
@@ -132,13 +132,44 @@ export function publication(before: string, author: number, snapshot: Snapshot, 
   if (!title || !description) invalid('请填写展示名称和简介')
   if (image && !icons.includes(image)) invalid('请选择插件目录内不超过 256 KiB 的有效图片')
   const entry = { name, title, version, description, dir: name, ...(image && { image: name + '/' + image }),
-    ...(types.length && { types }), ...(old?.banner && { banner: old.banner }), maintainers: [author], owner }
+    ...(types.length && { types }), ...(snapshot.platforms && { platforms: snapshot.platforms }),
+    ...(old?.banner && { banner: old.banner }), maintainers: [author], owner }
   const line = JSON.stringify(entry)
   const index = old ? before.split('\n').map(row => row.trim() && JSON.parse(row).name === name ? line : row).join('\n')
     : before + (before && !before.endsWith('\n') ? '\n' : '') + line + '\n'
   if (Buffer.byteLength(index) > 1024 * 1024) invalid('市场索引超过 1 MiB')
   parseIndex(index)
   return { index, entry, previous: old?.version || '' }
+}
+
+// Only presentation fields are suggestions. The source cannot grant ownership
+// or nominate a plugin for a banner.
+export function formDefaults(snapshot: Snapshot, old?: Listing) {
+  const raw = JSON.parse(snapshot.files.find(file => file.path === 'plugin.json')!.data.toString())
+  const card = raw.marketplace
+  const { title, image, types } = metadata({ title: card?.title, image: card?.image, types: card?.types })
+  const previous = old?.image?.startsWith(snapshot.name + '/') ? old.image.slice(snapshot.name.length + 1) : ''
+  const icon = card ? image : previous
+  return { title: title || old?.title || snapshot.name, types: card ? types : old?.types ?? [],
+    image: snapshot.icons.includes(icon) ? icon : card && !image ? '' : undefined }
+}
+
+// Serialize once, after verifying the account and the original banner. Preview,
+// syntax checks, confirmation and Git all use this exact copy.
+export function submissionCopy(snapshot: Snapshot, entry: ReturnType<typeof publication>['entry']): Snapshot {
+  const { title, description, image, types, platforms, banner, maintainers, owner } = entry
+  const original = snapshot.files.find(file => file.path === 'plugin.json')!
+  const raw = JSON.parse(original.data.toString())
+  raw.description = description
+  raw.platforms = platforms
+  raw.marketplace = { title, image: image?.slice(snapshot.name.length + 1), types, banner, maintainers, owner }
+  const content = JSON.stringify(raw, null, 2) + '\n'
+  if (secret.test(content)) invalid('文件中可能包含密钥，请检查：plugin.json')
+  const data = Buffer.from(content)
+  const size = snapshot.size - original.data.length + data.length
+  if (size > MAX_UPLOAD_BYTES) invalid('写入上架信息后插件超过 32 MiB')
+  const files = snapshot.files.map(file => file === original ? { path: file.path, data } : file)
+  return { ...snapshot, description, platforms, files, size }
 }
 
 export type TreeFile = { path: string; mode: string; sha: string; size: number }

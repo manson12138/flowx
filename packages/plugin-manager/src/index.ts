@@ -19,15 +19,15 @@ import type { Context } from '@flowx/kernel'
 import { HttpError, HttpResult } from '@flowx/server'
 import { exportDirectory, saveJsonExport } from '@flowx/server/export'
 import {
-  copyRevision, discoverPlugins, pluginNamePattern, probePlugin, readPluginManifest, readPluginState,
+  copyRevision, discoverPlugins, hostPlatform, platformError, pluginNamePattern, probePlugin, readPluginManifest, readPluginState,
   validatePluginDirectory, writePluginState, type HotPlugins,
 } from '@flowx/host'
 import { fingerprint, registrations } from './preview.ts'
-import { MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, packPlugin } from './transfer.ts'
+import { MAX_UPLOAD_BODY_BYTES, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, packPlugin } from './transfer.ts'
 import { isNewer } from './version.ts'
 import { pauseDisabledWorkflows, stopPlan, stopWorkflows } from './workflows.ts'
 
-export { isNewer, registrations, parseUploadedFiles, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES }
+export { isNewer, registrations, parseUploadedFiles, MAX_UPLOAD_BODY_BYTES, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES }
 export { validVersion } from './version.ts'
 const execFileAsync = promisify(execFile)
 
@@ -46,6 +46,8 @@ export interface PluginInfo {
   /** GitHub login from this installation. Null means the source had no attribution. */
   owner?: string | null
   description: string
+  platforms?: string[]
+  platformError?: string
   source: PluginSource
   dir: string
   active: boolean
@@ -91,7 +93,7 @@ interface Review {
   owner?: string
 }
 
-type MarketEntry = { name: string; version?: string; owner?: string }
+type MarketEntry = { name: string; version?: string; owner?: string; platforms?: string[] }
 
 export interface PluginInstaller {
   submissionSources(): Array<{ name: string; source: PluginSource; dir: string }>
@@ -141,11 +143,15 @@ function safeRelativePath(raw: unknown): string {
 }
 
 function validateStagedPlugin(dir: string): PluginManifest {
+  let manifest
   try {
-    return validatePluginDirectory(dir)
+    manifest = validatePluginDirectory(dir)
   } catch (error) {
     throw new HttpError(400, 'INVALID_PLUGIN', errorMessage(error))
   }
+  const error = platformError(manifest.platforms)
+  if (error) throw new HttpError(409, 'UNSUPPORTED_PLATFORM', error)
+  return manifest
 }
 
 async function checkBeforePublish(dir: string, signal?: AbortSignal) {
@@ -321,16 +327,19 @@ class PluginManager {
 
   private describe(manifest: PluginManifest, source: PluginSource): PluginInfo {
     const allowed = this.enabled?.has(manifest.name) ?? true
+    const issue = platformError(manifest.platforms)
     const info: PluginInfo = {
       name: manifest.name,
       version: manifest.version,
       description: manifest.description ?? '',
+      platforms: manifest.platforms,
+      platformError: issue,
       source,
       dir: manifest.dir,
       active: this.revisions.active(manifest.name),
       loadError: this.revisions.failure(manifest.name),
       allowed,
-      enabled: allowed && (source === 'system' || !this.state.disabled.includes(manifest.name)),
+      enabled: !issue && allowed && (source === 'system' || !this.state.disabled.includes(manifest.name)),
       hasHostEntry: manifest.entry !== undefined,
       hasClient: manifest.client !== undefined,
       hotReloadable: !manifest.entry || !!(manifest.hotReload && source !== 'system'),
@@ -444,6 +453,7 @@ class PluginManager {
     const { name, enabled, confirmation } = objectBody(body)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be boolean')
     const plugin = this.managed(name)
+    if (enabled && plugin.platformError) throw new HttpError(409, 'UNSUPPORTED_PLATFORM', plugin.platformError)
     if (enabled && !plugin.allowed) {
       throw new HttpError(409, 'PLUGIN_NOT_ALLOWED', '请先将插件加入 enabledPlugins 并重启 flowx')
     }
@@ -654,6 +664,9 @@ class PluginManager {
       if (manifest.name !== expected.name || (expected.version !== undefined && manifest.version !== expected.version)) {
         throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的名称或版本与市场索引不一致')
       }
+      if (expected.platforms && !isDeepStrictEqual(manifest.platforms?.toSorted(), expected.platforms.toSorted())) {
+        throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的支持平台与市场索引不一致')
+      }
       return this.finalizeStagedPlugin(staging, staged, signal, { ...review, owner: expected.owner })
     })
   }
@@ -739,7 +752,7 @@ class PluginManager {
     }
     return this.withStaging(async (staging, dir) => {
       copyRevision(source, dir)
-      const manifest = validateStagedPlugin(dir)
+      const manifest = action === 'check' ? validatePluginDirectory(dir) : validateStagedPlugin(dir)
       if (manifest.name !== name) throw new Error('Plugin directory and manifest names differ')
       if (action === 'check') return probePlugin(dir, 'check', { signal })
       const testing = action === 'test'
@@ -829,10 +842,12 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       manager.installDirectory(dir, expected, operation(signal), review)),
   } satisfies PluginInstaller)
   ctx.provide('pluginDev', {
+    hostPlatform: hostPlatform(),
     // Public metadata only. Development paths remain scoped to a selected external plugin.
     catalog: () => manager.list().plugins.map(({ name, version, description, source, enabled, active,
-      hasHostEntry, hasClient, hotReloadable }) => ({
+      hasHostEntry, hasClient, hotReloadable, platforms, platformError }) => ({
       name, version, description: description.slice(0, 256), source, enabled, active, hasHostEntry, hasClient, hotReloadable,
+      ...(platforms && { platforms, platformError }),
     })),
     sourceRoot: join((rawConfig as PluginManagerConfig).dataDir, 'plugin-dev'),
     list: () => manager.developmentCatalog(),
@@ -866,7 +881,8 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     change(() => manager.reload(request.body, operation(request.signal))))
   for (const action of ['preview', 'install']) {
     ctx.server.route('POST', '/api/plugins/' + action + '/local', request =>
-      change(() => manager.installLocal(request.body, operation(request.signal), action === 'preview')))
+      change(() => manager.installLocal(request.body, operation(request.signal), action === 'preview')),
+      { maxBodyBytes: MAX_UPLOAD_BODY_BYTES })
     ctx.server.route('POST', '/api/plugins/' + action + '/git', request =>
       change(() => manager.installGit(request.body, operation(request.signal), action === 'preview')))
   }

@@ -6,8 +6,9 @@ const operations = { check: '检查插件', test: '测试插件', install: '安�
 type Operation = keyof typeof operations
 interface PluginDevelopment {
   sourceRoot: string
+  hostPlatform: string
   catalog(): { name: string; version: string; description: string; source: string; enabled: boolean;
-    active: boolean; hasHostEntry: boolean; hasClient: boolean; hotReloadable: boolean }[]
+    active: boolean; hasHostEntry: boolean; hasClient: boolean; hotReloadable: boolean; platforms?: string[]; platformError?: string }[]
   list(): { name: string; source: string; sourceDir: string; dir: string; hostEntry?: string; clientEntry?: string }[]
   run(action: Operation, name: string, node: string | undefined, input: unknown, signal: AbortSignal,
     approve: (detail: string) => Promise<boolean>,
@@ -27,6 +28,7 @@ export function plugins(ctx: Context) {
     const host = services.filter(p => p.name === name)
     return {
       id: 'plugin:' + name, description: plugin.description, active, enabled,
+      ...('platforms' in plugin && plugin.platforms && { platforms: plugin.platforms, platformError: plugin.platformError }),
       read() {
         const external = dev?.list().find(p => p.name === name && ['external', 'installed'].includes(p.source))
         return {

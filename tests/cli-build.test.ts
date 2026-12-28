@@ -9,21 +9,19 @@ import test, { type TestContext } from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
 import { assembleCli } from '../scripts/build-cli.ts'
-import { nativeDir, nativeFile } from '../scripts/build-tmm.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 
 const archive = process.env.FLOWX_CLI_ARCHIVE
 const desktop = process.env.FLOWX_DESKTOP_APP
 
-test('notarized desktop and embedded executables share a Developer ID and load the native SDK', {
+test('notarized desktop and embedded Node share a Developer ID', {
   skip: process.env.FLOWX_VERIFY_DEVELOPER_ID !== 'true',
 }, () => {
   assert.ok(desktop)
   const cli = join(desktop, 'Contents/Resources/cli')
   const node = join(cli, 'bin/node')
-  const addon = join(cli, nativeDir, nativeFile)
   let team: string | undefined
-  for (const file of [desktop, node, addon]) {
+  for (const file of [desktop, node]) {
     execFileSync('codesign', ['--verify', '--strict', file], { stdio: 'pipe' })
     const result = spawnSync('codesign', ['-dvvv', file], { encoding: 'utf8' })
     assert.equal(result.status, 0)
@@ -34,7 +32,6 @@ test('notarized desktop and embedded executables share a Developer ID and load t
     assert.ok(/^Timestamp=/m.test(result.stderr) && result.stderr.includes('(runtime)'), file)
   }
   execFileSync('xcrun', ['stapler', 'validate', desktop], { stdio: 'pipe' })
-  execFileSync(node, ['-e', "if (typeof require(process.argv[1]).JsImSdk.create !== 'function') process.exit(1)", addon])
 })
 
 // Exercise the unmodified release host over HTTPS without a real account or an external request.
@@ -65,7 +62,7 @@ async function jiraFixture(t: TestContext, dir: string) {
 }
 
 test('macOS distribution offers Jira binding and runs the workbench, probes and JS workers', {
-  skip: !desktop && !archive && (process.platform !== 'darwin' || !existsSync(join(nativeDir, nativeFile))),
+  skip: !desktop && !archive && process.platform !== 'darwin',
   timeout: 30000,
 }, async t => {
   const dir = makeTempDir('cli-build-')
@@ -84,7 +81,6 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     PATH: '/usr/bin:/bin', FLOWX_APP_DATA_DIR: join(dir, 'User Data'), NODE_EXTRA_CA_CERTS: fixture.cert,
   } }
   assert.equal(execFileSync(cli, ['--version'], { ...options, encoding: 'utf8' }).trim(), 'flowx ' + manifest.version)
-  assert.ok(existsSync(join(bundle, nativeDir, nativeFile)))
   assert.ok(!existsSync(join(bundle, 'plugins/flowx-apps/oauth-clients.json')))
   const skills = join(bundle, 'node_modules/@flowx/discovery/skills')
   assert.ok(existsSync(join(bundle, 'plugins/flowx-discovery/plugin.json')))
@@ -137,8 +133,15 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     throw new Error('Missing readiness message: ' + log)
   }
   const first = await start()
-  const calendar = await (await fetch(first.url + '/api/festivals')).json()
-  assert.equal(calendar.development, false)
+  const calendar = async (url: string) => (await fetch(url + '/api/festivals')).json()
+  assert.equal((await calendar(first.url)).preview, null)
+  const selection = await fetch(first.url + '/api/festivals/preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'spring' }),
+  })
+  assert.equal(selection.status, 200)
+  const preview = (await calendar(first.url)).preview
+  assert.equal(preview.id, 'spring')
+  assert.ok(Number.isSafeInteger(preview.selectedAt))
   for (const image of ['agent/mascot.webp', ...festivalArtwork.map(file => 'festivals/' + file)]) {
     const art = await fetch(first.url + '/api/' + image)
     assert.equal(art.headers.get('content-type'), 'image/webp')
@@ -149,7 +152,7 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     return apps.find((app: { id: string }) => app.id === 'jira')
   }
   const catalog = await (await fetch(first.url + '/api/apps')).json()
-  for (const id of ['jira', 'tapd', 'weixin', 'tmm', 'codex', 'github']) {
+  for (const id of ['jira', 'tapd', 'weixin', 'codex', 'github']) {
     const app = catalog.find((item: { id: string }) => item.id === id)
     assert.equal(app.icon, '/api/apps/' + id + '/icon')
     const image = await fetch(first.url + app.icon)
@@ -198,6 +201,11 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.deepEqual((await get(first.url)).output, { value: 42 })
   await first.stop()
   const second = await start(true)
+  assert.deepEqual((await calendar(second.url)).preview, preview)
+  const intro = await fetch(second.url + '/api/festivals/intro', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preview: true }),
+  })
+  assert.deepEqual(await intro.json(), { play: true })
   const apps = await (await fetch(second.url + '/api/apps')).json()
   const connectedDesktop = apps.find((app: { id: string }) => app.id === 'tapd')
   assert.ok(connectedDesktop.qr && connectedDesktop.token)

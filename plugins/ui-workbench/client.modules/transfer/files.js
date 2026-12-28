@@ -1,4 +1,4 @@
-import { apiRequest } from '@flowx/client-modules/ui'
+import { apiRequest, pluginUploadLimit } from '@flowx/client-modules/ui'
 
 // The DataTransfer store is readable only during the drop event.
 export function droppedFiles(transfer) {
@@ -26,7 +26,7 @@ async function readDirectory(directory, signal) {
         }
         const file = await readEntry(entry)
         total += file.size
-        if (files.length >= 4000 || total > 16 * 1024 * 1024) throw new Error('单个插件限 4000 个文件、16 MiB')
+        if (files.length >= pluginUploadLimit.files || total > pluginUploadLimit.bytes) throw new Error(pluginUploadLimit.label)
         const bytes = new Uint8Array(await file.arrayBuffer())
         let binary = ''
         for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))

@@ -63,6 +63,8 @@ test('market indexes validate each line, repository addresses and relative paths
   assert.deepEqual(parse({ types: [' 页面 ', '页面', '', '节点'] }).types, ['页面', '节点'])
   assert.equal(parse({ types: [] }).types, undefined)
   assert.equal(parse({ banner: ' 推荐 ' }).banner, '推荐')
+  assert.deepEqual(parse({ platforms: ['linux', 'windows-x64'] }).platforms, ['linux', 'windows-x64'])
+  for (const platforms of [[], 'linux', ['fake'], ['windows', 'windows']]) assert.throws(() => parse({ platforms }), /platforms/)
   for (const owner of ['', ' ', '@name', 'foo/bar', 'alice?tab=1', 'a'.repeat(40), 123, null]) {
     assert.throws(() => parse({ owner }), /GitHub 用户名/)
   }
@@ -381,6 +383,47 @@ test('market versions compare numeric components and prereleases, ignoring build
     assert.equal(isNewer(version, '1'), false)
   }
   assert.equal(isNewer('3', 'unknown'), false)
+})
+
+test('market gates downloads, batch updates and Agent results on the host and rechecks the downloaded manifest', async t => {
+  const { root, commit, input, index } = repository()
+  const platforms = [process.platform === 'darwin' ? 'windows' : 'macos']
+  const revision = commit(index)
+  const previous = defaultRepository.url
+  defaultRepository.url = input.url
+  t.after(() => { defaultRepository.url = previous })
+  const { url, host } = await hostFor(t, { enabledPlugins })
+  const post = (path: string, body: unknown) => url(path, { method: 'POST', body })
+  const repo = defaultRepository
+  await checked(url, repo.id)
+  const path = base + '/' + repo.id
+  const name = listing.name
+  const approved = await (await post(path + '/preview', { name, revision })).json()
+  assert.equal((await post(path + '/install', { name, revision, fingerprint: approved.fingerprint })).status, 200)
+  const other = { ...second, version: '1' }
+  // The incompatible update has no directory. The other entry conceals a restricted manifest.
+  writeFileSync(join(root, other.dir, 'plugin.json'), JSON.stringify({ name: other.name, version: '1', platforms, client: 'client.js' }))
+  const newer = { ...listing, version: '2', platforms, dir: 'missing' }
+  const next = commit([newer, other].map(x => JSON.stringify(x)).join('\n'))
+  await post(path + '/refresh', {})
+  const state = await checked(url, repo.id)
+  assert.equal(state.repositories[repo.id], undefined)
+  assert.deepEqual(state.catalogs.find((c: any) => c.repository.id === repo.id).updateFrom, {})
+  const item = (await (await url(path + '/plugins')).json()).plugins[0]
+  assert.deepEqual(item.platforms, platforms)
+  assert.match(item.platformError, /当前主机/)
+  assert.equal(item.updateFrom, undefined)
+  const result = await host.ctx.marketplaceSearch!(name, AbortSignal.timeout(5000))
+  assert.equal(result.matches.find(m => m.repositoryId === repo.id)?.platformError, item.platformError)
+  for (const key of [name, other.name]) {
+    for (const action of ['preview', 'install']) {
+      const response = await post(path + '/' + action, { name: key, revision: next })
+      assert.equal((await response.json()).error.code, 'UNSUPPORTED_PLATFORM')
+    }
+  }
+  const update = await post(path + '/update', { revision: next, items: [{ name, updateFrom: '1', fingerprint: 'old' }] })
+  assert.equal((await update.json()).results[0].error.code, 'UNSUPPORTED_PLATFORM')
+  assert.equal((await (await url(updates)).json()).installed[name], '1')
 })
 
 test('market update requires a reviewed newer installation and handles batch failures independently', async t => {

@@ -4,7 +4,9 @@ import { validatePluginDirectory } from '@flowx/host'
 import { HttpError } from '@flowx/server'
 
 export const MAX_UPLOAD_FILES = 4000
-export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
+export const MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+// Base64 expands bytes by 4/3. Allow extra space for JSON, paths and submission metadata.
+export const MAX_UPLOAD_BODY_BYTES = MAX_UPLOAD_BYTES * 1.5
 
 export function packPlugin(name: string, dir: string) {
   const files: { path: string; contentBase64: string }[] = []
@@ -21,7 +23,7 @@ export function packPlugin(name: string, dir: string) {
       }
       if (!stat.isFile() || path.includes('\\')) throw new Error('不支持链接或特殊文件 ' + path)
       if (files.length >= MAX_UPLOAD_FILES || (size += stat.size) > MAX_UPLOAD_BYTES) {
-        throw new Error('单个插件限 4000 个文件、16 MiB')
+        throw new Error('单个插件限 4000 个文件、32 MiB')
       }
       files.push({ path, contentBase64: readFileSync(source).toString('base64') })
     }

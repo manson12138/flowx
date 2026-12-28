@@ -1,4 +1,4 @@
-import { pluginNamePattern } from '@flowx/host'
+import { pluginNamePattern, validPlatforms } from '@flowx/host'
 import { HttpError } from '@flowx/server'
 
 export interface Repository {
@@ -21,6 +21,7 @@ export interface Listing {
   title?: string
   description: string
   types?: string[]
+  platforms?: string[]
   banner?: string
   dir: string
   version?: string
@@ -65,7 +66,7 @@ export function parseIndex(text: string): Listing[] {
     const invalid = (message: string) => new HttpError(400, 'INVALID_INDEX', `index.jsonl 第 ${i + 1} 行${message}`)
     let item
     try { item = JSON.parse(line) } catch { throw invalid('不是有效的 JSON') }
-    const { name, title, version, description = '', types = [], banner, dir, image, owner, maintainers } = item ?? {}
+    const { name, title, version, description = '', types = [], platforms, banner, dir, image, owner, maintainers } = item ?? {}
     if (typeof name !== 'string' || !pluginNamePattern.test(name)) throw invalid('的插件名无效')
     if (entries.has(name)) throw invalid('的插件名重复：' + name)
     if (!relativePath(dir)) throw invalid('的插件目录无效')
@@ -76,6 +77,7 @@ export function parseIndex(text: string): Listing[] {
       throw invalid('的图片地址无效')
     }
     if (!Array.isArray(types) || types.some(type => typeof type !== 'string')) throw invalid('的插件类型须为字符串数组')
+    if (platforms !== undefined && !validPlatforms(platforms)) throw invalid('的支持平台 platforms 无效')
     if (banner !== undefined && (typeof banner !== 'string' || !banner.trim())) throw invalid('的推荐文案无效')
     if (owner !== undefined && (typeof owner !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}$/.test(owner))) {
       throw invalid('的所有者须为 GitHub 用户名')
@@ -88,7 +90,7 @@ export function parseIndex(text: string): Listing[] {
     entries.set(name, {
       name, description, dir, ...(owner && { owner }), ...(maintainers && { maintainers }),
       ...(title && { title }), ...(version && { version }), ...(image && { image }),
-      ...(labels.length && { types: labels }), ...(banner && { banner: banner.trim() }),
+      ...(labels.length && { types: labels }), ...(platforms && { platforms }), ...(banner && { banner: banner.trim() }),
     })
   }
   return [...entries.values()]

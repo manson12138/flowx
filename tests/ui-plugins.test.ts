@@ -152,12 +152,17 @@ test('shell icon animations match registered owners, replay in place and respect
   const kernel = await start([
     'ui-shell', page('flowx-agent', 'agent'), page('flowx-apps', 'apps'),
     page('flowx-city-weather', 'city-weather'), page('flowx-rss', 'rss'),
-    page('other', 'weather'),
+    page('flowx-package-viewer', 'package-viewer'), page('other', 'weather'),
   ])
-  const plays: { part: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes, cancelled: boolean }[] = []
+  const plays: {
+    part: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes,
+    timing: KeyframeAnimationOptions | number, cancelled: boolean,
+  }[] = []
+  const morphs: SVGElement[] = []
   Object.assign(window.SVGElement.prototype, {
-    animate(this: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes) {
-      const play = { part: this, frames, cancelled: false }
+    beginElement(this: SVGElement) { morphs.push(this) },
+    animate(this: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes, timing: KeyframeAnimationOptions | number) {
+      const play = { part: this, frames, timing, cancelled: false }
       plays.push(play)
       return { cancel() { play.cancelled = true } }
     },
@@ -184,8 +189,46 @@ test('shell icon animations match registered owners, replay in place and respect
   const tiles = activate('apps')
   assert.equal(tiles.length, 4)
   assert.ok(tiles.every(frames => frames.includes('scale')))
-  assert.match(activate('plugins')[0], /rotate/)
+  // The path itself springs back. Scaling the entire piece would move the corners.
+  assert.deepEqual(activate('plugins'), [])
+  const morph = morphs[0]
+  assert.equal(morph, tab('plugins').querySelector('path > animate[attributeName="d"]'))
+  const shapes = morph.getAttribute('values')!.split(';')
+  const [square, bow, stretch] = shapes
+  const offsets = morph.getAttribute('keyTimes')!.split(';').map(Number)
+  assert.equal(morph.getAttribute('calcMode'), 'spline')
+  assert.equal(morph.getAttribute('keySplines')!.split(';').length, shapes.length - 1)
+  assert.doesNotMatch(square, /[aA]/)
+  assert.match(square, /^M3 5.*H19.*V21.*H3.*V5.*Z$/)
+  assert.ok(shapes.every(d => d.replace(/[^a-z]/gi, '') === square.replace(/[^a-z]/gi, '')))
+  assert.equal(shapes.at(-1), morph.parentElement!.getAttribute('d'))
+  assert.equal(offsets.length, shapes.length)
+  assert.ok(offsets[2] * parseFloat(morph.getAttribute('dur')!) >= 450)
+  const corners = (d: string) => d.match(/[HV][\d.]+Q[\d. ]+/g)
+  assert.equal(corners(stretch)?.length, 4)
+  for (const shape of shapes.slice(2)) assert.deepEqual(corners(shape), corners(stretch))
+  // Signed distances from the centre, in top/right/bottom/left order.
+  const tips = (d: string) => [...d.matchAll(/C([\d. ]+)S/g)].map((match, i) => {
+    const point = match[1].split(' ').map(Number)
+    return Math.abs(point[i % 2 ? 4 : 5] - 12)
+  })
+  assert.deepEqual(tips(bow), [9, 9, 10, 10])
+  assert.deepEqual(tips(stretch), [11, 11, 11, 11])
+  const rest = tips(shapes.at(-1)!)
+  const rebounds = shapes.slice(shapes.lastIndexOf(stretch) + 1, -1).map(tips)
+  assert.equal(rebounds.length, 6)
+  for (const [i, sides] of rebounds.entries()) {
+    for (const [side, centre] of rest.entries()) {
+      const delta = sides[side] - centre
+      assert.ok(i % 2 ? delta > 0 : delta < 0)
+      if (i) assert.ok(Math.abs(delta) < Math.abs(rebounds[i - 1][side] - centre))
+    }
+  }
+  assert.deepEqual(activate('plugins'), [])
+  assert.equal(morphs.length, 2)
+  assert.equal(tab('plugins').querySelectorAll('animate').length, 1)
   assert.match(activate('settings')[0], /360deg/)
+  assert.ok(!morphs[1].isConnected)
   assert.match(activate('settings')[0], /360deg/)
   const weather = activate('city-weather')
   assert.match(weather[0], /rotate/)
@@ -194,17 +237,35 @@ test('shell icon animations match registered owners, replay in place and respect
   assert.ok(weather.slice(2).every(frames => frames.includes('translate(')))
   assert.deepEqual(activate('city-weather'), weather)
   assert.equal(activate('rss').length, 3)
+  const unpack = activate('package-viewer')
+  assert.ok(unpack.some(frames => frames.includes('scaleX')))
+  assert.ok(unpack.some(frames => frames.includes('translateY')))
+  for (const { timing } of plays.slice(-unpack.length)) {
+    assert.ok(typeof timing === 'object')
+    assert.equal(timing.direction, 'alternate')
+    assert.equal(timing.iterations, 2)
+  }
+  const list = find('article')
+  list.scrollTop = 90
+  assert.deepEqual(activate('package-viewer'), unpack)
+  assert.equal(find('article'), list)
+  assert.equal(list.scrollTop, 90)
   assert.deepEqual(activate('weather'), [])
   assert.equal(tab('weather').querySelector('path')?.getAttribute('d'), 'M1 1h2')
   let reduced = true
   Object.assign(window, { matchMedia: () => ({ matches: reduced }) })
-  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings', 'city-weather', 'rss']) {
+  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings', 'city-weather', 'rss', 'package-viewer']) {
     assert.deepEqual(activate(id), [])
   }
+  assert.equal(morphs.length, 2)
   reduced = false
-  await kernel.updateModules([kernel.plugins.get('ui-shell').entry, page('other', 'city-weather')])
-  assert.deepEqual(activate('city-weather'), [])
-  assert.equal(tab('city-weather').querySelector('path')?.getAttribute('d'), 'M1 1h2')
+  await kernel.updateModules([
+    kernel.plugins.get('ui-shell').entry, page('other', 'city-weather'), page('another', 'package-viewer'),
+  ])
+  for (const id of ['city-weather', 'package-viewer']) {
+    assert.deepEqual(activate(id), [])
+    assert.equal(tab(id).querySelector('path')?.getAttribute('d'), 'M1 1h2')
+  }
 })
 
 test('web navigation suppresses selection while editors and page content remain selectable', async t => {
@@ -1356,6 +1417,38 @@ test('installed rows and details keep the recorded owner and update matching att
   assert.equal(row.hasAttribute('aria-label'), false)
   assert.equal(owner(), null)
   assert.doesNotMatch(detail.textContent, /matched-user|官方/)
+})
+
+test('unsupported market tiles explain the host restriction without starting a preview', async t => {
+  const start = setupClient(t)
+  const repository = { id: 'flowx', url: 'https://example.test/repo.git' }
+  const catalog = { repository, revision: 'a', updateFrom: {} }
+  const restricted = { name: 'native', version: '1', platforms: ['macos-arm64'], banner: 'Featured',
+    platformError: '当前主机为 linux-x64，插件仅支持 macos-arm64' }
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/plugins') return Response.json({ plugins: [] })
+    if (url === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {}, catalogs: [catalog] })
+    if (url.endsWith('/flowx/plugins')) return Response.json({ ...catalog, plugins: [restricted, { name: 'portable' }] })
+    requests.push(url)
+    throw new Error(url)
+  })
+  await start(marketPlugins)
+  button('[data-nav=plugins]').click()
+  const tile = await waitFor(() => button('.fx-market-tile'), 'platform-specific plugin')
+  assert.equal(tile.getAttribute('aria-disabled'), 'true')
+  assert.match(tile.textContent!, /不支持当前主机/)
+  const panel = find('.fx-market-panel')
+  const scroll = find('.fx-plugins-page')
+  scroll.scrollTop = 80
+  tile.focus()
+  tile.click()
+  assert.equal(document.activeElement, tile)
+  assert.equal(scroll.scrollTop, 80)
+  assert.equal(panel.hidden, false)
+  assert.ok(panel.textContent!.includes(restricted.platformError))
+  assert.equal(button('.fx-market-item:nth-child(2) .fx-market-tile').getAttribute('aria-disabled'), null)
+  assert.deepEqual(requests, [])
 })
 
 test('official badges link directly to each plugin directory from market cards and installed details', async t => {

@@ -104,12 +104,10 @@ export function apply(ctx) {
       ])
       if (disposed || request !== revision) return
       const prefs = Object.fromEntries(entries)
-      const { enabled, preview } = prefs
       const startup = !state.calendar
       state.calendar = calendar
-      state.enabled = enabled !== false
-      state.selected = calendar.development && typeof preview === 'string' && Object.hasOwn(festivals, preview)
-        ? preview : 'auto'
+      state.enabled = prefs.enabled !== false
+      state.selected = calendar.preview?.id ?? 'auto'
       const auto = state.selected === 'auto'
       const id = auto ? calendar.active?.id : state.selected
       state.occasion = id && calendar.active?.id === id ? calendar.active.date : 'preview'
@@ -119,7 +117,7 @@ export function apply(ctx) {
         ? id : undefined
       const intro = auto ? calendar.active : startup ? { preview: true } : null
       display(state.enabled && !state.dismissed && Object.hasOwn(festivals, id) ? id : undefined, intro)
-      // The storage notification can supersede the read started by save().
+      // A cross-window notification can supersede the read started by save().
       if (pendingPreview && pendingPreview === state.current?.id) scene.replay()
       pendingPreview = undefined
       state.message = ''
@@ -135,16 +133,20 @@ export function apply(ctx) {
     update()
   }
   async function save(key, value) {
-    if (disposed || saving.has(key) || (key === 'preview' && !state.calendar?.development)) return
+    if (disposed || saving.has(key)) return
     saving.add(key)
     state.busy = true
     update()
     try {
-      if (value === undefined) await ctx.storage.delete(key)
+      if (key === 'preview') {
+        const id = value === 'auto' ? null : value
+        await apiRequest('/festivals/preview', { method: 'POST', body: { id } })
+        pendingPreview = id
+      } else if (value === undefined) await ctx.storage.delete(key)
       else await ctx.storage.set(key, value)
       if (disposed) return
-      if (key === 'preview') pendingPreview = value !== 'auto' ? value : undefined
       await refresh()
+      return true
     } catch {
       state.message = '保存失败，请检查主机连接后重试。'
     } finally {
@@ -154,7 +156,8 @@ export function apply(ctx) {
     }
   }
 
-  ctx.provide('festivals', { current: () => state.current })
+  const replay = () => scene?.replay()
+  ctx.provide('festivals', { current: () => state.current, replay })
   ctx.shell.registerSettings('festivals', '节日氛围', 'M4 9h16v12H4zM2 6h20v4H2zM12 6v15M12 6C4 6 5 1 8 2q2 0 4 4c8 0 7-5 4-4q-2 0-4 4', () =>
     settings({
       subscribe(listener) {
@@ -162,15 +165,18 @@ export function apply(ctx) {
         listener(state)
         return () => listeners.delete(listener)
       },
-      save, canDecorate, replay: () => scene?.replay(), restore: () => {
+      save, canDecorate, replay, restore: () => {
         if (state.dismissed) save('dismissed.' + state.dismissed)
       },
       restoreDecoration: () => {
         if (state.hiddenDecoration) save('hiddenDecoration.' + state.hiddenDecoration)
       },
     }))
+  ctx.on('invalidate', key => {
+    if (key === 'festivals') refresh()
+  })
   ctx.storage.onChange(key => {
-    if (!key || key === 'preview' || key === 'enabled' || key.startsWith('dismissed.') ||
+    if (!key || key === 'enabled' || key.startsWith('dismissed.') ||
         (canDecorate && key.startsWith('hiddenDecoration.'))) refresh()
   })
   ctx.effect(() => {

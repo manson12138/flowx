@@ -248,10 +248,9 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 | `agent.sessions` | `flowx-node-agent` | 查询任务键最近关联的 50 条会话及占用状态，effect=`idempotent`。 |
 | `jira.list`、`jira.get` | `flowx-node-jira` | 依赖 `nodes`、`jira` 和 `projects:jira`。分页读取事项或获取单项详情及可用流转。effect=`idempotent`。 |
 | `jira.transition`、`jira.comment`、`jira.assign` | `flowx-node-jira` | 通过 `ctx.jira` 写入，effect=`external`。写入前核对事项键和连接，流转匹配当前允许的唯一操作。中断后先核实再决定补录或人工重试。应用凭据不进入节点输入、输出或 journal。 |
-| `tmm.send` | `flowx-node-tmm` | `external`。按 `messageType` 发送文本、图片或 @ 成员消息，只等 SDK 成功回执。 |
-| `tmm.card` | `flowx-node-tmm` | `external`。发送 22 型 HTML 卡片，可设置标题、主题和最多四个操作按钮。返回卡片回执，等待点击由 `tmm.receive` 负责。 |
-| `tmm.receive` | `flowx-node-tmm` | `idempotent`。挂起等待第一条匹配消息，支持可选 `chatId`、`sender`、`filter` 和 `replyTo`。 |
 | `human.confirm` | `flowx-node-human` | 输入 `{ question }`，调用 `exec.suspend({ question })` 挂起并等待外部 resume 提交 boolean，输出 boolean。effect=`external`。用于人工审批/确认后续流程。 |
 | `workflow.call` | `flowx-workflow-call` | 同步调用子工作流、确定性子 run id、崩溃重挂、父取消传播、跳过子流程触发器。 |
+
+[TMM 市场插件](apps.md#tmm-消息与回复) `flowx-tmm` 另提供三个节点。`tmm.send` 和 `tmm.card` 的 effect 为 `external`，发送成功后返回回执。`tmm.receive` 的 effect 为 `idempotent`，挂起等待符合条件的新消息、引用回复或卡片按钮。
 
 更多示例见[应用连接与工作流节点](apps.md)、[Agent](agent.md)和[脚本与变量](workbench.md)。

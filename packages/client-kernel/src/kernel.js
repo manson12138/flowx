@@ -878,6 +878,7 @@ async function loadPlugins(manifest, root) {
     const entries = moduleIndex(manifest.plugins ?? [])
     const failures = await kernel.activateModules(Array.from(entries.values(), entry => ({ entry })), true)
     if (failures.length) throw new Error(failures.join('\n'))
+    kernel.emit('client-ready')
   } catch (error) {
     kernel.disposePlugins()
     showFatal(root, error)

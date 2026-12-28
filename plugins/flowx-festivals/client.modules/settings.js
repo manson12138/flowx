@@ -54,6 +54,10 @@ const css = `
   border:solid var(--fx-festival); border-width:0 0 2px 2px; transform:rotate(-45deg);
 }
 .fx-settings .fx-fest-preview p { font-size:13px; margin-top:14px }
+.fx-fest-notice .fx-toast {
+  position:fixed; width:max-content; pointer-events:none; animation:fx-fest-notice 4s forwards;
+}
+@keyframes fx-fest-notice { 0%, 90% { opacity:1 } 100% { opacity:0 } }
 .fx-settings .fx-fest-error { color:var(--fx-red) }
 @media (prefers-reduced-motion:no-preference) {
   .fx-fest-switch::after { transition:transform .18s }
@@ -82,29 +86,38 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
     h('p', {}, '从节前两天显示到节日当天，重叠时优先显示较晚的节日。将鼠标移到 Flowx 角标上可关闭本次氛围。',
       canDecorate && '单独关闭窗饰会保留主题和动效。'),
     banner)
-  const node = h('div', { class: 'fx-settings' }, h('style', {}, css), inner)
+  const notice = h('div', { class: 'fx-fest-notice', role: 'status' })
+  const node = h('div', { class: 'fx-settings' }, h('style', {}, css), inner, notice)
   // A transient native disabled state would blur the focused control and flash every card.
   inner.addEventListener('click', event => {
     if (event.target.closest('[aria-disabled=true]')) event.stopPropagation()
   }, true)
-  let preview
   const reopen = h('button', { class: 'fx-fest-restore', onclick: restore }, '恢复本次氛围')
   const showDecoration = h('button', { class: 'fx-fest-restore-decoration', onclick: restoreDecoration }, '恢复本次窗饰')
-  function picker() {
-    const grid = h('div', { class: 'fx-fest-grid' }, Object.entries(festivals).map(([id, item]) =>
-      h('button', { class: 'fx-fest-choice', value: id, onclick: () => save('preview', id) },
-        mascot(), h('strong', {}, item.name), h('small', {}, item.date))))
-    return h('div', { class: 'fx-fest-preview' },
-      h('div', { class: 'fx-fest-toolbar' }, h('h2', {}, '开发预览'),
-        h('button', { value: 'auto', onclick: () => save('preview', 'auto') }, '跟随日期'),
-        h('button', { class: 'fx-fest-replay', onclick: replay }, '重播动画')),
-      grid,
-      h('p', {}, '预览会同步到其他开发窗口。选择「跟随日期」恢复自动切换。'))
+  async function select(id) {
+    if (!await save('preview', id)) return
+    notice.replaceChildren()
+    if (id === 'auto') return
+    const toast = h('div', { class: 'fx-toast', dataset: { choice: id }, onanimationend: () => toast.remove() },
+      '已选择' + festivals[id].name + '。满 1 天后，下次启动时恢复跟随日期。')
+    notice.append(toast)
   }
+  const grid = h('div', { class: 'fx-fest-grid' }, Object.entries(festivals).map(([id, item]) =>
+    h('button', { class: 'fx-fest-choice', value: id, onclick: () => select(id) },
+      mascot(), h('strong', {}, item.name), h('small', {}, item.date))))
+  const preview = h('div', { class: 'fx-fest-preview' },
+    h('div', { class: 'fx-fest-toolbar' }, h('h2', {}, '节日预览'),
+      h('button', { value: 'auto', onclick: () => select('auto') }, '跟随日期'),
+      h('button', { class: 'fx-fest-replay', onclick: replay }, '重播动画')),
+    grid,
+    h('p', {}, '默认跟随日期。手动预览会同步到所有窗口，满 1 天后在下次启动时结束。'))
+  inner.append(preview)
   function updateText(element, text) {
     if (element.textContent !== text) element.textContent = text
   }
   const dispose = subscribe(({ calendar, enabled, selected, current, dismissed, hiddenDecoration, busy, message }) => {
+    const toast = notice.firstElementChild
+    if (toast && (!enabled || toast.dataset.choice !== selected)) toast.remove()
     toggle.disabled = !calendar
     toggle.setAttribute('aria-disabled', String(busy || toggle.disabled))
     toggle.setAttribute('aria-checked', String(enabled))
@@ -126,18 +139,9 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
     visual.hidden = !placeholder.hidden
     updateText(placeholder, placeholder.hidden ? '' : !calendar ? '正在读取节日日历…'
       : enabled ? '已开启，等待下一个节日' : '节日氛围已关闭')
-    if (!calendar?.development) {
-      preview?.remove()
-      preview = undefined
-      return
-    }
-    if (!preview) {
-      preview = picker()
-      inner.append(preview)
-    }
     for (const button of preview.querySelectorAll('.fx-fest-toolbar button, .fx-fest-choice')) {
       if (button.value) button.setAttribute('aria-pressed', String(button.value === selected))
-      button.disabled = !enabled || (!button.value && !current)
+      button.disabled = !calendar || !enabled || (!button.value && !current)
       button.setAttribute('aria-disabled', String(busy || button.disabled))
     }
   })

@@ -252,7 +252,9 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
         input.current?.focus()
       } : undefined }) :
       h('div', { className: 'ag-empty' },
-        h('span', { className: 'ag-mascot', role: 'img', 'aria-label': (festival?.name ?? 'Flowx') + ' Agent' }),
+        h('span', { className: 'ag-avatar' },
+          h('span', { className: 'ag-mascot', role: 'img', 'aria-label': (festival?.name ?? 'Flowx') + ' Agent' }),
+          festival && h('button', { type: 'button', 'aria-label': '重播' + festival.name + '动画', onClick: festivals.replay })),
         project ? h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
             data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),

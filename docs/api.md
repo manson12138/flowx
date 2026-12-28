@@ -86,12 +86,13 @@
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| GET | `/api/festivals` | 返回 `{ development, active, refreshAfterMs }`。没有节日时 `active` 为 `null`，否则为 `{ id, date }`，其中 `date` 为节日当天的公历日期 `YYYY-MM-DD`。刷新间隔为距主机下一次本地午夜的毫秒数 |
-| POST | `/api/festivals/intro` | 传入自动日历的 `{ id, date }`。每次主机启动后，每个节日仅首次匹配当前日历的请求返回 `{ play: true }`。开发版恢复预览时可传 `{ preview: true }`，仅在本次启动尚未播放时获准，保留自动模式的播放机会。其余请求返回 `{ play: false }` |
+| GET | `/api/festivals` | 返回 `{ active, preview, refreshAfterMs }`。自动日历的 `active` 为 `null` 或 `{ id, date }`，其中 `date` 为节日当天的公历日期 `YYYY-MM-DD`。跟随日期时 `preview` 为 `null`，手动预览时为 `{ id, selectedAt }`，时间为主机的 Unix 毫秒时间戳。刷新间隔为距主机下一次本地午夜的毫秒数 |
+| POST | `/api/festivals/preview` | 传入 `{ id }` 手动选择节日并记录本次选择时间，传入 `{ id: null }` 立即恢复跟随日期。成功返回 `{ ok: true }` 并通知各窗口刷新。无效节日返回 400 |
+| POST | `/api/festivals/intro` | 传入自动日历的 `{ id, date }`。每次主机启动后，每个节日仅首次匹配当前日历的请求返回 `{ play: true }`。恢复预览时可传 `{ preview: true }`，仅在存在手动选择且本次启动尚未播放时获准，保留自动模式的播放机会。其余请求返回 `{ play: false }` |
 | GET | `/api/festivals/<file>.webp` | 读取[图集清单](../packages/festivals/src/artwork.ts)中的两张云朵图集和两张装饰图集 |
 | GET | `/api/festivals/decoration/:view` | 返回透明窗饰的独立 HTML。允许的视图包括 `spring-left`、`spring-right`、`spring-top`、`new-year`、`labour`、`national` 和 `christmas`，其他名称返回 404 |
 
-开关、单次关闭状态和预览保存在 `flowx-festivals` 的页面分区。日历接口始终返回主机日期对应的节日，独立于预览选择和关闭状态。
+开关和单次关闭状态保存在 `flowx-festivals` 的页面分区。主机分区保存手动选择，仅在主机启动时清除已满 24 小时的预览。日历接口的 `active` 始终按主机日期计算，独立于预览选择和关闭状态。
 
 ## 插件管理
 
@@ -107,6 +108,10 @@
 | POST | `/api/plugins/preview/local`、`/api/plugins/preview/git` | 与对应安装接口使用相同来源参数。返回 `{ plugin, currentVersion?, registrations, fingerprint }`，不执行或发布插件。页面批准后将 `fingerprint` 加入安装请求，内容或本地状态变化返回 409 |
 | POST | `/api/plugins/install/local` | body `{ path }`（host 本机文件夹）或 `{ files: [{ path, contentBase64 }] }`（浏览器选择的文件夹）。复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
 | POST | `/api/plugins/install/git` | body `{ url, ref? }`。`git clone --depth 1` 后校验并复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
+
+插件信息与市场列表可返回 `platforms` 和 `platformError`。前者是[主机平台](extensions.md#主机平台)目标，后者仅在不兼容时给出原因。不兼容的预览、安装、更新、启用或重载返回 409 `UNSUPPORTED_PLATFORM`，批量操作按项返回错误。市场更新统计会跳过不兼容版本。
+
+浏览器上传插件、导出插件包和市场投稿均限制为每个插件最多 4000 个文件、合计 32 MiB 原始内容。接收插件文件的 JSON 请求体上限为 48 MiB，包含 Base64 编码和文件路径。
 
 重新启用插件的响应可另带 `workflowsToEnable: [{ id, title }]`。只列出此前自动停用、仍依赖本次恢复的插件且已通过完整编译检查的工作流。列表为空时省略。若 `restartRequired` 为真，等待重启后再检查。
 
@@ -143,16 +148,16 @@
 
 | 路径 | 用法 |
 | --- | --- |
-| `/inspect` | 传入 `source`，选择列表中的 `dev:名称`、`external:名称`、`installed:名称`，或 `folder` 和 `files: [{path, contentBase64}]`，静态读取名称、版本、可用图片及注册项 |
-| `/draft`、`/discard` | 保存来源与文案 `{title, description, types, image, notes}`，或用 `{name}` 删除草稿 |
-| `/preview` | 提交来源和文案，返回文件差异、索引项、PR 标题及正文、账号和一次性 `ticket`。`previous` 为空表示首次投稿，升级时为原版本 |
+| `/inspect` | 传入 `source`，选择列表中的 `dev:名称`、`external:名称`、`installed:名称`，或 `folder` 和 `files: [{path, contentBase64}]`，静态读取名称、版本、支持平台、可用图片及注册项，从清单预填 `title`、`description`、`types` 和 `image` |
+| `/draft`、`/discard` | 保存来源与投稿信息 `{title, description, types, platforms, image, notes}`，或用 `{name}` 删除草稿 |
+| `/preview` | 提交来源和投稿信息。`platforms` 省略时保留源清单，传空数组清除限制，传非空数组指定发布平台。返回文件差异、索引项、PR 标题及正文、账号和一次性 `ticket`。`previous` 为空表示首次投稿，升级时为原版本 |
 | `/file` | 带上原输入、`ticket` 和列表中的 `path`，核对后可查看不超过 512 KiB 的文本文件，修改项同时展示原版 |
 | `/submit` | 重新提交原输入，增加 `ticket` 和 `confirm: true`。只有取得用户明确授权后才可调用。重复、过期或内容变化须重新确认 |
 | `/delist-preview` | 提交 `{ name, version, category, reason }`，返回公开说明、删除文件列表、下架记录路径及一次性 `ticket` |
 | `/delist-submit` | 原样提交上一步的申请字段，附 `ticket` 和 `confirm: true`，创建或更新下架 PR |
 | `/refresh` | 同步当前账号的 PR、检查、审核意见及合并状态，按需触发默认市场刷新 |
 
-预览和提交均以 GitHub 当前账号及 `wwog/flowx-marketplace:main` 为准。首次投稿只能新增目录和对应的 `listings/<插件名>.json`。投稿 PR 禁止改动 `index.jsonl`，合并后由 GitHub Actions 自动生成。升级仅限原投稿人，须提高版本并保留已有文件。下架仅限原投稿人，申请不接受客户端指定删除路径。返回记录的 `delist` 字段包含类别和说明。合并后从 `merged` 同步到 `delisted`，关闭未合并则为 `closed`。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
+预览和提交均以 GitHub 当前账号及 `wwog/flowx-marketplace:main` 为准。投稿只写插件目录。表单将简介和平台写入投稿副本的 `plugin.json` 顶层，展示名、分类、图标和核验后的署名写入 `marketplace`。更新说明只进入 PR。预览、文件内容、大小和确认票据均按最终副本计算。投稿 PR 禁止改动 `listings/` 和 `index.jsonl`，合并后由 GitHub Actions 自动生成。升级仅限原投稿人，须提高版本并保留已有文件。下架仅限原投稿人，申请不接受客户端指定删除路径。返回记录的 `delist` 字段包含类别和说明。合并后从 `merged` 同步到 `delisted`，关闭未合并则为 `closed`。客户端不能指定投稿人或授权范围。原投稿人缺失、不唯一或与账号不符返回 403 `PLUGIN_AUTHOR_MISMATCH`，版本或文件范围无效返回 400 `INVALID_PUBLICATION`，账号或已确认内容变化须重新预览。
 
 ### 默认市场审核
 
@@ -173,9 +178,11 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/rss` | 返回包含来源、文章、已读状态和上次刷新错误的 `{ feeds }` |
-| POST | `/api/rss/feeds`、`/api/rss/refresh`、`/api/rss/read` | 分别用 `{ url }` 添加订阅、无参数刷新所有来源、用 `{ ids, read }` 修改阅读状态。返回更新后的 `{ feeds }` |
-| DELETE | `/api/rss/feeds/:id` | 移除一个来源，返回 `{ feeds }` |
+| GET | `/api/rss/status` | 只读本机缓存，返回未读总数 `unread`、自动刷新开关 `autoRefresh` 和下次复查缓存的间隔 `checkAfterMs`（毫秒，`null` 表示无需复查） |
+| GET | `/api/rss` | 返回上述摘要和 `feeds`，包含来源、文章、已读状态和上次刷新错误。不会请求订阅源 |
+| POST | `/api/rss/feeds`、`/api/rss/refresh`、`/api/rss/read` | 分别用 `{ url }` 添加订阅、无参数手动刷新所有来源、用 `{ ids, read }` 修改阅读状态。返回更新后的摘要和 `feeds` |
+| POST | `/api/rss/settings` | 用 `{ autoRefresh: boolean }` 设置是否每天在本机零点自动刷新，默认开启。返回更新后的摘要和 `feeds` |
+| DELETE | `/api/rss/feeds/:id` | 移除一个来源，返回更新后的摘要和 `feeds` |
 | GET | `/api/city-weather/search` | 用 `name` 搜索城市，返回 `{ results }` |
 | GET | `/api/city-weather/forecast` | 用 `city` 查询，可同时指定 `latitude` 和 `longitude`。返回当前天气、七天预报和获取时间 |
 
@@ -223,9 +230,9 @@
 | POST | `/api/apps/:id/projects`、`/issues`、`/issue`（同一应用前缀） | 按 `site` 查询项目，传 `project` 和可选 `cursor` 分页读取事项，传 `project` 和 `id` 读取详情。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/catalog` | Jira、TAPD 本地目录。`mode` 可选 `local`、`sync` 或 `full`，需要 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/options` | 读取 Jira、TAPD 节点字段候选项，需要 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/scan` | 启用桌面扫码插件的 TAPD 传 `{}`，TMM 传 `{ dev }`，微信（`weixin`）传 `{ project }` 获取二维码、过期时间和 ticket。传 `{ ticket }` 查询状态，0 等待扫码、1 等待手机确认、2 已连接、3 需提交 `{ ticket, pin }`（数字字符串）。附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/tmm/profile` | 读取当前登录昵称、环境、TMM 数据根目录和本机会话数量，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/tmm/options` | 从已连接账号读取会话选项，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/scan` | 启用桌面扫码插件的 TAPD 传 `{}`，安装 `flowx-tmm` 后 TMM 传 `{ dev }`，微信（`weixin`）传 `{ project }` 获取二维码、过期时间和 ticket。传 `{ ticket }` 查询状态，0 等待扫码、1 等待手机确认、2 已连接、3 需提交 `{ ticket, pin }`（数字字符串）。附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/tmm/profile` | `flowx-tmm` 提供。读取当前登录昵称、环境、TMM 数据根目录和本机会话数量，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/tmm/options` | `flowx-tmm` 提供。从已连接账号读取会话选项，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/quotas` | 需 `X-Flowx-Apps: 1`。按需返回支持订阅查询的已连接应用数组。每项含 `id`、`name` 及 `quota`，其中 `plan`、`balance` 可选，`windows` 含周期分钟数、已用百分比和重置时间戳（毫秒）。登录方式不支持时 `quota` 为 null，提供方失败时返回 `unavailable: true` |

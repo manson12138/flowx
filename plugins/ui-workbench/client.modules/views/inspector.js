@@ -1,7 +1,7 @@
 import { h } from '@flowx/client-modules/ui'
 import { fieldMode } from '../model/values.js'
 import { nodeWarnings } from '../model/diagnostics.js'
-import { renderWarnings } from './node-card.js'
+import { renderWarnings, reserveWarningSpace } from './node-card.js'
 import { fitView } from '../canvas/viewport.js'
 import {
   nodeDisplayDescription,
@@ -206,10 +206,23 @@ export function renderSidebarOnly(app) {
   const main = app.rootEl?.querySelector('.fx-main')
   if (!main || state.history.open) return
   main.querySelector('.fx-node-tools')?.replaceWith(renderNodeTools(state))
-  main.querySelector('.fx-editor-panel')?.remove()
+  const previous = main.querySelector('.fx-editor-panel')
+  const scroll = previous?.querySelector('.fx-side-scroll')?.scrollTop
+  const active = previous?.ownerDocument.activeElement
+  const key = previous?.contains(active) && active?.dataset.configKey
   const panel = renderEditorPanel(state)
-  if (panel) main.appendChild(panel)
-  else if (state.fitOnPanelClose) {
+  const samePanel = panel && panel.dataset.panelKey === previous?.dataset.panelKey
+  if (samePanel) reserveWarningSpace(state, previous.querySelector('[data-node-warnings]'),
+    panel.querySelector('[data-node-warnings]:empty'))
+  previous?.remove()
+  if (panel) {
+    main.appendChild(panel)
+    if (samePanel) {
+      if (scroll) panel.querySelector('.fx-side-scroll').scrollTop = scroll
+      if (key) [...panel.querySelectorAll('[data-config-key]')].find(el => el.dataset.configKey === key)
+        ?.focus({ preventScroll: true })
+    }
+  } else if (state.fitOnPanelClose) {
     state.fitOnPanelClose = false
     fitView(app)
   }

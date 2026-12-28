@@ -59,7 +59,7 @@ flowchart TB
 | `/api/workflows`、`/api/runs` 等 | [flowx-api](../packages/api/src/index.ts) | 将请求转交给定义和运行服务，提供节点目录和运行事件 |
 | `clientModules`、`pluginDev`、`pluginInstaller` | [flowx-client-modules](../packages/client-modules/src/index.ts)、[flowx-plugins](../packages/plugin-manager/src/index.ts) | 发布前端模块，管理插件目录、安装与更新 |
 | `/api/marketplace/repositories` | [flowx-marketplace](../packages/marketplace/src/index.ts) | 管理市场仓库、检测新版、预览并手动安装或更新插件 |
-| `apps`、`jira`、`tapd`、`tmm` | [flowx-apps](../packages/apps/src/index.ts) 和各 `flowx-app-*` | 分开管理应用授权与具体平台操作 |
+| `apps`、`jira`、`tapd` | [flowx-apps](../packages/apps/src/index.ts) 和各 `flowx-app-*` | 分开管理应用授权与具体平台操作 |
 | `projects:jira`、`projects:tapd` | Jira 和 TAPD 连接插件复用[项目库](../packages/projects/src/index.ts) | 同步项目和事项，本地搜索，在线读取详情 |
 | `discovery` | [flowx-discovery](../packages/discovery/src/index.ts) | 提供按会话授权的能力目录、开发资料与工具，按插件生命周期管理扩展操作 |
 | `agents` | [flowx-agent](../packages/agent/src/index.ts) | 项目绑定、会话、审批和提供者注册。首方[适配器](../packages/agent-codex/src/index.ts)调用本机 Codex |
@@ -83,7 +83,7 @@ Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onl
 
 [扫码会话](../packages/app-tapd/src/session.ts) 通过继承的私有双向管道调用[桌面插件](../src-tauri/src/tapd/mod.rs)，只允许取码、轮询、访问指定的 TAPD 接口和关闭会话。每次扫码或恢复创建独立的隐藏窗口、内存会话和工作线程。主窗口只显示二维码和状态。隐藏页保持脚本运行以接收手机确认，等工作区导航提交后卸载登录页，改用无业务脚本的同源页面执行网页请求。主机确认当前用户和参与项目后才替换绑定。只有 TAPD 域的会话数据随绑定在主机加密保存。空闲两分钟后销毁隐藏窗口，下次在线操作时恢复并核对账户。读取 Apps 列表和本地目录不会创建窗口。
 
-[TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内按需加载其 `native/` 目录中匹配当前平台和架构的 release 版 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
+[TMM](apps.md#tmm-消息与回复) 通过市场插件 `flowx-tmm` 一次安装。该插件注册 Apps 扫码连接、账号视图和 `tmm.send`、`tmm.card`、`tmm.receive` 三个外部节点，内部共享 SDK 会话。插件按需解压并加载随包签名的 Apple Silicon 原生模块，主程序发行包不含该模块。发送节点收到回执后完成，收取节点用运行时持久等待关联回执和可选按钮。主机就绪时插件恢复自己的开放等待，卸载时释放监听和 SDK 会话。
 
 [微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开、卸载或主动检测失败时中止长轮询和在途轮次。检测失败保留授权、游标和工作流等待，只有最新一次检测可改变连接状态，避免接收节点撤下后把消息误交给 Agent。新授权创建新会话，重启沿用原会话。
 
@@ -109,7 +109,7 @@ Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onl
 
 手动聊天中，提供者通过 `TurnSink.setSteer` 登记当前轮次的补充消息回调和图片能力。[轮次队列](../packages/agent/src/turns.ts)检查会话、轮次和可选的提问 ID，同一时间只转发一条消息。首条消息和插话共用图片校验、文件引用与 Codex 输入格式。插话通过 `turn/steer` 指定线程和 `expectedTurnId`，确认后按 `user` 角色记录。图片按消息 ID 保存到 `agent_turns.input.followupImages`，通知各窗口重新读取输入快照，后续 SSE 增量不重复携带图片。通讯会话也可通过此通道回答异步提问。工作流任务和直发不开放这条通道。
 
-[文件附件](../packages/agent/src/attachments.ts)逐个决定传输方式。桌面端选择、拖入或粘贴时能取得原路径的文件和手动引用的主机文件直接提交 `{ path }`，主机校验后沿用原路径。只有缺少原路径的文件才在发送时逐个上传并计入 1 GiB 限额。只有声明 `streamBody: true` 的路由在访问检查通过后取得 `request.stream` 并自行限制大小，其他路由沿用 24 MiB 的缓冲上限。Agent 要求同源写入检查、专用请求头和已知长度，按随机 ID 暂存原始字节。提交消息时校验文件名和上传 ID，按文件分目录保存上传副本。首条消息的 `input.files` 和已确认插话的 `user.files` 只含名称、路径和大小。
+[文件附件](../packages/agent/src/attachments.ts)逐个决定传输方式。桌面端选择、拖入或粘贴时能取得原路径的文件和手动引用的主机文件直接提交 `{ path }`，主机校验后沿用原路径。只有缺少原路径的文件才在发送时逐个上传并计入 1 GiB 限额。只有声明 `streamBody: true` 的路由在访问检查通过后取得 `request.stream` 并自行限制大小，普通缓冲路由的 `maxBodyBytes` 默认为 24 MiB。接收 Base64 插件文件的安装、预览及投稿路由将其设为 48 MiB，解码后的文件合计上限为 32 MiB。Agent 要求同源写入检查、专用请求头和已知长度，按随机 ID 暂存原始字节。提交消息时校验文件名和上传 ID，按文件分目录保存上传副本。首条消息的 `input.files` 和已确认插话的 `user.files` 只含名称、路径和大小。
 
 发送给提供者时，`# Files mentioned by the user:` 下按行列出 `## 文件名: 绝对路径`，提醒模型区分文档指令与用户请求，再用 `## My request:` 引出提问。文件正文不拼进消息，路径清单不写入用户正文或标题生成请求。图片仍由模型的图片输入通道传递。
 
@@ -161,13 +161,13 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 [GitHub 连接器](../packages/app-github/src/index.ts)通过 Apps 注册设备 OAuth，固定请求 `public_repo`，只在主机轮询设备码、处理降速和刷新令牌。Apps 和插件投稿页共用一次性代码弹窗。桌面端由本机主机打开连接器核验过的授权地址，网页端在点击时打开新标签页，收到代码后跳转。Apps 保存加密连接，换绑、断开和卸载使旧票据失效。账号和访问范围在授权和续期时核验。主机按需取得 GitHub 会话，逐次请求检查绑定是否仍有效。连接器不注册工作流节点，也不向页面暴露通用 GitHub 写接口。
 
-[投稿服务](../packages/marketplace/src/submissions.ts)与市场浏览分开，主机 `ctx.storage` 保存本机文案草稿和按目标仓库、账号数字 ID 分区的投稿记录。静态检查通过后从 GitHub 读取 `wwog/flowx-marketplace:main` 的文件树和对应的 `listings/<插件名>.json`。确认票据在内存保存 15 分钟，绑定账号、基准提交、文件清单及内容、索引和 PR 文案。提交时重新检查同一份内容，每个账号的同名投稿互斥。
+[投稿服务](../packages/marketplace/src/submissions.ts)与市场浏览分开，主机 `ctx.storage` 保存本机文案草稿和按目标仓库、账号数字 ID 分区的投稿记录。从 GitHub 读取 `wwog/flowx-marketplace:main` 的文件树和对应的 `<插件名>/plugin.json`，确保 CI 尚未发布时也能核对最新版本与归属。确认票据在内存保存 15 分钟，绑定账号、基准提交、文件清单及内容、索引和 PR 文案。提交时重新检查同一份内容，每个账号的同名投稿互斥。
 
 [GitHub 投稿](../packages/marketplace/src/github.ts)通过 Git 对象 API 写入指定 Fork 的独立分支。仓库所有者使用界面投稿时在同仓创建分支，也可通过 Git 直接推送到市场的 `main`。分支名、预期提交和 PR 编号分步保存，断线后核对分支与已有 PR，再继续未完成的步骤。更新以最新官方树生成单插件变更，保留原投稿分支历史，禁止强制推送。
 
-主机与 [PR 检查器](https://github.com/wwog/flowx-marketplace/blob/main/.github/check-marketplace.ts)共用[投稿规则](../packages/marketplace/src/publication.ts)。首次投稿只能在未占用的同名目录新增文件，并新增同名独立条目，`maintainers` 只登记首次投稿人的 GitHub 数字 ID。首次投稿和升级时，主机将核验过的 GitHub 用户名写入 `owner`，PR 检查器用事件中的作者登录名核对署名。升级以主分支原条目的唯一 ID 为准，原清单名称和版本须与索引一致，新版本须更高。只允许在该目录增加或修改文件并更新自己的条目，禁止删除、改名、修改文件权限或变更归属。主机在预览和提交时向 GitHub 复核当前账号。CI 按 GitHub 事件核对 PR 作者、来源仓库所有者和事件发起人，检查合并结果相对基准提交的全部文件差异，并逐字节核对预期条目。
+主机与 [PR 检查器](https://github.com/wwog/flowx-marketplace/blob/main/.github/check-marketplace.ts)共用[投稿规则](../packages/marketplace/src/publication.ts)。首次投稿只能在未占用的同名目录新增文件。表单将简介和平台分别写入投稿清单的 `description` 和 `platforms`，展示名、分类和相对图标路径写入 `marketplace`。主机在预览和提交时向 GitHub 复核当前账号，填写 `marketplace.maintainers`（唯一的首次投稿人数字 ID）与 `marketplace.owner`（当前用户名）。推荐语只沿用主分支清单中的 `marketplace.banner`。升级须核对原作者 ID、提高版本并保留既有文件及其权限。CI 按 GitHub 事件核对 PR 作者、来源仓库所有者和事件发起人，检查合并结果相对基准提交的所有差异，并比对从清单生成的条目和按投稿规则计算的预期条目。
 
-投稿、升级、下架 PR 均不得修改根目录的 `index.jsonl`。主分支上条目发生变化后，[发布工作流](https://github.com/wwog/flowx-marketplace/blob/main/.github/workflows/publish-index.yml)串行读取最新主分支，从所有独立条目生成索引，核对清单和作者，保留既有顺序。它只提交总索引，普通推送遇到并发更新会重新读取主分支并生成。浏览和安装继续使用已发布的总索引。
+投稿、升级、下架 PR 均不得修改 `listings/` 或 `index.jsonl`。[发布工作流](https://github.com/wwog/flowx-marketplace/blob/main/.github/workflows/publish-index.yml)串行读取最新主分支的各插件清单，从同一份数据生成独立条目和总索引，清理已下架条目。旧总索引只决定展示顺序。两种生成物一并提交，遇到并发推送时重新读取主分支并生成。浏览和安装继续使用已发布的总索引。
 
 [市场审核](../packages/marketplace/src/reviews.ts)只允许默认仓库所有者使用。市场根据更新摘要中的本机 GitHub 连接状态决定是否读取审核摘要，确认身份后在「我的投稿」旁显示「审核 PR」。待审数覆盖所有分页，排除本人提交、草稿和当前提交已批准或已要求修改的 PR。新提交重新计数，待审项排在列表前面。市场可见时每分钟刷新数量，刷新保留当前审核意见和阅读位置。账号失去权限时移除入口并关闭审核页面。
 
@@ -175,11 +175,11 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 投稿页可见时每 30 秒同步，合并后须在默认市场 Git 索引看到相同投稿人的目标版本或更高版本才标为已上架。
 
-[下架申请](../packages/marketplace/src/delisting.ts)与发布共用 GitHub 会话、同名互斥、一次性票据和 PR 审核记录。市场页根据缓存索引的唯一投稿人 ID 列出账号名下的插件，不要求本机有源码或投稿历史。预览和提交分别核对当前 GitHub 身份、`main` 目录树、原清单与索引。下架票据还绑定申请类别、理由、原目录对象和待删除文件，不能用于发布或更换目标。公开文案检查常见凭据格式，包括未加引号的密钥配置和 HTTP 授权头。
+[下架申请](../packages/marketplace/src/delisting.ts)与发布共用 GitHub 会话、同名互斥、一次性票据和 PR 审核记录。市场页根据缓存索引的唯一投稿人 ID 列出账号名下的插件，不要求本机有源码或投稿历史。预览和提交分别核对当前 GitHub 身份、`main` 目录树、原清单中的版本与归属。下架票据还绑定申请类别、理由、原目录对象和待删除文件，不能用于发布或更换目标。公开文案检查常见凭据格式，包括未加引号的密钥配置和 HTTP 授权头。
 
 升级和下架之间切换时，若上次提交失败或中断且本机没有 PR 编号，主机在预览和确认时分别按原分支查询 GitHub。仅在两次均确认没有 PR 时允许切换，票据绑定原记录及其更新时间。用户确认后将旧记录标为已关闭，使用独立新分支，保留旧分支。沿用同类申请时仍可继续原提交。
 
-下架 PR 仅删除该插件目录与对应独立条目，写入 `.delisted/<插件名>.json`，保存原作者 ID、版本、原目录 Git 对象 ID、类别与公开理由。检查器对照基准提交逐一核对，仓库所有者审核理由与影响后手动合并。合并后同步默认市场，确认索引已无该名称才标记为「已下架」。本机安装状态和数据保持不变。重新上架要求同一账号、同一名称和更高版本。
+下架 PR 仅删除该插件目录，写入 `.delisted/<插件名>.json`，保存原作者 ID、版本、原目录 Git 对象 ID、类别与公开理由。检查器对照基准提交逐一核对，仓库所有者审核理由与影响后手动合并。合并后同步默认市场，确认索引已无该名称才标记为「已下架」。本机安装状态和数据保持不变。重新上架要求同一账号、同一名称和更高版本。
 
 ### 插件市场
 
@@ -217,9 +217,17 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 `flowx-plugins` 用主机 `ctx.storage` 保存停用时实际注册的节点类型。启动时对已停用的插件读取这些记录，缺少记录时从清单和入口静态提取，不执行插件。已有可用提供者的类型优先。工作流仍引用已停用节点时，主机关闭其自动触发。普通主机插件等待重启卸载期间也立即撤下节点。工作台按 `/api/nodes` 的可用节点和 `disabledNodes` 更新编辑卡片。运行到缺失节点时，运行时记录带原因的 `NODE_NOT_FOUND`，画布顶部显示运行错误，执行历史保留原始结果。
 
-[市场中的外部插件](extensions.md#市场插件的节点和页面)按需注册页面、设置、Apps 连接、HTTP 路由、触发器和节点。主机在[热加载接口](../packages/host/src/hot-contract.ts)提供节点注册表使用的 Zod 和 HTTP 错误类型。普通插件和热加载插件共用[主机存储接口](../packages/host/src/storage.ts)，按插件名分区保存 JSON。`flowx.db` 的 `plugin_storage` 表以插件名和键为联合主键，只有活动 Fiber 可以写入。插件预检使用进程内存库及模拟服务，不发出主机就绪事件。热加载连接器可注册 Apps、触发器和节点，通过受限接口访问自身授权及等待。主机已就绪时仅对提交后仍活动的插件补发就绪通知。客户端完成模块切换后通知 Apps 刷新目录。
+[平台校验](../packages/host/src/platforms.ts)使用主机进程的系统和架构。`plugin.json` 可声明 [`platforms`](extensions.md#主机平台)，省略时支持全部平台。主机扫描清单时验证格式，在导入代码或发布客户端入口前过滤不兼容的插件。安装、启用、重载和执行测试都受此约束。静态检查和投稿可以在其他平台执行。
 
-RSS 订阅器保存来源、最近的文章和已读状态。天气插件按经纬度合并并发请求，成功结果由页面和工作流共享 60 分钟。所选城市经页面存储接口写入主机，预报只在主机缓存，切换城市或重新打开页面不会延长有效期。
+市场在缓存中保留目标列表，按当前主机计算兼容性。预览、安装或更新先检查市场条目，再核实下载的清单。更新合并只比较兼容版本。投稿表单的选择在内存中写入投稿副本，文件预览、大小限制、审核指纹、预计生成的条目和 Git 提交共用同一份内容。
+
+[市场中的外部插件](extensions.md#市场插件的节点和页面)按需注册页面、设置、Apps 连接、HTTP 路由、触发器和节点。主机在[热加载接口](../packages/host/src/hot-contract.ts)提供节点注册表使用的 Zod 和 HTTP 错误类型。普通插件和热加载插件共用[主机存储接口](../packages/host/src/storage.ts)，按插件名分区保存 JSON。`flowx.db` 的 `plugin_storage` 表以插件名和键为联合主键，只有活动 Fiber 可以写入。插件预检使用进程内存库及模拟服务，不发出主机就绪事件。热加载连接器可注册 Apps、触发器和节点，通过受限接口访问自身授权及等待。主机已就绪时仅对提交后仍活动的插件补发就绪通知。客户端完成模块切换后通知 Apps 刷新目录。工作台按节点提供者查找可选的 [`workbench.nodes.<插件名>` 服务](extensions.md#市场插件的节点和页面)，在客户端初次就绪和模块变动后刷新摘要。
+
+[RSS 订阅器](https://github.com/wwog/flowx-marketplace/tree/main/flowx-rss)在主机存储中保存来源、文章、已读状态、自动刷新开关和上次自动刷新的本地日期。主机就绪后等待下一个本地零点，默认每天自动刷新一次。请求前先记录日期，失败时保留旧文章，当天不自动重试。手动刷新不受次数限制，并发刷新共享同一批请求。卸载时清除计时器并中止请求。
+
+RSS 导航角标独立于文章页，按所有来源统计未读数。页面插件启动时从主机读取未读摘要，打开页面和运行 `rss.latest` 时只读缓存。页面按主机返回的时间复查本机缓存，窗口间通过 `BroadcastChannel` 通知变更。添加订阅和 `rss.read` 只访问指定的来源。
+
+天气插件按经纬度合并并发请求，成功结果由页面和工作流共享 60 分钟。所选城市经页面存储接口写入主机，预报只在主机缓存，切换城市或重新打开页面不会延长有效期。
 
 [软件包管理](https://github.com/wwog/flowx-marketplace/tree/main/flowx-package-viewer)通过热加载插件提供「软件包」页面和 `/api/package-viewer` 路由。首次刷新时启动一个独立的 Node.js 子进程，负责调用本机管理器、解析清单、检查新版本和编码结果。首次加载分批展示已返回的清单，后续刷新保留上次结果直至本次扫描完成。子进程分块传输编码后的快照，主机收到完整快照后在内存中复用该响应。页面在任务期间轮询 `/api/package-viewer/status`，仅在快照版本变化时读取完整清单。长列表只渲染视口附近和键盘导航所需的行。
 
@@ -290,7 +298,7 @@ Telegram、微信、TMM、Jira 和 TAPD 节点声明固定的应用 ID，包括�
 ### 工作流和插件的传输
 
 - `GET /api/workflows/:id/export` 返回 `*.flowx.json`。画布仍使用 `id`、`title`、`description` 和 `graph`。有外部依赖时，传输层增加 `plugins` 数组。[插件管理器](../packages/plugin-manager/src/index.ts)按节点所有者和已知的停用记录找出外部插件，按主机服务注入关系先收集提供方，相同插件只打包一次。系统插件不打包。缺失且无法确定来源的节点保留原配置，接收方检查本机可用性。
-- `GET /api/plugins/:name/export` 单独下载 `*.flowx-plugin.json`。每个插件包包含 `name`、`version` 和 `files`，文件项包含相对路径 `path` 和 `contentBase64`。热加载主机插件使用生效中的快照，其他插件读取插件目录。跳过点开头的隐藏项，拒绝链接及特殊文件。每个插件上限为 4000 个文件和 16 MiB 原始内容。
+- `GET /api/plugins/:name/export` 单独下载 `*.flowx-plugin.json`。每个插件包包含 `name`、`version` 和 `files`，文件项包含相对路径 `path` 和 `contentBase64`。热加载主机插件使用生效中的快照，其他插件读取插件目录。跳过点开头的隐藏项，拒绝链接及特殊文件。每个插件上限为 4000 个文件和 32 MiB 原始内容。
 - 工作流与插件详情共用目录选择器，可选浏览器下载。保存到主机时，工作台向对应的 `POST /api/workflows/:id/export` 或 `POST /api/plugins/:name/export` 提交 `directory`，携带 `x-flowx-export: 1`，工作流另带当前版本的 `If-Match`。主机生成内容和文件名，通过[共用保存逻辑](../packages/server/src/export.ts)在已有目录排他创建文件，重名时编号。工作流禁止直接写入受管的画布目录，插件包禁止写入自身目录、运行快照及两者的子目录。
 - 工作台按内容识别拖入或多选的文件，插件目录递归读取。预览将画布交给 `POST /api/workflows/preview` 校验和检查本机配置，将插件文件交给 `POST /api/plugins/preview/local` 静态审核。预览不执行候选插件，不保存工作流。相同指纹合并，同名不同内容须先选定一个版本。
 - 单项确认只提交所选项。批量确认先按顺序用原文件和预审指纹调用 `POST /api/plugins/install/local`，再调用 `POST /api/workflows/import`。每项单独显示结果，成功项不重复执行。画布接口剥离传输层插件，不能借工作流导入安装代码。插件安装后重新检查关联画布，诊断和插件包都不进入工作流版本。
@@ -379,7 +387,7 @@ Codex 在默认项目和通讯会话中按相同规则选择权限配置。「�
 
 市场插件提供可选的 `marketplaceSearch` 服务。`flowx_search` 仅在指定 `kind=marketplace` 时查询默认市场和所有已添加仓库。搜索复用[市场索引](../packages/marketplace/src/updates.ts)，包含没有声明版本的条目。无缓存时等待该仓库正在进行的首次读取。单个仓库不可用时，其余结果仍然返回。先按名称和标题精确命中排序，同等匹配按仓库和索引顺序分页。
 
-[发现插件](../packages/discovery/src/providers/marketplace.ts)只返回有界的公开字段和仓库 ID。脱敏并通过会话预算检查后，通过 `present` 回调向本轮写入结构化卡片。MCP 和进程内工具共享该路径。每轮按市场和插件名去重，卡片随消息保存在运行时，不进入聊天文本历史。模型生成的 Markdown 无法创建安装按钮。
+[发现插件](../packages/discovery/src/providers/marketplace.ts)只返回有界的公开字段和仓库 ID。插件目录和市场搜索公开 `platforms` 与不兼容原因 `platformError`。开发指引提供 `hostPlatform`。搜索结果中不兼容的插件不会获得本轮安装许可。脱敏并通过会话预算检查后，通过 `present` 回调向本轮写入结构化卡片。MCP 和进程内工具共享该路径。每轮按市场和插件名去重，卡片随消息保存在运行时，不进入聊天文本历史。模型生成的 Markdown 无法创建安装按钮。
 
 管理模式可通过 `flowx_call` 请求 `action:marketplace.requestInstall`。主机只接受本轮查到且尚未安装的仓库 ID 和插件名。市场服务 `marketplaceRequestInstall` 对指定 revision 做预览，完全访问直接继续安装。其他模式通过原会话发送来源、版本和注册内容，等待本人单次批准。等待不占用安装锁。提交时复用市场安装流程，复核仓库、revision 和文件指纹。向模型返回启用、运行、热加载和是否需要重启的结果。`marketplaceUI` 只决定指引优先使用消息卡片还是工具调用，不参与授权。审批先显示风险、来源和版本，独立脱敏的市场标题置于末尾。历史卡片同时受生成时的授权和当前会话状态限制。断开通讯连接时取消尚未批准的卡片操作。
 
@@ -493,7 +501,7 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层，�
 
 [导航布局](../plugins/ui-shell/client.modules/nav.js)用 `ResizeObserver` 读取导航内容区宽度，按固定标签尺寸和间距计算两行容量。超出容量时，最后一格留给「更多」，其余标签移入浮层。主栏和浮层复用同一组页面按钮，拖动时预览顺序，松手后才把完整的 `navOrder` 保存到主机。每个窗口独立计算分行和折叠位置，调整宽度不改写顺序，也不重新挂载当前页面。
 
-`ui-shell` 统一绘制[内置导航图标](../plugins/ui-shell/client.modules/icons.js)。Agent、Apps 和默认市场的城市天气、RSS 按注册插件名和页面 ID 共同识别。其他页面沿用插件提供的静态图标。切换页面或重复点击时，先取消上一次图标动画，再按系统的动态效果偏好播放。重复点击只重播图标动画，保留已挂载的页面。
+`ui-shell` 统一绘制[内置导航图标](../plugins/ui-shell/client.modules/icons.js)。Agent、Apps 和默认市场的城市天气、RSS、软件包管理按注册插件名和页面 ID 共同识别。其他页面沿用插件提供的静态图标。「插件」只对 SVG 路径做插值，拉伸和回弹共用固定的圆角坐标，回弹时只改变四边中间的曲线。「软件包」正放和倒放同一组关键帧完成拆箱和装箱。切换页面或重复点击时，先取消上一次图标动画，再按系统的动态效果偏好播放。重复点击只重播图标动画，保留已挂载的页面。
 
 [客户端内核](../packages/client-kernel/src/kernel.js)通过 `slots.createViewCache` 管理插槽视图。`ui-shell` 每个窗口创建一个缓存，按一级页面的插槽名复用主内容和侧栏。离开页面时将节点移出文档，返回时同步恢复嵌套滚动位置，再调用 `activate` 处理本次导航目标。重复点击当前页不重新激活。设置分区和页面内部标签继续独立管理。
 
@@ -509,11 +517,13 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层，�
 
 内置插件 `flowx-festivals` 的[主机模块](../packages/festivals/src/index.ts)以本地公历日期为基准，依次检查后天、明天和今天，取首个匹配的节日。节日次日零点起，该节日退出候选范围。同日按固定公历日期、清明节气、除夕、农历月日的顺序匹配。`lunar-typescript` 离线计算农历和节气，跳过闰月中的重复节日。除夕用次日是否为正月初一判定。跨年时使用节日所属的实际日期，下一次刷新按主机本地午夜计算。
 
-[页面插件](../plugins/flowx-festivals/client.js)在启动、跨日、重新可见或收到存储变动时读取[日历接口](api.md#节日氛围)和本插件页面分区的偏好。主机以源码或发行包入口判定开发模式。仅开发模式解释 `preview`。两种模式共用总开关 `enabled`。标题角标关闭本次氛围时写入 `dismissed.<id>`，桌面窗饰单独收起时写入 `hiddenDecoration.<id>`。两项都按节日对应的公历日期生效，非当期的开发预览记录 `preview`。恢复时分别删除对应记录。单独收起或恢复窗饰保留已挂载的场景及动画进度。插件通过 `festivals.current()` 和 `festivals/change` 公开当前可见的节日或空值，Agent 更新新聊天插图和输入提示，保留已有组件、焦点和草稿。
+开发版和发行版默认跟随日期。手动选择时，主机在插件存储的 `preview` 键写入 `{ id, selectedAt }`，时间取主机当前的 Unix 毫秒时间戳。选择「跟随日期」立即删除该键。两种操作都会通过 `flowx/client-invalidate` 通知各窗口刷新。主机仅在 `flowx/host-ready` 时检查选择时间，清除已满 24 小时或无效的预览。运行中不设到期定时器，重启恢复和重播动画都不更新选择时间。
 
-`flowx-agent` 自行提供[默认头像](../packages/agent/src/mascot.webp)，并在新聊天中为头像预留固定位置。节日插件通过 `--fest-mascot` 切换为与设置预览相同的图集单元。节日结束、关闭氛围或卸载节日插件时，原位置恢复默认头像。
+[页面插件](../plugins/flowx-festivals/client.js)在启动、跨日、重新可见或收到变动通知时读取[日历接口](api.md#节日氛围)和本插件页面分区的偏好。总开关 `enabled` 关闭时隐藏氛围。开启时优先显示手动选择，没有手动选择时按日历显示。标题角标关闭本次氛围时写入 `dismissed.<id>`，桌面窗饰单独收起时写入 `hiddenDecoration.<id>`。两项都按节日对应的公历日期生效，非当期的手动预览记录 `preview`。恢复时分别删除对应记录。单独收起或恢复窗饰保留已挂载的场景及动画进度。插件通过 `festivals.current()` 和 `festivals/change` 公开当前可见的节日或空值，Agent 更新新聊天插图和输入提示，保留已有组件、焦点和草稿。
 
-窗口可见且开屏结束后，页面申请播放节日动画。主机插件在内存中同步检查并记录已播放的节日日期，同一次运行中每个节日只允许一个窗口自动播放。主机重启后记录清空，氛围和窗饰的关闭偏好保留。开发版启动时恢复的预览使用独立的播放记录，手动预览和重播由当前窗口控制。每次播放三轮，结束后释放动画对象、粒子与播放监听器。
+`flowx-agent` 自行提供[默认头像](../packages/agent/src/mascot.webp)，并在新聊天中为头像预留固定位置。节日插件通过 `--fest-mascot` 切换为与设置预览相同的图集单元。节日头像按钮与设置页共用 `festivals.replay()`，仅重播当前窗口的动画。节日结束、关闭氛围或卸载节日插件时，移除按钮并在原位置恢复默认头像。
+
+窗口可见且开屏结束后，页面申请播放节日动画。主机插件在内存中同步检查并记录已播放的节日日期，同一次运行中每个节日只允许一个窗口自动播放。主机重启后记录清空，氛围和窗饰的关闭偏好保留。启动时恢复的预览使用独立的播放记录，手动预览和重播由当前窗口控制。每次播放三轮，结束后释放动画对象、粒子与播放监听器。
 
 主机路由与发行包共用[图集清单](../packages/festivals/src/artwork.ts)。桌面服务按节日标识选择预定义透明视图并跟随主窗口，关闭动作交还所属工作台写入页面偏好。节日结束、关闭或热卸载时同步清理所有装饰。见[视觉与交互规范](workbench.md#节日氛围)。
 

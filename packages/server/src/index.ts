@@ -212,6 +212,8 @@ export interface RouteOptions {
   [routeGroup]?: object
   /** Receive the raw request stream instead of a buffered body. The route must enforce its own size limit. */
   streamBody?: boolean
+  /** Maximum size of a buffered request. Defaults to 24 MiB. */
+  maxBodyBytes?: number
   /** Skip plugin access checks for endpoints that handle their own credentials. */
   public?: boolean
 }
@@ -236,12 +238,11 @@ interface RouteRecord {
   segments: string[]
   handler: RouteHandler
   streamBody: boolean
+  maxBodyBytes: number
   public: boolean
 }
 
-// Plugin-folder uploads use base64 JSON bodies; keep enough headroom for a
-// reasonably sized plugin while still bounding ordinary API requests.
-const MAX_BODY_BYTES = 24 * 1024 * 1024
+const DEFAULT_BODY_BYTES = 24 * 1024 * 1024
 
 function normalizePath(pathname: string): string {
   if (pathname.length > 1 && pathname.endsWith('/')) return pathname.slice(0, -1)
@@ -349,6 +350,8 @@ export class FlowxHttpServer implements ServerService {
     if (this.routes.some(route => route.method === method && route.pattern === pattern)) {
       throw new Error(`HTTP route ${method} ${pattern} is already registered`)
     }
+    const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_BODY_BYTES
+    if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0) throw new Error('Invalid maxBodyBytes')
     const group = options[routeGroup]
     const order = (group && this.groupOrders.get(group)) ?? this.nextOrder++
     if (group) this.groupOrders.set(group, order)
@@ -357,6 +360,7 @@ export class FlowxHttpServer implements ServerService {
       method, pattern, segments: pattern.split('/').filter(Boolean),
       handler,
       streamBody: options.streamBody === true,
+      maxBodyBytes,
       public: options.public === true,
     }
     return caller.ctx.effect(() => {
@@ -457,14 +461,14 @@ export class FlowxHttpServer implements ServerService {
     })
   }
 
-  private async readBody(request: IncomingMessage): Promise<unknown> {
+  private async readBody(request: IncomingMessage, limit = DEFAULT_BODY_BYTES): Promise<unknown> {
     if (request.method === 'GET' || request.method === 'HEAD') return undefined
     const chunks: Buffer[] = []
     let total = 0
     for await (const chunk of request) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
       total += buffer.length
-      if (total > MAX_BODY_BYTES) {
+      if (total > limit) {
         throw new HttpError(413, 'PAYLOAD_TOO_LARGE', 'request body is too large')
       }
       chunks.push(buffer)
@@ -551,7 +555,7 @@ export class FlowxHttpServer implements ServerService {
         break
       }
 
-      if (!matched?.streamBody) flowxRequest.body = await this.readBody(request)
+      if (!matched?.streamBody) flowxRequest.body = await this.readBody(request, matched?.maxBodyBytes)
       if (!matched?.public) {
         this.checkBrowserRequest(flowxRequest)
         if (!(await this.isAuthorized(flowxRequest))) {

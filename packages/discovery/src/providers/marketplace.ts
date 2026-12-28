@@ -14,14 +14,15 @@ export async function searchMarket(ctx: Context, query: string, offset: number, 
   const result = page(matches, offset, 10)
   if (!result.items.length) return { ...state, ...result }
   const local = new Map(readMetadata(() => development(ctx)?.catalog() ?? []).map(p => [p.name, p]))
-  const items = result.items.map(({ repositoryId, revision, name, title, description, version }) => {
+  const items = result.items.map(({ repositoryId, revision, name, title, description, version, platforms, platformError }) => {
     const current = local.get(name)
     const key = repositoryId + '/' + name
-    if (current) listings?.delete(key)
+    if (current || platformError) listings?.delete(key)
     else listings?.set(key, { revision, title: title?.slice(0, 96) })
     return {
       repositoryId, name, title: title?.slice(0, 96), description: description.slice(0, 240),
       version: version?.slice(0, 64), installedVersion: current?.version,
+      ...(platforms && { platforms, platformError }),
       installedActive: current?.active, installedEnabled: current?.enabled,
       protectedSource: current?.source === 'installed' ? undefined : current?.source,
     }

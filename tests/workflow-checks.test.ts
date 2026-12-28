@@ -62,11 +62,11 @@ test('only scheduled workflows require a clean check to enable, including new ca
 
 test('all app nodes declare local binding checks, and dependent inputs follow the selected message type', async t => {
   const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira',
-    'flowx-app-tapd', 'flowx-node-tapd', 'flowx-app-tmm', 'flowx-node-tmm', 'flowx-node-weixin'] })
+    'flowx-app-tapd', 'flowx-node-tapd', 'flowx-node-weixin'] })
   const catalog = await (await host.url('/api/nodes')).json()
   const types = [...catalog.nodes, ...catalog.unavailableNodes].map(n => n.name)
-    .filter(name => /^(jira|tapd|weixin|tmm)\./.test(name))
-  assert.ok(types.length >= 23)
+    .filter(name => /^(jira|tapd|weixin)\./.test(name))
+  assert.ok(types.length >= 20)
   const specs = types.map((type, i) => ({ type, id: 'node' + i }))
   const preview = async (nodes: WorkflowGraphNode[]) => {
     const res = await host.url('/api/workflows/preview', { method: 'POST', body: { id: 'apps', graph: chain(nodes) } })
@@ -82,11 +82,10 @@ test('all app nodes declare local binding checks, and dependent inputs follow th
   const conditions = await preview([
     { id: 'image', type: 'weixin.send', config: { messageType: 'image', text: 'invisible' } },
     { id: 'text', type: 'weixin.send', config: { text: ' ' } },
-    { id: 'at', type: 'tmm.send', config: { chatId: 'group', messageType: 'at', members: [] } },
-    { id: 'dynamic', type: 'tmm.send', config: { chatId: 'group', messageType: '{{input.type}}' } },
+    { id: 'dynamic', type: 'weixin.send', config: { messageType: '{{input.type}}' } },
   ])
   assert.deepEqual(conditions.filter(i => i.kind === 'input').map(i => [i.nodeId, i.field]),
-    [['image', 'path'], ['text', 'text'], ['at', 'members']])
+    [['image', 'path'], ['text', 'text']])
   connectionStore(host.dataDir).save('flowx-app-jira:jira', {
     method: 'oauth', clientId: 'test', redirectUri: 'http://localhost/callback', label: 'Team',
     resourceIds: ['cloud-1'], resourceNames: { 'cloud-1': 'Team' }, accessToken: 'private', expiresAt: Date.now() + 60000,

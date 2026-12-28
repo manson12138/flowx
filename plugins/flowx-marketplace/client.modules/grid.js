@@ -102,15 +102,18 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     // Always act on the latest revision, even when the displayed metadata hasn't changed.
     trigger.onclick = activate
     trigger.disabled = disabled
+    // Keep unsupported entries focusable so keyboard users can read the reason.
+    if (!activate) trigger.setAttribute('aria-disabled', 'true')
+    else trigger.removeAttribute('aria-disabled')
     if (disabled && tile === open) close()
     const inputs = [image, phase, message, source, current, action, owner,
-      item.title, item.version, item.description, item.updateFrom, ...typesOf(item)]
+      item.title, item.version, item.description, item.updateFrom, item.platformError, item.platforms?.join(), ...typesOf(item)]
     if (tile.inputs?.length === inputs.length && inputs.every((value, i) => value === tile.inputs[i])) return article
     tile.inputs = inputs
     const title = item.title || item.name
     const version = item.version && versionLabel(item.version)
     const change = item.updateFrom && '可更新 · ' + versionLabel(item.updateFrom) + ' → ' + version
-    const status = phase || (message?.error ? '操作失败' : message?.text) || version
+    const status = phase || (item.platformError ? '不支持当前主机' : '') || (message?.error ? '操作失败' : message?.text) || version
     if (!tile.logo || tile.image !== image) {
       tile.image = image
       tile.logo = logo({ image })
@@ -147,6 +150,7 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     }
     tile.details.replaceChildren(...[
       item.description && h('p', { text: item.description }),
+      item.platforms && h('div', { class: 'fx-plugin-hint', text: item.platformError || '支持平台 · ' + item.platforms.join('、') }),
       change && h('div', { class: 'fx-market-new', text: change }),
       source && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + source }),
       message && h('div', { class: 'fx-market-message', role: message.error ? 'alert' : 'status', text: message.text }),

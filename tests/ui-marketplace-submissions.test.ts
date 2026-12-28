@@ -41,10 +41,14 @@ test('market submissions retain draft edits, require public confirmation and pre
       const body = JSON.parse(String(init.body))
       if (url === base + '/inspect') {
         assert.equal(body.source, 'external:demo')
-        return Response.json(info)
+        return Response.json({ ...info, platforms: ['macos-arm64'], icons: ['icon.svg', 'logo.png'], image: 'logo.png' })
+      }
+      if (['draft', 'preview', 'submit'].some(action => url === base + '/' + action)) {
+        assert.equal(body.image, 'logo.png')
+        assert.deepEqual(body.platforms, ['macos-arm64', 'windows-x64', 'linux'])
       }
       if (url === base + '/preview') return Response.json({
-        ...info, entry: info, changes: [{ path: 'plugin.json', action: '新增', size: 32 }],
+        ...info, entry: { ...info, platforms: body.platforms }, changes: [{ path: 'plugin.json', action: '新增', size: 32 }],
         filesCount: 1, size: 32, ticket: 'once', account: 'alice',
       })
       if (url === base + '/submit') {
@@ -77,6 +81,16 @@ test('market submissions retain draft edits, require public confirmation and pre
   await waitFor(() => button('保存草稿'))
   await ready()
   const root = find('.fx-settings')
+  const target = (id: string) => find('.fx-post-platforms input[value="' + id + '"]') as HTMLInputElement
+  assert.equal(target('macos-arm64').checked, true)
+  root.scrollTop = 170
+  target('windows').click()
+  target('windows-x64').click()
+  assert.equal(target('windows').checked, false)
+  target('linux-x64').click()
+  target('linux').click()
+  assert.equal(target('linux-x64').checked, false)
+  assert.equal(root.scrollTop, 170)
   const notes = find('textarea[aria-label=更新说明]') as HTMLTextAreaElement
   notes.value = '编辑后'
   notes.focus()
@@ -104,7 +118,8 @@ test('market submissions retain draft edits, require public confirmation and pre
   await waitFor(() => button('确认并提交 PR'))
   await ready()
   assert.match(find('.fx-post pre').textContent, /新增.*plugin.json/)
-  assert.match(find('.fx-post').textContent, /仅新增本插件目录和独立条目/)
+  assert.match(find('.fx-post').textContent, /支持平台 · macos-arm64、windows-x64、linux/)
+  assert.match(find('.fx-post').textContent, /仅新增本插件目录。合并后由 GitHub Actions 根据 plugin.json 生成市场条目和总索引/)
   assert.equal(button('确认并提交 PR').disabled, true)
   assert.equal(submits, 0)
   find('.fx-post-consent input').click()

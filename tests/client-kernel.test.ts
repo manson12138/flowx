@@ -23,6 +23,7 @@ export function apply(ctx) {
     `export const inject = ['slots']
 export function apply(ctx) {
   globalThis.__clientLog.push('b')
+  ctx.on('client-ready', () => globalThis.__clientLog.push('ready'))
   ctx.provide('demoService', { label: 'world' })
   ctx.slots.define('side')
   ctx.slots.register('side', () => 'side text')
@@ -44,7 +45,7 @@ export function apply(ctx) {
     ],
   }
   await boot(manifest)
-  assert.deepEqual((globalThis as any).__clientLog, ['b', 'a'])
+  assert.deepEqual((globalThis as any).__clientLog, ['b', 'a', 'ready'])
   const kernel = (globalThis as any).window.__FLOWX_CLIENT__
   assert.ok(kernel, 'boot exposes the client kernel on window')
   const slots = kernel.get('slots')

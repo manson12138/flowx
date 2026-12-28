@@ -1,8 +1,9 @@
 import { h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { formatSmartValue } from '../model/values.js'
-import { choiceField, changed, variableButton } from './picker.js'
-import { actionFields, replyField, memberField } from './tmm.js'
+import { choiceField, changed, picker, variableButton } from './picker.js'
+import { nodeDisplayTitle, nodeView } from '../model/graph.js'
+import { ancestors } from '../model/variables.js'
 import { scheduleField } from './schedule.js'
 
 function outputFields(key, value) {
@@ -40,27 +41,21 @@ let nextFieldId = 0
 
 export function fieldElement(node, key, property, required, value, state) {
   if (node.type === 'trigger.schedule' && key === 'cron') return scheduleField(value, property.description)
+  const view = nodeView(state, node.type)
   const type = property.type
   const caption = h('label', { text: property.title || key })
   const label = h('div', { class: 'fx-field-label' },
     caption,
     required ? h('span', { class: 'fx-field-req', 'aria-hidden': 'true', text: '*' }) : null,
-    !/^(tmm|weixin)\./.test(node.type) && property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
+    !view?.hideFieldKeys && !node.type.startsWith('weixin.') && property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
   const field = h('div', { class: 'fx-field' }, label,
     property.description ? h('div', { class: 'fx-field-desc', text: property.description }) : null)
-  if (property.editor === 'tmm-members') {
-    field.append(...memberField(node, value, field))
+  const upstream = () => ancestors(state.draft, node).map(({ node }) => ({ node, title: nodeDisplayTitle(state, node) }))
+  const controls = view?.field?.({ node, key, property, value, field, changed, picker, upstream })
+  if (controls) {
+    field.append(...controls)
     return field
   }
-  if (property.editor === 'tmm-actions') {
-    field.append(...actionFields(value))
-    return field
-  }
-  if (property.editor === 'tmm-reply') {
-    field.append(replyField(state, node, value))
-    return field
-  }
-  if (node.type === 'tmm.receive' && key === 'chatId' && node.config?.replyTo) field.style.display = 'none'
   if (property.editor === 'outputs') {
     field.append(...outputFields(key, value))
     return field
@@ -124,6 +119,6 @@ export function fieldElement(node, key, property, required, value, state) {
     field.append(control, h('div', { class: 'fx-field-error', 'data-field-error': '' }))
     return field
   }
-  field.append(choice ? choiceField(node, key, property, control, field, state) : control)
+  field.append(choice ? choiceField(node, key, property, control, field, state, upstream) : control)
   return field
 }

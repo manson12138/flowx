@@ -32,7 +32,7 @@ test('only the live marketplace owner can review, request a suggestion and merge
   const run = { head_sha: head, head_branch: 'demo', head_repository: { id: 44 }, event: 'pull_request',
     status: 'completed', pull_requests: [] as { number: number; base: { sha: string } }[] }
   let account = user, identity = user, repoOwner = owner, conclusion = 'success', filename = 'demo/plugin.json'
-  let prompt = ''
+  let prompt = '', companion = 'demo/index.mjs', removing = false
   let listReads = 0
   let drafts = 0
   h.host.ctx.plugin({ name: 'review-test', apply(ctx) {
@@ -60,8 +60,8 @@ test('only the live marketplace owner can review, request a suggestion and merge
       }
       if (path === url) return pull
       if (path.startsWith(url + '/files?')) return [
-        { filename: 'listings/demo.json', patch: '+entry', additions: 1, deletions: 0 },
-        { filename, patch: '+version', additions: 2, deletions: 0 },
+        { filename: companion, patch: '+entry', additions: 1, deletions: 0 },
+        { filename, status: removing ? 'removed' : 'modified', patch: '+version', additions: 2, deletions: 0 },
       ]
       if (path.startsWith(url + '/reviews?')) return reviews
       if (path.startsWith(repo + '/actions/workflows/marketplace.yml/runs?')) {
@@ -112,6 +112,14 @@ test('only the live marketplace owner can review, request a suggestion and merge
   await api('submit', { ...approval, head: base }, 409)
   await api('submit', { ...confirmed, event: 'REQUEST_CHANGES', body: '  ' }, 400)
   await api('merge', confirmed, 409)
+  companion = 'listings/demo.json'
+  await api('submit', approval, 409)
+  companion = '.delisted/demo.json'
+  await api('submit', approval, 409)
+  removing = true
+  assert.equal((await api('detail', revision)).block, '')
+  removing = false
+  companion = 'demo/index.mjs'
   filename = 'index.jsonl'
   await api('submit', approval, 409)
   filename = 'demo/plugin.json'

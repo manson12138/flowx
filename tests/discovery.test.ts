@@ -153,6 +153,29 @@ test('release guides and templates load on demand and pass isolated plugin check
   }
 })
 
+test('discovery explains incompatible hosts for configured and marketplace plugins and withholds install approval', async t => {
+  const name = 'restricted-demo'
+  const dir = makeTempDir()
+  const platforms = [process.platform === 'darwin' ? 'linux-x64' : 'macos-arm64']
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', entry: 'index.mjs', platforms }))
+  writeFileSync(join(dir, 'index.mjs'), 'throw new Error("unexpected import")')
+  const { host: { ctx } } = await hostFor(t, { externalPluginDirs: [dir] })
+  const d = open(ctx)
+  const item = (await d.search({ kind: 'plugin', query: name })).items[0]
+  assert.deepEqual(item.platforms, platforms)
+  assert.match(item.platformError, /当前主机/)
+  assert.equal((await d.read('plugin:' + name)).platformError, item.platformError)
+  assert.deepEqual((await d.read('skill:plugin-development', true, { name })).existing.platforms, platforms)
+  ctx.provide('marketplaceSearch', async () => ({ markets: 1, stale: 0, unavailable: 0, matches: [{
+    name: 'market-demo', repositoryId: 'flowx', revision: '1', description: 'market', platforms, platformError: item.platformError,
+  }] }))
+  ctx.provide('marketplaceRequestInstall', async () => assert.fail('must not request installation'))
+  const market = open(ctx)
+  const match = (await market.search({ kind: 'marketplace', query: 'market-demo' })).items[0]
+  assert.equal(match.platformError, item.platformError)
+  assert.match(await market.call('marketplace.requestInstall', { repositoryId: 'flowx', name: 'market-demo' }, false), /Search/)
+})
+
 test('plugin development reads exactly the requested live plugin and template without scanning nodes', async t => {
   const { host: { ctx } } = await hostFor(t)
   const dev = t.mock.method(development(ctx)!, 'catalog')
@@ -160,6 +183,11 @@ test('plugin development reads exactly the requested live plugin and template wi
   const d = open(ctx, { scope: 'read' })
   const key = 'skill:plugin-development'
   const basic = await d.read(key)
+  assert.match(basic.hostPlatform, /^[a-z0-9]+-[a-z0-9]+$/)
+  assert.match(basic.content, /platforms.*macos-arm64/)
+  const lifecycle = (await d.read('reference:lifecycle')).content
+  assert.match(lifecycle, /4000 files and 32 MiB/)
+  assert.match(lifecycle, /CI generates listings\/ and index\.jsonl/)
   assert.match(basic.content, /cache 'default'.*8 views.*'disposable'.*'pinned'/)
   assert.match(basic.content, /7 permanent pins.*4 are reserved.*share 3.*default LRU/)
   const client = await d.read('reference:client')

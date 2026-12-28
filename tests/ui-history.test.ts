@@ -19,6 +19,8 @@ import { createState } from '../plugins/ui-workbench/client.modules/model/state.
 // @ts-expect-error -- plain browser JS
 import { renderEditor } from '../plugins/ui-workbench/client.modules/views/editor.js'
 // @ts-expect-error -- plain browser JS
+import { refreshCatalogCards, refreshNodeSummaries } from '../plugins/ui-workbench/client.modules/views/node-card.js'
+// @ts-expect-error -- plain browser JS
 import { showToast } from '../plugins/ui-workbench/client.modules/ui/toast.js'
 // @ts-expect-error -- plain browser JS
 import { renderEditorPanel } from '../plugins/ui-workbench/client.modules/views/inspector.js'
@@ -2407,6 +2409,75 @@ test('a full editor render restores raw JSON and scroll only for the same inspec
   rootEl.querySelector<HTMLButtonElement>('textarea.invalid + [data-field-error] + button')!.click()
   assert.equal(state.workflow.invalidFields.size, 0)
   assert.equal(scroll().querySelector('.invalid'), null)
+})
+
+test('a plugin node view edits its own fields and resets dependent labels without moving the inspector', async t => {
+  t.after(installDom(undefined, true))
+  const rootEl = document.createElement('main')
+  document.body.append(rootEl)
+  const node = { id: 'target', type: 'sample.pick', config: { source: 'old', item: 'old-item' },
+    fieldLabels: { item: { value: 'old-item', label: 'Old item' } } }
+  const draft = { nodes: [{ id: 'first', title: 'First', type: 'example' }, node],
+    edges: [{ id: 'link', from: 'first', to: 'target' }] }
+  const view = {
+    summary: () => 'Selected ' + node.config.source,
+    field({ key, upstream }: { key: string; upstream: () => { title: string }[] }) {
+      if (key !== 'source') return
+      const input = document.createElement('input')
+      input.dataset.configKey = key
+      input.value = upstream()[0]!.title
+      return [input]
+    },
+    resetFields: ({ key }: { key: string }) => key === 'source' ? ['item'] : undefined,
+  }
+  const meta = { name: node.type, plugin: 'sample', inputSchema: { properties: {
+    source: { type: 'string' }, item: { type: 'string' },
+  } } }
+  const workflow = { id: 'example', graph: structuredClone(draft),
+    check: { issues: [{ kind: 'local', nodeId: 'target', message: 'Check the connection' }] } }
+  const state = Object.assign(createState(), {
+    nodeMeta: [meta], loading: false, workflow, selectedNodeId: node.id, draft,
+  })
+  const app = { rootEl, state }
+  const field = () => rootEl.querySelector<HTMLInputElement>('[data-config-key="source"]')!
+  const scroll = () => rootEl.querySelector<HTMLElement>('.fx-side-scroll')!
+  const summary = () => rootEl.querySelector('[data-node-id="target"] .fx-node-config')!.textContent
+  renderEditor(app)
+  assert.notEqual(summary(), 'Selected old')
+  state.nodeView = (owner: string) => owner === 'sample' ? view : undefined
+  refreshNodeSummaries(app)
+  assert.equal(summary(), 'Selected old')
+  renderEditor(app)
+  const warnings = () => rootEl.querySelector<HTMLElement>('[data-node-warnings]')!
+  warnings().getBoundingClientRect = () => ({ height: 54 } as DOMRect)
+  assert.equal(field().value, 'First')
+  field().focus()
+  scroll().scrollTop = 80
+  onInput(app, { target: field() })
+  assert.equal(summary(), 'Selected First')
+  assert.deepEqual(node.config, { source: 'First' })
+  assert.deepEqual(node.fieldLabels, {})
+  assert.equal(scroll().scrollTop, 80)
+  assert.equal(document.activeElement, field())
+  assert.equal(warnings().style.minHeight, '54px')
+  workflow.graph = structuredClone(draft)
+  refreshCatalogCards(app, { checksOnly: true })
+  assert.equal(warnings().style.minHeight, '')
+  assert.equal(warnings().textContent, 'Check the connection')
+  assert.equal(scroll().scrollTop, 80)
+  assert.deepEqual(draft.edges, [{ id: 'link', from: 'first', to: 'target' }])
+  meta.plugin = 'another-plugin'
+  renderEditor(app)
+  assert.equal(summary(), 'source')
+  assert.equal(field().getAttribute('aria-label'), 'source')
+  warnings().getBoundingClientRect = () => ({ height: 46 } as DOMRect)
+  field().value = 'another value'
+  onInput(app, { target: field() })
+  assert.equal(warnings().style.minHeight, '46px')
+  workflow.check.issues = []
+  refreshCatalogCards(app, { checksOnly: true })
+  assert.equal(warnings().style.minHeight, '')
+  assert.equal(warnings().textContent, '')
 })
 
 test('node buttons and inspector edit existing outputs, merges and loop returns without dragging', async t => {

@@ -31,6 +31,7 @@ export function apply(ctx) {
   const festivals = {
     subscribe: listener => ctx.on('festivals/change', listener),
     snapshot: () => ctx.get('festivals')?.current(),
+    replay: () => ctx.get('festivals')?.replay(),
   }
   ctx.provide('agent.confirmWorkflowAccess', async (owner, workflow, option) => {
     if (!owner.isConnected) return

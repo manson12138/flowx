@@ -344,14 +344,13 @@ export function apply(ctx) {
         const message = messages.get(item.name)
         const market = showingUpdates ? item : catalog
         const viewDetails = current && !item.updateFrom
-        const action = item.updateFrom ? '更新' : viewDetails ? '查看详情'
-          : '安装'
+        const action = viewDetails ? '查看详情' : item.platformError ? '不支持当前主机' : item.updateFrom ? '更新' : '安装'
         const listing = showingUpdates ? updateListings.get(item.repository.id + '/' + item.name) : item
         rows.push(grid.update(item, {
           image: listing?.image, owner: listing?.owner,
           current: current?.source, phase, message: message?.repository === market.repository.id ? message : undefined,
           source: showingUpdates && origin(item), action, disabled: locked || !!phase,
-          activate: () => viewDetails ? selectPlugin(item.name) : install([item]),
+          activate: viewDetails ? () => selectPlugin(item.name) : item.platformError ? null : () => install([item]),
         }))
       }
       grid.commit(rows)
@@ -406,7 +405,7 @@ export function apply(ctx) {
       refresh.setAttribute('aria-busy', String(!!current?.checking))
       const entry = current && cachedCatalog(current, apiRequest)
       catalog = entry?.result
-      featured = catalog?.plugins.filter(item => item.banner).slice(0, 3) || []
+      featured = catalog?.plugins.filter(item => item.banner && !item.platformError).slice(0, 3) || []
       if (catalog && catalog.revision === current.revision) {
         // Version comparisons change independently of the repository revision.
         catalog = { ...catalog, plugins: catalog.plugins.map(item => ({

@@ -34,7 +34,7 @@ export function guides(ctx: Context) {
     ...Object.entries(skills).map(([name, description]) => ({
       id: 'skill:' + name, description,
       read: () => ({ content: read(name + '/SKILL.md'),
-        sourceRoot: name === 'plugin-development' ? development(ctx)?.sourceRoot : undefined }),
+        ...(name === 'plugin-development' && { sourceRoot: development(ctx)?.sourceRoot, hostPlatform: development(ctx)?.hostPlatform }) }),
     })),
     ...Object.entries(references).map(([name, description]) => ({
       id: 'reference:' + name, description,

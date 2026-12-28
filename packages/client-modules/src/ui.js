@@ -1,3 +1,5 @@
+export const pluginUploadLimit = { bytes: 32 * 1024 * 1024, files: 4000, label: '单个插件限 4000 个文件、32 MiB' }
+
 const SVG_TAGS = new Set(['svg', 'path', 'defs', 'linearGradient', 'stop'])
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

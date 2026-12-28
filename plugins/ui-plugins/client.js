@@ -2,12 +2,11 @@ import { confirmModal, remindToEnableWorkflows } from '@flowx/client-modules/mod
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { approveInstall, summary } from './client.modules/approval.js'
 import { css } from './client.modules/style.js'
-import { h, apiRequest, officialPluginIcon, setChildren, workflowImpact } from '@flowx/client-modules/ui'
+import { h, apiRequest, pluginUploadLimit, officialPluginIcon, setChildren, workflowImpact } from '@flowx/client-modules/ui'
 import { icon } from './client.modules/ui.js'
 import { details, installedOwner, policyLabels, status, viewFacts } from './client.modules/details.js'
 
 export const inject = ['slots', 'shell']
-const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 
 const state = {
   loading: false,
@@ -53,7 +52,7 @@ function installPage() {
           h('button', {
             class: 'fx-btn fx-btn-primary', disabled, text: '选择本地文件夹', onClick: () => folder.click(),
           }),
-          h('span', { class: 'fx-plugin-hint', text: '上传上限 16 MB' })),
+          h('span', { class: 'fx-plugin-hint', text: '上传上限 32 MiB' })),
         h('div', { class: 'fx-plugin-install-row' },
           h('input', {
             class: 'fx-plugin-input', 'aria-label': '本机插件路径', 'data-plugin-path': '',
@@ -312,8 +311,8 @@ function installFolder(fileList) {
     const payload = []
     for (const file of files) {
       total += file.size
-      if (total > MAX_UPLOAD_BYTES) {
-        throw new Error('插件文件夹超过 16 MB 上传上限，可改用主机路径或 Git 仓库安装')
+      if (total > pluginUploadLimit.bytes || files.length > pluginUploadLimit.files) {
+        throw new Error(pluginUploadLimit.label + '，可改用主机路径或 Git 仓库安装')
       }
       payload.push({
         path: file.webkitRelativePath || file.name,

@@ -1,6 +1,7 @@
 import { h, apiRequest, renderPluginOwner } from '@flowx/client-modules/ui'
 
 export function status(plugin) {
+  if (plugin.platformError) return ['disabled', '不兼容']
   if (plugin.host?.state === 'pending') return ['pending', '等待依赖']
   if (plugin.enabled && plugin.loadError || plugin.host?.state === 'failed') return ['pending', '启动失败']
   if (plugin.active) return plugin.enabled ? ['running', '运行中'] : ['pending', '重启后停用']
@@ -33,6 +34,7 @@ export function viewFacts(views) {
 function transitions(plugin) {
   if (plugin.source === 'system') return '系统插件随 Flowx 提供，只能在此查看。'
   const removal = plugin.source === 'installed' ? '删除会永久清除安装副本。' : '移除会保留原目录中的文件。'
+  if (plugin.platformError) return plugin.platformError + '。' + removal
   const timing = plugin.hotReloadable ? '启用或停用时可热加载。' : '启用或停用后需重启 Flowx。'
   if (plugin.allowed === false) return '启用前需将插件加入 enabledPlugins 并重启 Flowx。' + removal
   if (plugin.hotReloadable && plugin.hasHostEntry) {
@@ -132,7 +134,7 @@ export function details(plugin, client, busy, signal, ctx) {
         h('button', { type: 'button', class: 'fx-btn', 'data-action': 'export-plugin', disabled: busy, text: '导出插件' }),
         (plugin.active || plugin.loadError) && plugin.enabled && plugin.hasHostEntry && plugin.hotReloadable &&
           h('button', { class: 'fx-btn', 'data-action': 'reload-plugin', disabled: busy, text: '重新加载' }),
-        plugin.allowed !== false && h('button', {
+        !plugin.platformError && plugin.allowed !== false && h('button', {
           class: 'fx-btn', 'data-action': 'toggle-plugin', disabled: busy, text: plugin.enabled ? '停用' : '启用',
         }),
         h('button', {
@@ -152,7 +154,8 @@ export function details(plugin, client, busy, signal, ctx) {
     h('h2', { text: '安装信息' }),
     h('dl', { class: 'fx-plugin-facts' },
       fact('来源', system ? '系统内置' : installed ? '自行安装 · 数据目录' : '外部目录 · 原地加载'),
-      fact('启用设置', plugin.allowed === false ? '未列入 enabledPlugins' : plugin.enabled ? '已启用' : '已停用'),
+      fact('支持平台', plugin.platforms?.join('、')),
+      fact('启用设置', plugin.platformError ? '不支持当前主机' : plugin.allowed === false ? '未列入 enabledPlugins' : plugin.enabled ? '已启用' : '已停用'),
       fact('主机入口', plugin.hostEntry && h('code', { text: plugin.hostEntry })),
       fact('浏览器入口', plugin.clientEntry && h('code', { text: plugin.clientEntry })),
       fact('插件目录', h('code', { text: plugin.dir })),

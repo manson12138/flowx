@@ -16,7 +16,9 @@ import {
 import { readPluginState } from './plugin-state.ts'
 import { HotPlugins } from './hot-plugins.ts'
 import { validatePluginDirectory } from './plugin-check.ts'
+import { platformError } from './platforms.ts'
 
+export { hostPlatform, platformError, validPlatforms } from './platforms.ts'
 export { probePlugin, copyRevision, validatePluginDirectory, pluginNamePattern } from './plugin-check.ts'
 export type { HotPlugins } from './hot-plugins.ts'
 export { readPluginState, writePluginState } from './plugin-state.ts'
@@ -81,7 +83,8 @@ export async function startHost(
   const enabled = config.enabledPlugins?.filter(
     (name) => available.has(name) || !state.removed.includes(name),
   )
-  const manifests = selectEnabledPlugins(allManifests, enabled).filter(({ name, dir }) => {
+  const manifests = selectEnabledPlugins(allManifests, enabled).filter(({ name, dir, platforms }) => {
+    if (platformError(platforms)) return false
     if (isSystem(dir)) return true
     return !state.disabled.includes(name) && !state.removed.includes(name)
   })

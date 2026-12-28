@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Kernel } from '../packages/kernel/src/index.ts'
+import { platformError, readPluginManifest } from '../packages/host/src/index.ts'
 import type { InstallResult, PluginInfo as ManifestInfo } from '../packages/plugin-manager/src/index.ts'
 import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir } from './helpers.ts'
@@ -31,6 +32,47 @@ function writePlugin(dir: string, name: string): void {
     `export function apply(ctx) { ctx.provide(${JSON.stringify(`${name.replaceAll('-', '_')}Service`)}, { ok: true }) }\n`,
   )
 }
+
+test('platforms pair an OS with its architecture, or allow every build of that OS', () => {
+  const dir = makeTempDir()
+  const read = (platforms?: unknown) => {
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name: 'portable', version: '1', entry: 'index.js', platforms }))
+    return readPluginManifest(dir).platforms
+  }
+  assert.equal(platformError(read(), 'freebsd', 'x64'), undefined)
+  const targets = read(['macos-arm64', 'windows-x64', 'linux'])
+  for (const [os, arch] of [['darwin', 'arm64'], ['win32', 'x64'], ['linux', 'arm64'], ['linux', 'x64']]) {
+    assert.equal(platformError(targets, os, arch), undefined)
+  }
+  assert.match(platformError(targets, 'darwin', 'x64')!, /macos-x64.*macos-arm64/)
+  assert.match(platformError(targets, 'win32', 'arm64')!, /windows-arm64/)
+  for (const invalid of [null, [], {}, 'linux', ['macos', 'macos'], ['win32'], ['linux-xx'], [1]]) {
+    assert.throws(() => read(invalid), /platforms/)
+  }
+})
+
+test('unsupported plugins stay inactive on startup and cannot be previewed, installed, enabled or reloaded', async t => {
+  const name = 'foreign-plugin'
+  const platforms = [process.platform === 'darwin' ? 'windows' : 'macos']
+  const dir = makeTempDir()
+  writePlugin(dir, name)
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', entry: 'index.ts', client: 'client.js', platforms }))
+  writeFileSync(join(dir, 'index.ts'), 'throw new Error("unsupported host executed")')
+  writeFileSync(join(dir, 'client.js'), 'export function apply() {}')
+  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, name], externalPluginDirs: [dir] })
+  const plugin = (await (await host.url('/api/plugins')).json() as PluginList).plugins.find(p => p.name === name)!
+  assert.deepEqual(plugin.platforms, platforms)
+  assert.equal(plugin.enabled, false)
+  assert.equal(plugin.active, false)
+  assert.match(plugin.platformError!, /当前主机/)
+  assert.equal((await host.url('/flowx/client/' + name + '.js')).status, 404)
+  for (const action of ['enabled', 'reload', 'preview/local', 'install/local']) {
+    const response = await host.url('/api/plugins/' + action, { method: 'POST', body: { name, enabled: true, path: dir } })
+    assert.equal(response.status, 409, action)
+    assert.equal((await response.json()).error.code, 'UNSUPPORTED_PLATFORM')
+  }
+  assert.equal(existsSync(join(host.dataDir, 'plugins', name)), false)
+})
 
 test('plugin catalog lists system plugins and installs local plugins into the data directory', async (t) => {
   const host = await hostFor(t)
@@ -160,6 +202,24 @@ test('plugin manager accepts browser folder uploads and strips the selected fold
     },
   })
   assert.equal(traversal.status, 400)
+})
+
+test('browser plugin preview accepts 32 MiB of decoded files and rejects one extra byte', async t => {
+  const host = await hostFor(t)
+  const manifest = Buffer.from(JSON.stringify({ name: 'large-plugin', version: '1.0.0', client: './client.js' }))
+  const script = Buffer.from('export function apply() {}')
+  const files = [
+    { path: 'plugin.json', contentBase64: manifest.toString('base64') },
+    { path: 'client.js', contentBase64: script.toString('base64') },
+    { path: 'asset.bin', contentBase64: Buffer.alloc(32 * 1024 * 1024 - manifest.length - script.length).toString('base64') },
+  ]
+  const preview = () => host.url('/api/plugins/preview/local', { method: 'POST', body: { files } })
+  const accepted = await preview()
+  assert.equal(accepted.status, 200, await accepted.text())
+  files.push({ path: 'extra', contentBase64: 'AA==' })
+  const rejected = await preview()
+  assert.equal(rejected.status, 413)
+  assert.equal((await rejected.json()).error.message, 'plugin upload is too large')
 })
 
 test('plugin manager installs a plugin from a git repository', async (t) => {

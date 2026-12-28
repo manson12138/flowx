@@ -66,12 +66,7 @@ export function refreshWorkflowGraph(app) {
   if (state.history.open) return
   rootEl.querySelector('[data-world]')?.replaceWith(renderWorld(state, state.draft))
   applyTransform(app)
-  if (!state.paletteOpen) {
-    const scroll = rootEl.querySelector('.fx-side-scroll')?.scrollTop || 0
-    renderSidebarOnly(app)
-    const panel = rootEl.querySelector('.fx-side-scroll')
-    if (panel) panel.scrollTop = scroll
-  }
+  if (!state.paletteOpen) renderSidebarOnly(app)
   syncTerminals(app)
   drawEdges(app)
 }

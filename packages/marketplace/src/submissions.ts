@@ -2,16 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import type { Context } from '@flowx/kernel'
-import { pluginNamePattern } from '@flowx/host'
+import { pluginNamePattern, validPlatforms } from '@flowx/host'
 import type { GitHub, GitHubSession } from '@flowx/app-github'
-import { isNewer, parseUploadedFiles, type PluginInstaller } from '@flowx/plugin-manager'
+import { isNewer, MAX_UPLOAD_BODY_BYTES, parseUploadedFiles, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { defaultRepository, marketplaceSlug } from './catalog.ts'
 import { registerReviews } from './reviews.ts'
 import { imageTypes } from './repository.ts'
 import { categories, type DelistInput } from './delisting.ts'
 import { canReplaceFailed, filePreview, prepare, prepareDelist, publish, review, terminal, type Submission } from './github.ts'
-import { digest, inspectFiles, invalid, metadata, readSource, submissionAuthor, syntaxCheck, type Metadata } from './publication.ts'
+import { digest, formDefaults, inspectFiles, invalid, metadata, readSource, submissionAuthor, syntaxCheck, type Metadata } from './publication.ts'
 import type { MarketUpdates } from './updates.ts'
 
 type Draft = { name: string; version: string; fields: Metadata; source: string; updated: number }
@@ -50,6 +50,11 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
     const files = data.source === 'folder' ? parseUploadedFiles(data.files)
       : dir ? readSource(dir) : invalid('请选择插件源码，系统插件不能投稿')
     const snapshot = inspectFiles(files, systems)
+    const { platforms } = data
+    if (platforms !== undefined) {
+      if (!Array.isArray(platforms) || (platforms.length && !validPlatforms(platforms))) invalid('请选择有效的支持平台')
+      snapshot.platforms = platforms.length ? platforms : undefined
+    }
     if (dir && data.source?.split(':')[1] !== snapshot.name) invalid('源码清单名称已变化，请重新选择')
     return snapshot
   }
@@ -143,10 +148,11 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         const { files: _, ...info } = snapshot
         const catalog = await updates.getCatalog(defaultRepository.id).catch(() => undefined)
         const old = catalog?.plugins.find(p => p.name === name)
-        return { ...info, title: old?.title || name, types: old?.types || [] }
+        return { ...info, ...formDefaults(snapshot, old) }
       }
       if (snapshot && action === 'draft') {
-        ctx.storage.set('draft:' + name, { name, version: snapshot.version, source: data.source!, fields: metadata(data), updated: Date.now() })
+        const fields = { ...metadata(data), platforms: snapshot.platforms ?? [] }
+        ctx.storage.set('draft:' + name, { name, version: snapshot.version, source: data.source!, fields, updated: Date.now() })
         notify()
         return { ok: true }
       }
@@ -158,10 +164,10 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         const prior = history(gh.id).find(row => row.name === name && !terminal(row))
         const replacing = prior && !!prior.delist !== removing && await canReplaceFailed(gh, prior)
         const active = replacing ? undefined : prior
-        if (snapshot && action !== 'file') await syntaxCheck(snapshot)
-        const values = snapshot ? metadata(data) : undefined
+        const values = snapshot ? { ...metadata(data), platforms: snapshot.platforms ?? [] } : undefined
         const proposal = snapshot && values ? await prepare(gh, snapshot, values, active)
           : await prepareDelist(gh, { name, version: data.version ?? '', category: data.category ?? '', reason: data.reason ?? '' }, active)
+        if ('snapshot' in proposal && action !== 'file') await syntaxCheck(proposal.snapshot)
         const version = proposal.entry.version
         const fingerprint = replacing ? digest([proposal.fingerprint, prior.id, prior.updated]) : proposal.fingerprint
         const fields = 'delist' in proposal ? { title: proposal.entry.title, description: proposal.entry.description,
@@ -173,7 +179,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
           const shared = { ticket, account: gh.login, number: active?.number, previous: proposal.previous,
             entry: proposal.entry, changes: proposal.changes, title: proposal.title, body: proposal.body }
           if ('delist' in proposal) return { ...shared, archive: proposal.archive.path, delist: proposal.delist }
-          const { files, ...info } = snapshot!
+          const { files, ...info } = proposal.snapshot
           const icon = files.find(f => f.path === fields.image)
           return { ...shared, ...info, filesCount: files.length,
             icon: icon && 'data:' + imageTypes.get(extname(icon.path).toLowerCase()) + ';base64,' + icon.data.toString('base64') }
@@ -183,9 +189,9 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
           throw new HttpError(409, 'SUBMISSION_CHANGED', '请重新检查插件并确认公开提交')
         }
         if (action === 'file') {
-          if (!snapshot || 'delist' in proposal) invalid('该申请不能预览文件')
+          if ('delist' in proposal) invalid('该申请不能预览文件')
           req.response.setHeader('cache-control', 'no-store')
-          return filePreview(gh, snapshot, proposal, data.path)
+          return filePreview(gh, proposal, data.path)
         }
         tickets.delete(data.ticket || '')
         if (data.confirm !== true) invalid(removing ? '请明确确认公开提交下架申请' : '请明确确认公开发布')
@@ -196,7 +202,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
           created: active?.created || Date.now(), updated: Date.now(), detail: '正在准备投稿', branch: active?.branch || 'marketplace/' + name.replace(/\.+/g, '-') + '-' + id }
         save(row)
         try {
-          await publish(gh, row, proposal, snapshot, () => save(row), signal)
+          await publish(gh, row, proposal, () => save(row), signal)
           if (!row.delist) ctx.storage.delete('draft:' + name)
           return row
         } catch (e) {
@@ -206,6 +212,6 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
           throw e
         }
       } finally { busy.delete(key) }
-    })
+    }, ['inspect', 'draft', 'preview', 'file', 'submit'].includes(action) ? { maxBodyBytes: MAX_UPLOAD_BODY_BYTES } : {})
   }
 }

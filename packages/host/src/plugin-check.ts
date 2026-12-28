@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPluginManifest } from './loader.ts'
+import { platformError } from './platforms.ts'
 
 export type ProbeOptions = {
   node?: string
@@ -113,6 +114,10 @@ export async function probePlugin(dir: string, mode: 'check' | 'test', options: 
     const copy = join(work, 'plugin')
     copyRevision(source.dir, copy)
     const candidate = validatePluginDirectory(copy)
+    if (mode === 'test') {
+      const error = platformError(candidate.platforms)
+      if (error) throw new Error(error)
+    }
     phase = 'syntax'
     if (candidate.entry) await runChild(['--check', candidate.entry], work, '', signal)
     if (candidate.client) {

@@ -1,7 +1,7 @@
 {
   "id": "tapd-repair",
   "title": "TAPD 缺陷修复",
-  "description": "先选择缺陷、TMM 会话和已绑定的 Git 项目。发送通知后等待 30 秒，再交给 Agent 修复。合并前需人工确认。",
+  "description": "从插件市场安装 TMM 后，选择缺陷、TMM 会话和已绑定的 Git 项目。发送通知后等待 30 秒，再交给 Agent 修复。合并前需人工确认。",
   "graph": {
     "nodes": [
       {

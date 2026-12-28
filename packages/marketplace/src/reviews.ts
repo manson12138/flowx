@@ -112,13 +112,15 @@ async function reviewQueue(gh: GitHubSession) {
 async function inspect(gh: GitHubSession, pr: any, input: Input) {
   const [diff, state] = await Promise.all([filesFor(gh, pr), statusFor(gh, pr)])
   const current = await readPull(gh, input)
-  const listings = diff.files.filter(f => f.path.startsWith('listings/'))
-  const name = /^listings\/([a-zA-Z0-9][a-zA-Z0-9._-]*)\.json$/.exec(listings[0]?.path)?.[1]
+  const manifest = diff.files.find(f => /^[a-zA-Z0-9][a-zA-Z0-9._-]*\/plugin\.json$/.test(f.path))
+  const name = manifest?.path.split('/')[0]
+  const archive = '.delisted/' + name + '.json'
+  const removing = manifest?.status === 'removed'
   const self = current.user.id === gh.id
   const block = !current.head.repo || current.head.repo.owner.id !== current.user.id ? '投稿分支所有者与作者不一致' :
     current.draft ? '草稿尚未就绪' :
-    !name || listings.length !== 1 || diff.files.some(f => f.previous ||
-      (f.path !== listings[0].path && !f.path.startsWith(name + '/') && f.path !== '.delisted/' + name + '.json')) ?
+    !name || ['listings', 'index.jsonl'].includes(name.toLowerCase()) || removing !== diff.files.some(f => f.path === archive) ||
+    diff.files.some(f => f.previous || (f.path !== archive && (!f.path.startsWith(name + '/') || (f.status === 'removed') !== removing))) ?
       '变更超出单个插件的投稿范围' :
     state.check !== 'success' ? (state.check === 'pending' ? '等待市场检查完成' : '市场检查未通过') :
     current.mergeable !== true ? (current.mergeable === false ? '存在合并冲突' : '等待 GitHub 计算合并状态') : ''

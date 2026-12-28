@@ -1,3 +1,4 @@
+import { pluginUploadLimit } from '@flowx/client-modules/ui'
 import { reviewPanel } from './reviews.js'
 import { deviceCodeModal } from '@flowx/client-modules/modal'
 
@@ -8,6 +9,33 @@ const labels = {
 }
 const sources = { dev: '开发目录', external: '外部目录', installed: '安装副本' }
 const end = ['merged', 'published', 'delisted', 'closed']
+
+function platformPicker(h, initial = []) {
+  const inputs = []
+  const groups = Object.entries({ macos: 'macOS', windows: 'Windows', linux: 'Linux' }).map(([os, title]) => {
+    const group = []
+    const options = [['', '全部架构'], ['arm64', 'ARM64'], ['x64', 'x64']].map(([arch, label]) => {
+      const value = arch ? os + '-' + arch : os
+      const input = h('input', { type: 'checkbox', value, checked: initial.includes(value),
+        'aria-label': title + ' ' + label, onChange() {
+          if (!input.checked) return
+          if (arch) group[0].checked = false
+          else for (const other of group.slice(1)) other.checked = false
+        } })
+      group.push(input)
+      inputs.push(input)
+      return h('label', {}, input, label)
+    })
+    return h('fieldset', {}, h('legend', { text: title }), options)
+  })
+  return {
+    node: h('section', { class: 'fx-post-platforms', 'aria-label': '支持平台' },
+      '支持平台（可多选）',
+      h('p', { text: '留空表示支持全部平台。展示信息和平台选择只写入投稿副本的 plugin.json，本地源码保持不变。' }),
+      h('div', {}, groups)),
+    value: () => inputs.filter(input => input.checked).map(input => input.value),
+  }
+}
 
 export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer, readFileBase64, desktop, showMarket }) {
   const button = (text, onClick, primary = false) => h('button', {
@@ -163,7 +191,7 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
     picker.onchange = () => {
       folder.hidden = picker.value !== 'folder'
       hint.textContent = picker.value.startsWith('installed:') ? '当前为安装副本。请核实作者身份与再发布权，谨防夹带本地数据。'
-        : '选择直接包含 plugin.json 的目录。文件夹草稿仅保留文案，继续编辑时需重新选择文件。'
+        : '选择直接包含 plugin.json 的目录。文件夹草稿保留文案与平台选择，继续编辑时需重新选择文件。'
     }
     picker.onchange()
     async function inspect() {
@@ -175,7 +203,9 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
         for (const file of folder.files) {
           const path = file.webkitRelativePath.split('/').slice(1).join('/')
           if (/(^|\/)(\.git|node_modules|data|logs?|cache|coverage)(\/|$)/i.test(path)) continue
-          if ((size += file.size) > 16 * 1024 * 1024 || input.files.length >= 4000) throw new Error('插件限 4000 个文件、16 MiB')
+          if ((size += file.size) > pluginUploadLimit.bytes || input.files.length >= pluginUploadLimit.files) {
+            throw new Error(pluginUploadLimit.label)
+          }
           input.files.push({ path, contentBase64: await readFileBase64(file) })
         }
         if (!input.files.length) throw new Error('请先选择插件文件夹')
@@ -235,7 +265,7 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
     const form = h('div', { class: 'fx-post-form' }, h('h2', { text: '申请下架 · @' + data.account }),
       h('label', {}, '默认市场中的插件', picker), h('label', {}, '下架原因', category),
       h('label', {}, '公开说明（至少 10 个文字或数字，最多 500 字）', reason),
-      h('p', { text: '仅原投稿人可申请。仓库所有者审核合并后，市场将移除插件目录和独立条目，GitHub Actions 自动更新索引。已安装的副本会保留，原名仍归你所有。' }),
+      h('p', { text: '仅原投稿人可申请。仓库所有者审核合并后，市场将移除插件目录，GitHub Actions 会清理市场条目并更新索引。已安装的副本会保留，原名仍归你所有。' }),
       actions(button('返回我的投稿', () => open()), check))
     editor = { removing: true, account: data.account, form }
     page('edit', form)
@@ -247,23 +277,24 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
       const attrs = { class: 'fx-plugin-input', 'aria-label': label }
       return multiline ? h('textarea', { ...attrs, rows: 3, text: value }) : h('input', { ...attrs, value })
     }
-    const saved = row?.fields
+    const saved = row?.status === 'published' ? undefined : row?.fields
     const title = field('展示名称', saved?.title ?? info.title)
     const description = field('简介', saved?.description ?? info.description, true)
     const types = field('分类', (saved?.types || info.types).join('、'))
+    const platforms = platformPicker(h, saved?.platforms ?? info.platforms)
     const notes = field('更新说明', end.includes(row?.status) ? '' : saved?.notes || '', true)
     const image = h('select', { class: 'fx-plugin-input', 'aria-label': '图标' },
       h('option', { value: '', text: '默认图标' }), icons.map(value => h('option', { value, text: value })))
-    image.value = saved?.image ?? icons.find(path => /^icon\./i.test(path)) ?? ''
+    image.value = saved?.image ?? info.image ?? icons.find(path => /^icon\./i.test(path)) ?? ''
     const values = () => ({ ...input, title: title.value, description: description.value,
-      types: types.value.split(/[,，、]/), notes: notes.value, image: image.value })
+      types: types.value.split(/[,，、]/), platforms: platforms.value(), notes: notes.value, image: image.value })
     const auth = actions()
     const check = button('检查并预览', () => run(async () => {
       const fields = values()
       const revision = generation
       const preview = await post('preview', fields)
       if (stage === 'edit' && revision === generation) {
-        if (JSON.stringify(fields) !== JSON.stringify(values())) throw new Error('文案已修改，请重新检查')
+        if (JSON.stringify(fields) !== JSON.stringify(values())) throw new Error('投稿信息已修改，请重新检查')
         confirm(fields, preview)
       }
     }, '正在核对原投稿人、版本和文件范围…'), true)
@@ -278,7 +309,7 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
       label('展示名称', title), label('简介', description), label('分类（用顿号分隔）', types),
       actions(['功能增强', '工作流节点', 'Apps 连接', 'UI 增强'].map(type => button('+ ' + type, () => {
         types.value = [...new Set([...types.value.split(/[,，、]/).map(t => t.trim()).filter(Boolean), type])].join('、')
-      }))), label('图标 · 插件内图片，最大 256 KiB', image), label('更新说明', notes),
+      }))), platforms.node, label('图标 · 插件内图片，最大 256 KiB', image), label('更新说明', notes),
       h('p', { text: 'GitHub OAuth 固定申请 public_repo，可读写你有权限的公开仓库。只有确认投稿后才会写入 GitHub。' }),
       auth, actions(button('上一步', () => { stopLogin(); choose(row) }),
         button('保存草稿', () => run(async () => { await post('draft', values()); return '已保存草稿' })), check))
@@ -333,18 +364,19 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
       h('h2', { text: '3 · 核对公开内容' }),
       h('article', {}, preview.icon && h('img', { width: 52, height: 52, src: preview.icon, alt: '' }),
         h('div', {}, h('strong', { text: entry.title + ' · ' + entry.version }),
-          h('p', { text: entry.description }), h('small', { text: entry.types?.join(' · ') || '其他' }))),
+          h('p', { text: entry.description }), h('small', { text: entry.types?.join(' · ') || '其他' }),
+          h('p', { text: '支持平台 · ' + (entry.platforms?.join('、') || '全部平台') }))),
       h('div', { text: (previous ? '更新 ' + previous + ' → ' + entry.version : '首次上架') + ' · ' +
         preview.filesCount + ' 个文件 · ' + Math.ceil(preview.size / 1024) + ' KiB' }),
-      h('small', { text: (previous ? '已核对原投稿人，只更新本插件和独立条目。' : '仅新增本插件目录和独立条目。') +
-        '合并后由 GitHub Actions 生成总索引。请复核源码中是否含有密钥。' + preview.warnings.join('。') }),
+      h('small', { text: (previous ? '已核对原投稿人，只更新本插件目录。' : '仅新增本插件目录。') +
+        '合并后由 GitHub Actions 根据 plugin.json 生成市场条目和总索引。请复核源码中是否含有密钥。' + preview.warnings.join('。') }),
       h('details', { open: true }, h('summary', { text: '文件变化 · ' + entry.name }),
         h('pre', { text: changes.map(c => c.action + '  ' + c.path + '  (' + c.size + ' B)').join('\n') })),
       actions(file, inspect), contents,
       h('details', {}, h('summary', { text: '注册内容（静态分析）' }),
         h('pre', { text: Object.entries(preview.registrations || {}).filter(([, items]) => items.length)
           .map(([group, items]) => group + ' · ' + items.join('、')).join('\n') || '未识别到注册项' })),
-      h('details', {}, h('summary', { text: '市场条目与 PR 说明' }),
+      h('details', {}, h('summary', { text: '预计生成的市场条目与 PR 说明' }),
         h('pre', { text: JSON.stringify(entry, null, 2) + '\n\n' + preview.title + '\n\n' + body })),
       h('h2', { text: '4 · 确认公开提交' }),
     ]

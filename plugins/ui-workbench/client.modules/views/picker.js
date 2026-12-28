@@ -1,4 +1,5 @@
 import { apiRequest, h } from '@flowx/client-modules/ui'
+import { nodeView } from '../model/graph.js'
 import { variableOptions, variableText } from '../model/variables.js'
 
 export function changed(control) {
@@ -118,18 +119,15 @@ async function agentOptions(key, values) {
     .map(c => ({ value: c.id, label: c.title, description: c.id })) }
 }
 
-export function choiceField(node, key, property, input, field, state) {
+export function choiceField(node, key, property, input, field, state, upstream) {
   const { app, depends, remoteSearch, catalog, selectOnly } = property.appOptions || property.agentOptions
   const saved = node.fieldLabels?.[key]
   const open = h('button', { type: 'button', class: selectOnly ? 'fx-input fx-choice' : 'fx-btn fx-btn-sm', 'aria-expanded': 'false',
     'aria-label': '选择' + property.title, onclick() {
       picker(field, open, '搜索' + property.title, (search, cursor) => {
         const values = Object.fromEntries(depends.map(name => [name, node.config?.[name] || '']))
-        if (app === 'tmm' && key === 'sender' && node.config?.replyTo) {
-          const source = state.draft.nodes.find(n => '{{' + n.id + '}}' === node.config.replyTo.message)
-          if (!source?.config?.chatId) throw new Error('请先在关联节点选择会话')
-          values.chatId = source.config.chatId
-        }
+        const extra = nodeView(state, node.type)?.optionValues?.({ node, key, upstream })
+        if (extra) Object.assign(values, extra)
         if (Object.values(values).some(value => String(value).includes('{{'))) {
           throw new Error('上游字段使用了变量。请在此添加变量或直接输入运行时的值。')
         }

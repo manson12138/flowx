@@ -1,12 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { GitHubSession } from '@flowx/app-github'
+import { MAX_UPLOAD_BYTES } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { checkReservation, delisting, type Delisting, type DelistInput } from './delisting.ts'
-import { marketplaceSlug, parseIndex } from './catalog.ts'
-import { blobId, digest, invalid, publication, publicationFiles, type Metadata, type Snapshot, type TreeFile } from './publication.ts'
+import { marketplaceSlug } from './catalog.ts'
+import { blobId, digest, invalid, publication, publicationFiles, submissionCopy, type Metadata, type Snapshot, type TreeFile } from './publication.ts'
 
 const repo = 'repos/' + marketplaceSlug
-export const listingPath = (name: string) => 'listings/' + name + '.json'
 export type Submission = {
   id: string; author: number; name: string; version: string; fields: Metadata; source: string
   delist?: Delisting
@@ -39,19 +39,23 @@ async function readMarket(gh: GitHubSession, name: string, removing: boolean, ac
   if (result.truncated) invalid('GitHub 返回的仓库文件列表不完整')
   const tree: TreeFile[] = result.tree
   const read = async (sha: string) => Buffer.from((await gh.request(repo + '/git/blobs/' + sha)).content, 'base64')
-  const path = listingPath(name)
-  const listings = tree.filter(f => f.path.toLowerCase() === path.toLowerCase())
-  if (!listings.length) return { base, treeId, tree, read, before: '' }
-  const [listing] = listings
-  if (listings.length !== 1 || listing.path !== path || listing.mode !== '100644' || listing.size > 1024 * 1024) {
-    invalid('市场条目不可用或名称大小写冲突')
+  // Generated files can lag a merge. Only the manifest on main is authoritative.
+  const path = name + '/plugin.json'
+  const manifests = tree.filter(f => f.path.toLowerCase() === path.toLowerCase())
+  if (!manifests.length) return { base, treeId, tree, read, before: '' }
+  const [manifest] = manifests
+  if (manifests.length !== 1 || manifest.path !== path || !['100644', '100755'].includes(manifest.mode) || manifest.size > MAX_UPLOAD_BYTES) {
+    invalid('市场清单不可用或名称大小写冲突')
   }
-  const bytes = await read(listing.sha)
-  if (blobId(bytes) !== listing.sha || !Buffer.from(bytes.toString()).equals(bytes)) invalid('市场条目内容不完整')
-  const before = bytes.toString()
-  const rows = parseIndex(before)
-  if (rows.length !== 1 || rows[0].name !== name || rows[0].dir !== name) invalid('市场条目与插件名称不一致')
-  return { base, treeId, tree, read, before }
+  const bytes = await read(manifest.sha)
+  if (blobId(bytes) !== manifest.sha || !Buffer.from(bytes.toString()).equals(bytes)) invalid('市场清单内容不完整')
+  let raw
+  try { raw = JSON.parse(bytes.toString()) } catch { invalid('市场原清单格式无效') }
+  if (raw?.name !== name) invalid('市场清单与插件名称不一致')
+  const { title, image, types, banner, maintainers, owner } = raw.marketplace ?? {}
+  const before = JSON.stringify({ name, title, version: raw.version, description: raw.description, dir: name,
+    image: image && name + '/' + image, types, platforms: raw.platforms, banner, maintainers, owner }) + '\n'
+  return { base, treeId, tree, before, read: async (sha: string) => sha === manifest.sha ? bytes : read(sha) }
 }
 
 export async function prepareDelist(gh: GitHubSession, input: DelistInput, active?: Submission) {
@@ -67,32 +71,33 @@ export async function prepareDelist(gh: GitHubSession, input: DelistInput, activ
   return { ...plan, base, tree: treeId, title, body, fingerprint, previous: entry.version }
 }
 
-export async function prepare(gh: GitHubSession, snapshot: Snapshot, fields: Metadata, active?: Submission) {
-  const { name, version, registrations } = snapshot
+export async function prepare(gh: GitHubSession, source: Snapshot, fields: Metadata, active?: Submission) {
+  const { name, version, registrations } = source
   const { base, treeId, tree, read, before } = await readMarket(gh, name, false, active)
-  const { entry, previous } = publication(before, gh.id, snapshot, fields, gh.login)
+  const { entry, previous } = publication(before, gh.id, source, fields, gh.login)
+  const snapshot = submissionCopy(source, entry)
   if (!previous) await checkReservation(name, version, gh.id, tree, read)
   const { prefix, changes } = await publicationFiles(snapshot, previous, tree, read)
   const title = (previous ? '更新' : '新增') + '插件 · ' + entry.title + ' ' + version
   const summary = Object.entries(registrations).filter(([, v]) => v.length).map(([k, v]) => '- ' + k + ' · ' + v.length)
   const body = ['## ' + name + ' · ' + version, entry.description, fields.types.join('、'), '投稿人 @' + gh.login,
     '## 注册内容（静态检查）', summary.join('\n') || '未识别到注册项', '## 更新说明', fields.notes || title,
-    '已通过本地清单、路径和市场索引检查。请人工核对代码与权限。'].filter(Boolean).join('\n\n')
+    '已通过本地清单、路径和市场条目检查。请人工核对代码与权限。'].filter(Boolean).join('\n\n')
   const fingerprint = digest([gh.id, gh.login, base, changes, entry, title, body, active?.id, active?.head, active?.pendingHead])
-  return { base, tree: treeId, changes, prefix, entry, previous, title, body, fingerprint }
+  return { base, tree: treeId, snapshot, changes, prefix, entry, previous, title, body, fingerprint }
 }
 
 type Proposal = Awaited<ReturnType<typeof prepare>>
 type Removal = Awaited<ReturnType<typeof prepareDelist>>
 
-export async function filePreview(gh: GitHubSession, snapshot: Snapshot, proposal: Proposal, path: unknown) {
+export async function filePreview(gh: GitHubSession, proposal: Proposal, path: unknown) {
   const item = proposal.changes.find(change => change.path === path)
   if (!item) invalid('只能查看本次投稿中的文件')
   const limit = 512 * 1024
   const large = '文件超过 512 KiB，请在本机或 GitHub 查看'
   const text = (data: Buffer) => data.length > limit ? large :
     data.includes(0) || !Buffer.from(data.toString()).equals(data) ? '二进制文件' : data.toString()
-  const local = snapshot.files.find(file => file.path === path)
+  const local = proposal.snapshot.files.find(file => file.path === path)
   const current = local && text(local.data)
   if (!item.previousSha || item.action === '保留') return { current }
   if (item.previousSize > limit) return { previous: large, current }
@@ -141,11 +146,11 @@ function verifyPull(pr: any, row: Submission) {
   }
 }
 
-export async function publish(gh: GitHubSession, row: Submission, proposal: Proposal | Removal, snapshot: Snapshot | undefined,
+export async function publish(gh: GitHubSession, row: Submission, proposal: Proposal | Removal,
   save: () => void, signal: AbortSignal) {
   if (row.author !== gh.id || proposal.entry.maintainers[0] !== gh.id ||
       proposal.entry.name !== row.name || proposal.entry.version !== row.version || proposal.prefix !== row.name + '/' ||
-      !!row.delist !== ('archive' in proposal) || (row.delist ? !!snapshot : snapshot?.name !== row.name)) stale()
+      !!row.delist !== ('archive' in proposal) || ('snapshot' in proposal && proposal.snapshot.name !== row.name)) stale()
   const checkBase = async () => {
     if ((await gh.request(repo + '/git/ref/heads/main')).object.sha !== proposal.base) stale()
   }
@@ -167,17 +172,15 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
   const current = (await gh.request(git + '/ref' + ref, undefined, undefined, true))?.object.sha
   if (current && current === row.pendingHead) row.head = current
   if (current !== row.head || (existing && existing.head.sha !== current)) stale('投稿分支已被其他人修改，请在 GitHub 核对，Flowx 不会强制覆盖')
-  mark(row.delist ? '正在提交下架申请' : '正在上架插件文件和独立条目')
-  const tree: object[] = [{ path: listingPath(row.name), type: 'blob', mode: '100644',
-    ...('archive' in proposal ? { sha: null } : { content: JSON.stringify(proposal.entry) + '\n' }) }]
+  mark(row.delist ? '正在提交下架申请' : '正在提交插件文件')
+  const tree: object[] = []
   if ('archive' in proposal) {
     tree.push({ ...proposal.archive, type: 'blob', mode: '100644' })
     for (const change of proposal.changes) {
       tree.push({ path: proposal.prefix + change.path, type: 'blob', mode: change.mode, sha: null })
     }
   } else {
-    if (!snapshot) stale()
-    const files = new Map(snapshot.files.map(f => [f.path, f.data]))
+    const files = new Map(proposal.snapshot.files.map(f => [f.path, f.data]))
     for (const change of proposal.changes) {
       if (change.action === '保留') continue
       const item = { path: proposal.prefix + change.path, type: 'blob', mode: change.mode }

@@ -10,3 +10,5 @@ The view receives {page, target} and optionally {sidebar, closeSidebar}. Return 
 - page.setCache('default') changes the base policy. For a critical async operation use const release = page.pin() and always call release() in finally. Each lock is independent. Persist important drafts with await ctx.storage.set(key, json) to survive eviction, reload and restart.
 
 Test switching away during an edit or request, returning with the same state, explicit navigation, eviction under capacity pressure and plugin unload. Check for duplicate subscriptions and scroll jumps.
+
+For custom node editors provide workbench.nodes.<plugin name> on the client. Optional hooks are summary(node), field({node,key,property,value,field,changed,picker,upstream}), optionValues({node,key,upstream}) and resetFields({node,key,value,previous}). Return an array of controls from field or leave it undefined for the default editor. Store values on data-config-key controls and call changed(control). Use upstream() for visible ancestors. Return dependent keys from resetFields to clear their values and labels together. The workbench refreshes summaries on client-ready and modules-changed.

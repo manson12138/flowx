@@ -104,7 +104,9 @@ Telegram 插件 1.5.0 起与微信使用相同的[私聊审批规则](agent.md#�
 
 ## TMM 消息与回复
 
-在 **Apps → 即时通讯 → TMM** 点 **连接**，选择生产或开发环境，用 TMM 手机端扫码确认。**管理** 中可重新检测、重新扫码或断开。启用插件白名单时加入 `flowx-apps`、`flowx-app-tmm`、`flowx-node-tmm`，并保留工作流和 HTTP 基础插件。
+在 Apple 芯片的 Mac 上，从 **插件 → 插件市场** 安装 **TMM**（`flowx-tmm`）。账号连接、会话选择器和三个工作流节点随插件一起启用。启用插件白名单时加入 `flowx-apps`、`flowx-tmm`，并保留工作流和 HTTP 基础插件。
+
+在 **Apps → 即时通讯 → TMM** 点 **连接**，选择生产或开发环境，用 TMM 手机端扫码确认。首次使用市场版需要重新扫码。**管理** 中可重新检测、重新扫码或断开。
 
 连接后，点击左栏 **即时通讯 → TMM - 昵称**，可以查看登录用户、环境、本机群聊和单聊数量。**数据目录** 显示运行主机上 TMM 的数据根目录，点 **复制** 可复制完整路径。点 **刷新** 重新检测连接并更新昵称和会话数量。昵称暂时无法获取时，入口会显示「TMM - 昵称暂不可用」。
 
@@ -116,7 +118,7 @@ Telegram 插件 1.5.0 起与微信使用相同的[私聊审批规则](agent.md#�
 
 收取节点也能独立使用。条件全空时，任意会话中下一条收到的新消息都会匹配。可按名称选择会话和发送人，也可填写「包含文字」（`filter`，区分大小写的子串），多个条件须同时满足。关联发送时自动使用原会话，仍可筛选发送人和正文或按钮文字。输出含 `label`、`action`、`text`、`sender`、`chatId`、`messageId` 和消息类型 `type`。等待会在重启后恢复，未匹配时可取消运行。卡片过期不会自动通过。匹配的消息内容会进入运行历史。
 
-**原生模块** 由 Node 主机按需从 `plugins/flowx-app-tmm/native/` 加载。Apple Silicon 使用 `im-ffi-node.darwin-arm64.node`。运行时无需安装 SDK 或配置路径。更新时，先在同级仓库的 `../imsdk-v3/rust/crates/im-ffi-node` 准备好构建依赖，然后在 flowx 根目录运行 `pnpm build:tmm`，它会用 `napi build --release --platform --strip` 生成本机架构的二进制并检查 `JsImSdk.create`。`pnpm build:cli` 优先使用插件内已有的二进制，缺少时自动构建。SDK 在 `<dataDir>/tmm` 保存自己的登录和消息缓存，请保护该目录。断开连接会关闭 SDK 并删除 Apps 绑定，保留 SDK 缓存。
+**原生模块** 随 [TMM 市场插件](https://github.com/wwog/flowx-marketplace/tree/main/flowx-tmm)提供。首次扫码或恢复会话时，插件在本次运行的版本快照中解压并加载签名模块，随后移除临时文件。无需另装 SDK 或配置路径。SDK 在 `<dataDir>/tmm` 保存登录和消息缓存，请保护该目录。断开连接会关闭 SDK 并删除 Apps 绑定，保留 SDK 缓存。
 
 ## Jira 和 TAPD 的同步与本地查询
 
@@ -260,11 +262,11 @@ macOS 桌面版内置 TAPD 登录插件，无需另外安装工具。主机通�
 
 ### 消息会话与等待
 
-**TMM 扫码连接** 由 `flowx-app-tmm` 注册。Apps 通过 `POST /api/apps/:id/scan` 启动扫码或使用 ticket 查询进度，检查来源和 `X-Flowx-Apps`。每个应用只接受最近一次未过期的扫码。改用 OAuth 或提交令牌绑定会使先前的扫码票据失效，迟到的扫码结果不会覆盖新连接。刷新、取消、解绑和卸载使在途结果失效。浏览器仅接收二维码和状态。插件用一次性授权码初始化 `im-ffi-node`，成功后才替换 Apps 加密绑定。SDK 按环境、账号和设备使用独立缓存目录。扫码成功后保持 SDK 在线同步，重启后按需恢复。连接插件提供 `ctx.tmm.session()` 和会话选择接口，按 SDK 会话列表分批调用 `getGroups` 和 `getUserListInfo` 补齐名称。切换连接时关闭旧 SDK。
+**TMM 扫码连接** 由 `flowx-tmm` 注册。Apps 通过 `POST /api/apps/:id/scan` 启动扫码或使用 ticket 查询进度，检查来源和 `X-Flowx-Apps`。每个应用只接受最近一次未过期的扫码。改用 OAuth 或提交令牌绑定会使先前的扫码票据失效，迟到的扫码结果不会覆盖新连接。刷新、取消、解绑和卸载使在途结果失效。浏览器仅接收二维码和状态。插件用一次性授权码初始化 `im-ffi-node`，成功后才替换 Apps 加密绑定。SDK 按环境、账号和设备使用独立缓存目录。扫码成功后保持 SDK 在线同步，重启后按需恢复。会话选择接口和节点共享插件内部的 SDK 会话，按 SDK 会话列表分批调用 `getGroups` 和 `getUserListInfo` 补齐名称。切换连接时关闭旧 SDK。
 
 **TMM 账号视图** 由 `apps.view.tmm` 提供。Apps 通过 `qr.profile` 读取登录账号的昵称，插件只在当前绑定有效期间缓存昵称。读取失败时隐藏账号编号。打开视图后，`POST /api/apps/tmm/profile` 检查请求来源和当前连接，返回昵称、环境、TMM 数据根目录和本机会话数量。SDK 暂时不可用时省略数量。切换账号或断开后丢弃在途结果。
 
-**TMM 等待** 由 `flowx-node-tmm` 监听 `step/waiting`，host 就绪时从开放等待恢复。关联配置例如 `{"replyTo":{"message":"{{notify}}","action":"approve"}}`，模板解析为本次发送的完整回执，省略 action 表示任意按钮。SDK 的 `messagesUpsert` 通知触发查询，定时补查本机历史。独立收取从开始等待算起，关联回复从发送算起，包含先于挂起到达的回复。匹配校验环境、账号、原消息、会话和消息顺序。普通消息和无按钮卡片要求引用原消息，带按钮卡片按 `workflow-response` 的 taskId、cardId、按钮 ID 和文字校验，拒绝转发和过期回复。多个等待独立匹配，已取消和已解决的等待移出监听列表。
+**TMM 等待** 由 `flowx-tmm` 通过 `ctx.workflows.listWaits()` 查询。主机就绪或热加载完成时恢复本插件的开放等待，收取节点挂起后立即安排一次检查。关联配置例如 `{"replyTo":{"message":"{{notify}}","action":"approve"}}`，模板解析为本次发送的完整回执，省略 action 表示任意按钮。SDK 的 `messagesUpsert` 通知触发查询，定时补查本机历史。独立收取从开始等待算起，关联回复从发送算起，包含先于挂起到达的回复。匹配校验环境、账号、原消息、会话和消息顺序。普通消息和无按钮卡片要求引用原消息，带按钮卡片按 `workflow-response` 的 taskId、cardId、按钮 ID 和文字校验，拒绝转发和过期回复。多个等待独立匹配，已取消和已解决的等待移出监听列表。
 
 ### 连接方式和凭据存储
 

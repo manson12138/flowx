@@ -21,7 +21,7 @@ export function summary({ plugin, currentVersion, registrations, origin }) {
     h('h3', { text: plugin.name + '  ' + version }),
     plugin.description && h('p', { text: plugin.description }),
     h('dl', {}, fact('来源', origin), fact('安装位置', plugin.dir), fact('主机入口', plugin.hostEntry),
-      fact('浏览器入口', plugin.clientEntry), fact('生效方式', activation)),
+      fact('浏览器入口', plugin.clientEntry), fact('支持平台', plugin.platforms?.join('、')), fact('生效方式', activation)),
     h('h4', { text: '注册内容与依赖' }),
     entries.length ? h('dl', {}, entries.map(([key, label]) => fact(label, registrations[key].join('\n'))))
       : h('span', { text: '未能从清单和入口文件中识别具体注册项。' }))

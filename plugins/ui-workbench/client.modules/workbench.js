@@ -25,6 +25,7 @@ import { createState } from './model/state.js'
 import { clearPendingRun } from './model/history.js'
 import { showToast } from './ui/toast.js'
 import { replaceRunPanel } from './views/editor.js'
+import { refreshNodeSummaries } from './views/node-card.js'
 import { closeNodeMenu, openNodeMenu } from './views/node-menu.js'
 import { closeToolbarMenu } from './views/world.js'
 import { closeWorkflowMenu, onWorkflowMenuKey, openWorkflowMenu } from './views/workflow-tree.js'
@@ -63,6 +64,9 @@ export function createWorkbench(ctx) {
     refreshRunsInFlight: false,
     refreshRunsQueued: false,
   }
+  app.state.nodeView = plugin => app.get('workbench.nodes.' + plugin)
+  ctx.on?.('client-ready', () => refreshNodeSummaries(app))
+  ctx.on?.('modules-changed', () => refreshNodeSummaries(app))
   app.state.confirmWorkflowAccess = async (...args) => {
     try {
       const confirm = app.get('agent.confirmWorkflowAccess')

@@ -1,6 +1,7 @@
 import { submissions } from './submissions.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
+import { platformError } from '@flowx/host'
 import { isNewer, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
@@ -67,8 +68,9 @@ export function apply(ctx: Context, config: unknown) {
     const versions = installer.installedVersions()
     return { ...result, plugins: result.plugins.map(item => {
       const current = versions.get(item.name)
+      const issue = platformError(item.platforms)
       return { ...item, owner: marketOwner(result.repository, item.owner),
-        ...(current && isNewer(item.version, current) && { updateFrom: current }) }
+        platformError: issue, ...(!issue && current && isNewer(item.version, current) && { updateFrom: current }) }
     }) }
   }
 
@@ -140,6 +142,8 @@ export function apply(ctx: Context, config: unknown) {
         try {
           const entry = entries.get(choice.name)
           if (!entry) throw new HttpError(404, 'MARKET_PLUGIN_NOT_FOUND', '市场中没有这个插件')
+          const issue = platformError(entry.platforms)
+          if (issue) throw new HttpError(409, 'UNSUPPORTED_PLATFORM', issue)
           const dir = await snapshot.pluginDirectory(entry.dir)
           const task = installing.then(() => {
             signal.throwIfAborted()

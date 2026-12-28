@@ -87,19 +87,21 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
       if (market?.revision && !lifetime.aborted) cachedCatalog(market, apiRequest)
     }, [market])
     const catalog = catalogs.get(repositoryId)?.result
-    const image = catalog && catalog.revision === market?.revision
-      ? catalog.plugins.find(item => item.name === name)?.image : undefined
+    const listing = catalog && catalog.revision === market?.revision
+      ? catalog.plugins.find(item => item.name === name) : undefined
+    const image = listing?.image
+    const platformError = (listing || card.data).platformError
     const approve = ctx.get('plugins.approveInstall')
     const updateFrom = Object.hasOwn(market?.updateFrom ?? {}, name) ? market.updateFrom[name] : undefined
     const installed = Object.hasOwn(summary.installed ?? {}, name) || !!protectedSource
     const unavailable = lifetime.aborted || !approve || summary.unavailable || !market?.revision
-    const blocked = !canInstall || unavailable || pending.has(name) || (installed && !updateFrom)
+    const blocked = !canInstall || unavailable || !!platformError || pending.has(name) || (installed && !updateFrom)
     const action = updateFrom ? '更新' : '安装'
     const label = phase || (pending.has(name) ? '处理中' : installed && !updateFrom ? '已安装'
-      : !canInstall ? '只读' : unavailable ? '不可用' : action)
+      : platformError ? '不兼容' : !canInstall ? '只读' : unavailable ? '不可用' : action)
     const source = sourceLabel(market)
     const info = source + ' · ' + name
-    const status = error || (done && installed && !updateFrom ? done : '') ||
+    const status = error || platformError || (done && installed && !updateFrom ? done : '') ||
       (summary.unavailable ? '无法读取市场状态' : !approve ? '安装服务不可用' : info)
 
     async function install() {

@@ -141,6 +141,27 @@ test('only first personal turns offer a title and late results respect manual na
   assert.equal(suggestions.length, 2)
 })
 
+test('Text history edits keep workflow turns and only replay the retained messages', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  register(h, async ({ history }, sink) => {
+    sink.item({ id: 'reply', type: 'message', text: JSON.stringify(history?.map(item => item.text)) })
+  })
+  const project = (await read(h)).projects[0].id
+  const input = { provider: 'fixture', project, text: '任务' }
+  const { chat } = await h.host.ctx.agents.call({ ...input, strategy: 'new' }, { runId: 'r', callIndex: 1 }, new AbortController().signal)
+  const path = '/chats/' + chat
+  const { turns: [task] } = await read(h, path)
+  const { turn } = await read(h, '/turns', { ...input, chat, text: '提问' })
+  await until(async () => (await read(h, path)).turns[1]?.status === 'completed')
+  const edit = { after: turn, text: '新提问' }
+  assert.equal((await api(h, path + '/edit-message', { ...edit, turn: task.id })).status, 409)
+  const replacement = await read(h, path + '/edit-message', { ...edit, turn })
+  await until(async () => (await read(h, path)).turns[1]?.status === 'completed')
+  const { turns } = await read(h, path)
+  assert.deepEqual(turns.map((t: any) => t.id), [task.id, replacement.turn])
+  assert.deepEqual(JSON.parse(turns[1].items[0].text), ['任务', '[]'])
+})
+
 test('workflow chat titles use the first task time, preserving personal chats and explicit renames', () => {
   const store = agentStore(makeTempDir('agent-titles-'))
   const project = store.projects()[0].id

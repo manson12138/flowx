@@ -84,8 +84,8 @@ export function messageText(text: string, phase?: Item['phase'], streaming = fal
   if (/^::\s*SKIP_COMPLETION\s*::$/.test(text.trim())) return ''
   if (streaming && text.trimStart().startsWith('::') && '::SKIP_COMPLETION::'.startsWith(text.replace(/\s/g, ''))) return ''
 
-  // Some streams only supply phase in item/completed.
-  const browser = phase === 'commentary' || (streaming && !phase)
+  // A completion can omit the phase too. Keep the same rule during replay.
+  const browser = phase === 'commentary' || !phase
   const lines = text.split('\n')
   const output: string[] = []
   let fence = ''

@@ -61,6 +61,10 @@ function toolCall(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item {
   const prior = previous?.tool?.name === name ? previous : undefined
   // Codex can resend the same item at turn completion without its original
   // arguments or result.
+  const integration = item.type === 'mcpToolCall' && server !== 'cua_repl' && server !== 'computer-use'
+    ? label(item.appContext?.appName) ?? prior?.tool?.integration ??
+      label(server?.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase()))
+    : undefined
   const input = runtime && args ? runtimeInput(tool, args) : undefined
   let result = runtime && status !== 'failed' ? catalogResult(tool, content?.[0]?.text) : undefined
   if (!result && Array.isArray(content) && content.length && status !== 'failed') {
@@ -71,7 +75,7 @@ function toolCall(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item {
   return {
     id, type: 'activity', status, text: (runtime && mcp.labels[tool]) || title || prior?.text || name,
     detail: typeof failure === 'string' ? safeText(failure).slice(0, 2048) : prior?.detail,
-    tool: { name, input: input ?? prior?.tool?.input, result: result ?? prior?.tool?.result,
+    tool: { name, integration, input: input ?? prior?.tool?.input, result: result ?? prior?.tool?.result,
       durationMs: Number.isSafeInteger(durationMs) && durationMs >= 0 ? durationMs : prior?.tool?.durationMs },
   }
 }

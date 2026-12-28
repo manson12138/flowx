@@ -37,6 +37,9 @@ test('Codex browser completion never appears in streamed updates or splits the a
   complete('mark', { text: marker })
   append('late-phase', marker + '\n')
   complete('late-phase', { phase: 'commentary', text: marker })
+  append('no-phase', marker)
+  complete('no-phase')
+  complete('no-phase', { text: marker })
   start('escaped', 'commentary')
   append('escaped', '  ::browser-complete{title="Checked \\"} register\\""}\r\n')
   complete('escaped')
@@ -63,6 +66,8 @@ test('Codex keeps ordinary text, examples, unknown directives, questions and pla
     '解释 <oai-mem-citation> 的用法\n下一行',
   ]) assert.equal(messageText(text, 'commentary'), text)
   assert.equal(messageText(marker, 'final_answer'), marker)
+  assert.equal(messageText('检查前\n' + marker + '\n检查后'), '检查前\n检查后')
+  assert.equal(messageText('```text\n' + marker + '\n```'), '```text\n' + marker + '\n```')
   complete('question', { text: marker, phase: 'commentary', questions: [{ title: '批准吗？' }] })
   complete('plan', { type: 'plan', text: marker })
   assert.equal(items.get('question')?.questions?.[0].text, '批准吗？')
@@ -112,6 +117,7 @@ test('stored Codex turns omit control messages in history and counts, preserving
     store.save({ ...turn, status: 'completed', items: [
       { id: 'operation', type: 'activity', text: '查看窗口', detail: marker },
       { id: 'hidden', type: 'message', phase: 'commentary', text: marker },
+      { id: 'unphased', type: 'message', text: marker },
       { id: 'follow-up', type: 'user', text: marker },
       { id: 'answer', type: 'message', phase: 'final_answer', text: '已完成\n::git-push{cwd="/tmp"}' },
     ] })
@@ -122,7 +128,7 @@ test('stored Codex turns omit control messages in history and counts, preserving
   assert.deepEqual(turn.items.map((i: Item) => i.text), ['查看窗口', marker, '已完成'])
   assert.equal(turn.items[0].detail, marker)
   assert.equal((await read('chat/summary')).messageCount, 3)
-  assert.equal((await read('unrelated/summary')).messageCount, 4)
+  assert.equal((await read('unrelated/summary')).messageCount, 5)
   assert.equal((await read('unrelated')).turns[0].items[1].text, marker)
   assert.deepEqual(store.messages('chat', messageText).map(m => m.text), [marker, marker, '已完成'])
   assert.equal(store.history('chat')[0].items[1].text, marker)

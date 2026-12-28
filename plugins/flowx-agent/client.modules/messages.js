@@ -150,8 +150,8 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
   const lastTask = turns.findLastIndex(turn => turn.task || turn.runId)
   const followTail = useCallback(() => {
     const el = list.current
-    if (following === true && el && el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight
-  }, [following])
+    if (following === true && editingIndex < 0 && el && el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight
+  }, [following, editingIndex])
   useLayoutEffect(() => {
     if (target && target !== visited.current && turns.length) {
       const index = turns.findIndex(t => t.id === target.turn)
@@ -162,7 +162,7 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
         return
       }
     }
-    if (following === false || editingIndex >= 0) return
+    if (following === false) return
     // Recheck after a manual resize. The next streamed chunk must not pull an
     // expanded block out from under the reader, even if they were at the end.
     if (typeof following === 'object') {
@@ -183,7 +183,7 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
       return () => { active = false }
     }
     followTail()
-  }, [target, turns, workflowMessages, following, pending, attachmentCount, followTail, editingIndex])
+  }, [target, turns, workflowMessages, following, pending, attachmentCount, followTail])
   const rows = []
   let next = 0
   function appendMessages(afterTurn) {
@@ -217,7 +217,10 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
     } }, h('div', null, rows)),
-    following === false && button('回到最新消息', () => follow(true), running
+    following === false && button('回到最新消息', () => {
+      list.current.scrollTop = list.current.scrollHeight
+      follow(true)
+    }, running
       ? h('svg', { width: 20, height: 12, fill: 'currentColor', 'aria-hidden': true },
         [2, 10, 18].map(cx => h('circle', { key: cx, cx, cy: 6, r: 2 })))
       : icon('bottom', 19), { className: 'ag-latest' }))

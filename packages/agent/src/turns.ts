@@ -29,6 +29,7 @@ interface Active {
 
 export interface TurnOptions {
   edit?: { turn: string; session?: string }
+  recordPosition?: boolean
   files?: Attachment[]
   signal?: AbortSignal
   origin?: TaskOrigin
@@ -246,7 +247,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (turn.status === 'running') changes = files
       },
       session(id) {
-        if (running()) store.session(entry.id, id, turn.id)
+        if (running()) store.session(entry.id, id, options.recordPosition ? turn.id : undefined)
       },
       reverted() {
         if (turn.status !== 'running' || !job.replacing) throw new Error('编辑已失效')

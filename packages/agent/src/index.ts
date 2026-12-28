@@ -669,6 +669,7 @@ export function apply(ctx: Context, raw: unknown) {
     const autoMode = agent.modes.find(m => m.policy === 'auto' && !m.confirmation)?.id
     const remote = origin && input.policy !== 'full-access' && options.approvalChat
     return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
+      recordPosition: input.projectChat && agent.projectEdits,
       clearSession: !!origin && agent.projectSessions,
       workflowApproval: remote ? (turn, prompt) => routeApproval(remote, turn, prompt) : undefined,
       // A node grant must never elevate a manual follow-up in the same chat.
@@ -830,6 +831,7 @@ export function apply(ctx: Context, raw: unknown) {
       invalid('此权限模式需要在 Agent 页面手动确认')
     }
     const projectChat = !!(agent.projectSessions && value && !origin && !existing?.channel)
+    const resume = (!options.edit || options.edit.session) && (projectChat || agent.history !== 'messages')
     const keepModel = direct || (projectChat && data.model === undefined)
     const keepEffort = direct || (projectChat && data.effort === undefined && data.model === undefined)
     const entry: Chat = {
@@ -845,7 +847,7 @@ export function apply(ctx: Context, raw: unknown) {
     return run(entry, agent, { ...options, origin }, {
       projectChat: projectChat || undefined,
       editSession: options.edit?.session,
-      session: (!options.edit || options.edit.session) && (projectChat || agent.history !== 'messages') ? existing?.session ?? undefined : undefined,
+      session: resume ? existing?.session ?? undefined : undefined,
       cwd, text, images, mode, policy: permission.policy,
       model: entry.model, effort: entry.effort,
     })
@@ -861,7 +863,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (store.latestTurn(id) !== string(data.after)) throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查后重新发送')
     const target = string(data.turn)
     const { input: original, session } = store.editInput(id, target)
-    const edit = { turn: target, session: agent.projectEdits && entry.session && session || undefined }
+    const edit = { turn: target, session: agent.projectEdits && entry.session ? session ?? undefined : undefined }
     return attachments.submit(original.files, files => {
       const { turn } = start({ chat: id, project: entry.project, provider: entry.provider, mode: entry.mode,
         model: entry.model, effort: entry.effort, text: data.text, images: original.images }, { edit, files })

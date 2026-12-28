@@ -1,109 +1,44 @@
 import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages } from './ui.js'
-
-// Only simplify the shell wrapper for display. Approval always shows the original request.
-const shell = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-(?:lc|c)\s+([\s\S]+)$/
-function displayCommand(text) {
-  const body = shell.exec(text)?.[1]
-  if (!body) return text
-  if (body.startsWith("'") && body.endsWith("'")) return body.slice(1, -1).replaceAll("'\\''", "'")
-  if (body.startsWith('"') && body.endsWith('"')) {
-    try { return JSON.parse(body) } catch { return body.slice(1, -1) }
-  }
-  return body
-}
-
-// Historical snapshots only have text, status and output.
-function activityType(item) {
-  if (item.tool) return 'tool'
-  return item.action?.type ?? (shell.test(item.text) ? 'command' : 'tool')
-}
-
-function summary(item, active, plain) {
-  const { text, action } = item
-  const type = activityType(item)
-  const path = action?.path
-  const target = action?.target
-  if (plain && ['read', 'list', 'search', 'command'].includes(type)) return ['terminal', '', displayCommand(text)]
-  if (plain && type === 'edit') return ['new', '编辑 ', text, true]
-  switch (type) {
-    case 'read': return ['book', active ? '正在读取 ' : '已读取 ', target || path, true]
-    case 'list': return ['folder', (active ? '正在列出' : '已列出') + (path ? ' ' + path + ' 中的文件' : '文件')]
-    case 'search': {
-      const where = path && path !== '.' ? '在 ' + path + ' 中' : ''
-      const what = target ? '对“' + target + '”进行搜索' : '搜索文件'
-      return ['search', (active ? '正在' : '已') + where + what]
-    }
-    case 'command': return ['terminal', active ? '正在运行 ' : '已运行 ', displayCommand(text)]
-    case 'web': return ['web', active ? '正在搜索网页 ' : '已搜索网页 ', text]
-    case 'edit': return ['new', active ? '正在编辑 ' : '已编辑 ', text, true]
-    case 'image': return ['image', active ? '正在查看图片 ' : '已查看图片 ', text]
-    default: {
-      const name = item.tool?.name ?? text
-      if (name === 'cua_repl · js' || name === 'cua_repl · js_reset') {
-        const fallback = name.endsWith('js_reset') ? '重置电脑操作环境' : '操作电脑'
-        return ['laptop', text === name ? fallback : text]
-      }
-      return [text.startsWith('搜索 ') ? 'search' : 'tool', text, item.tool?.input && ' · ' + item.tool.input]
-    }
-  }
-}
-
-const counts = {
-  command: n => '运行 ' + n + ' 条命令',
-  read: n => '读取 ' + n + ' 个文件',
-  search: n => '搜索 ' + n + ' 次',
-  list: n => '列出文件 ' + n + ' 次',
-  web: n => '搜索网页 ' + n + ' 次',
-  edit: n => '编辑文件 ' + n + ' 次',
-  image: n => '查看 ' + n + ' 张图片',
-  tool: n => '调用 ' + n + ' 次工具',
-}
-
-function groupSummary(items, running) {
-  const total = new Map()
-  let failed = 0
-  for (const item of items) {
-    const type = activityType(item)
-    const amount = type === 'read' ? item.action.path?.split('\n').length || 1 : 1
-    total.set(type, (total.get(type) || 0) + amount)
-    if (item.exitCode || ['failed', 'declined', 'stopped', 'interrupted'].includes(item.status)
-        || (!running && item.status === 'inProgress')) failed++
-  }
-  const text = Array.from(total, ([type, n]) => counts[type](n)).join('、')
-  return { text: '已' + text + (failed ? ' · ' + failed + ' 项未成功' : ''), failed }
-}
+import { activityRuns, describeActivity, groupSummary } from './activity-summary.js'
 
 export function ActivityGroup({ items, owner, pending, turn, history }) {
-  const [open, toggle] = useState(false)
+  const [open, toggle] = useState(!!history)
   const running = turn.status === 'running'
-  const item = owner ?? items.at(-1)
+  const rows = items.map(item => describeActivity(item, running, running && pending?.itemId === item.id))
+  const current = owner && rows.find(row => row.item === owner)
   const active = !!owner && !pending
-  const executing = active && item.status === 'inProgress'
-  const { text: totals, failed } = groupSummary(items, running)
+  const executing = active && current.active
+  const { glyph, text: totals, failed } = groupSummary(rows)
   const heading = items[0].activityLabel
-  const settled = !failed && heading ? heading.past : totals
-  const details = () => items.map(entry => h(Activity, { key: entry.id, item: entry, turn, running,
-    waiting: running && pending?.itemId === entry.id }))
-  if (history) return h('div', { className: 'ag-history-group' },
-    heading && h('div', { className: 'ag-group-label' }, settled), details())
-  const [glyph, label, target] = summary(item, executing, false)
+  const description = [failed && heading?.summary, totals, failed && failed + ' 项未成功'].filter(Boolean).join(' · ')
   let text
-  if (!owner) text = settled
+  if (!current) text = !failed && heading ? heading.past : totals
   else if (pending) text = pending.questions ? '等待你的回答' : '等待批准'
   else if (failed && !executing) text = totals
   else if (turn.activityTitle || heading) text = turn.activityTitle || heading.summary
   else if (!executing) text = totals
-  else if (glyph === 'terminal') text = '正在运行命令'
-  else text = label + (target || '')
-  return h('div', { className: 'ag-activity-group' },
+  else if (current.glyph === 'terminal') text = '正在运行命令'
+  else text = current.label + (current.target || '')
+  return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group' },
     button(text, () => toggle(!open), [
-      icon(glyph, 16),
+      icon(executing ? current.glyph : glyph, 16),
       h('span', { className: 'ag-group-label' + (active && (!open || !executing) ? ' ag-shimmer' : ''),
         role: owner ? 'status' : undefined }, text),
       icon('down', 13),
-    ], { className: 'ag-group-toggle', 'aria-expanded': open, title: !executing && !pending ? totals : text }),
-    h(Reveal, { open }, () => h('div', { className: 'ag-process' }, details())))
+    ], { className: 'ag-group-toggle', 'aria-expanded': open, title: executing || pending ? text : description }),
+    h(Reveal, { open }, () => h(ActivityList, { rows, turn })))
+}
+
+function ActivityList({ rows, turn }) {
+  // Keep an inspected call separate until this list closes, even if the next
+  // completion would otherwise merge it and unmount its focused controls.
+  const [separate, setSeparate] = useState(() => new Set())
+  function inspect(id) {
+    setSeparate(previous => new Set(previous).add(id))
+  }
+  return h('div', { className: 'ag-activity-list' }, activityRuns(rows, separate).map(run =>
+    h(Activity, { key: run.rows[0].item.id, rows: run.rows, turn, inspect })))
 }
 
 function Output({ text }) {
@@ -220,11 +155,11 @@ export function ImageGroup({ items, turn, owner, history, closing }) {
       })) : h('small', null, '启用「媒体预览」插件可查看图片'))))
 }
 
-function Panel({ item, turn, command, status }) {
+function Panel({ row: { item, type, command, status }, turn }) {
   const [full, expand] = useState(false)
   const ms = item.tool?.durationMs
   return h('div', { className: 'ag-panel' },
-    activityType(item) === 'tool' && h(ToolDetails, { item }),
+    type === 'tool' && h(ToolDetails, { item }),
     !command && item.action && !item.detail && h('header', null, item.text),
     command && h('header', null, 'Shell'),
     command && h('div', { className: 'ag-command' },
@@ -240,27 +175,33 @@ function Panel({ item, turn, command, status }) {
       status === '成功' && icon('check', 13), status))
 }
 
-function Activity({ item, turn, running, waiting }) {
+function Activity({ rows, turn, inspect, index }) {
   const [open, toggle] = useState(false)
-  const active = running && !waiting && item.status === 'inProgress'
-  const status = waiting ? '等待批准' : active ? '正在运行' : item.status === 'declined' ? '已拒绝'
-    : ['stopped', 'interrupted', 'inProgress'].includes(item.status) ? '已停止'
-    : item.exitCode ? '退出代码 ' + item.exitCode : item.status === 'failed' ? '失败' : '成功'
-  const showStatus = !active && status !== '成功'
-  const [glyph, label, target, file] = summary(item, active, showStatus)
-  const command = ['read', 'list', 'search', 'command'].includes(item.action?.type) || glyph === 'terminal'
-    ? displayCommand(item.text) : null
+  const { item, glyph, label, target, file, active, status, failed, waiting, inlineStatus, source, command } = rows[0]
+  const repeated = rows.length > 1
+  const suffix = repeated ? ' · ' + rows.length + ' 次调用' : ''
+  const title = index == null ? label + (target || '') + suffix : '第 ' + (index + 1) + ' 次调用'
+  const detail = index == null ? target : ' · ' + (item.tool.input || item.text)
+  const showStatus = failed || waiting
   const row = [
     icon(glyph, 16),
-    h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, label,
-      target && h('span', { className: file ? 'ag-file' : undefined }, target)),
-    showStatus && h('span', { className: 'ag-result' }, status),
+    h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, index == null ? label : title,
+      detail && h('span', { className: file ? 'ag-file' : undefined }, detail)),
+    repeated && h('span', { className: 'ag-count' }, suffix),
+    showStatus && !inlineStatus && h('span', { className: 'ag-result' }, status),
     h('span', { className: 'ag-chevron' }, icon('down', 14)),
   ]
   const className = 'ag-activity-row' + (active ? ' active' : '')
-  const title = label + (target || '')
+  function click() {
+    if (inspect && source && !open && !repeated && turn.status === 'running') inspect(item.id)
+    toggle(!open)
+  }
+  const name = title + (index == null ? '' : detail) + (showStatus ? ' · ' + status : '')
   return h('div', { className: 'ag-activity' },
-    button(title + (showStatus ? ' · ' + status : ''), () => toggle(!open), row,
-      { className, 'aria-expanded': open, title: item.action?.path || command || title }),
-    h(Reveal, { open }, h(Panel, { item, turn, command, status })))
+    button(name, click, row, { className, 'aria-expanded': open,
+      title: repeated ? title : source ? [item.text, item.tool.input].filter(Boolean).join(' · ') : command || item.action?.path || name }),
+    h(Reveal, { open }, () => repeated
+      ? h('div', { className: 'ag-activity-list' }, rows.map((row, index) =>
+          h(Activity, { key: row.item.id, rows: [row], turn, index })))
+      : h(Panel, { row: rows[0], turn })))
 }

@@ -112,6 +112,8 @@ export interface Item {
   /** Display-only metadata. Never include raw tool payloads or credentials. */
   tool?: {
     name: string
+    /** Display name of the integration providing the tool. */
+    integration?: string
     input?: string
     result?: string
     durationMs?: number

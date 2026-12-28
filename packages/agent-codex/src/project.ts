@@ -29,8 +29,8 @@ export async function projectThread(rpc: Connection, cwd: string, session?: stri
         typeof saved.turnId !== 'string' || !saved.turnId) throw new Error(changed)
     return saved
   }
-  const saved = session && position(session)
-  const edit = editSession && position(editSession)
+  const saved = session ? position(session) : undefined
+  const edit = editSession ? position(editSession) : undefined
   if (edit && (!saved || edit.threadId !== saved.threadId)) throw new Error(changed)
   if (saved) {
     const { threadId } = saved
@@ -42,7 +42,7 @@ export async function projectThread(rpc: Connection, cwd: string, session?: stri
     if (!thread || !matches(thread, cwd)) throw new Error(changed)
   }
   return {
-    resume: saved && saved.threadId,
+    resume: saved?.threadId,
     async revert() {
       if (!edit) throw new Error(changed)
       const { thread } = await rpc.call('thread/revert', { threadId: edit.threadId, beforeTurnId: edit.turnId })

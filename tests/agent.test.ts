@@ -1639,7 +1639,7 @@ test('Codex tool details stay out of chat snapshots and can be read by chat, tur
   const path = '/chats/' + chat + '/tool-details'
   const details = (item: string) => json(host, path, { turn, item })
   const [, search, computer, next, other] = turns[0].items
-  assert.deepEqual(search.tool, { name: 'flowx_runtime · flowx_search', input: '天气 · 类型 plugin',
+  assert.deepEqual(search.tool, { name: 'flowx_runtime · flowx_search', integration: 'Flowx Runtime', input: '天气 · 类型 plugin',
     result: '共 1 项\nplugin:weather', durationMs: 0, detailsVersion: 2 })
   assert.equal(computer.text, '查看插件市场')
   assert.deepEqual(computer.tool, { name: 'cua_repl · js', result: '返回 2 项内容，含 1 张图片', durationMs: 1234, detailsVersion: 2 })
@@ -1647,6 +1647,7 @@ test('Codex tool details stay out of chat snapshots and can be read by chat, tur
   assert.equal(next.text, '检查安装状态')
   assert.match(next.detail, /拒绝访问/)
   assert.equal(other.text, '查询目录')
+  assert.equal(other.tool.integration, 'Other')
   assert.equal(other.tool.input, undefined)
   assert.doesNotMatch(JSON.stringify(turns), /private-|Bearer |iVBORw0|image\/png/)
   assert.equal((await host.url('/api/agent' + path, { method: 'POST', body: { turn, item: 'cua' } })).status, 403)

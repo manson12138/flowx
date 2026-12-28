@@ -512,7 +512,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await click('.ag-group-toggle[aria-label="检查插件市场"]')
   await wait('.ag-activity-row.active')
   assert.equal(toolRequests.length, 0)
-  await click('.ag-activity-row[aria-label="搜索 Flowx 能力 · 城市天气"]')
+  await click('.ag-activity-row[aria-label="Flowx search"][title="搜索 Flowx 能力 · 城市天气"]')
   assert.match((await wait('.ag-tool-details')).textContent!, /flowx_search.*城市天气/)
   await click('.ag-tool-payload [aria-label="重试"]')
   const args = await wait('pre[aria-label="调用参数"]')
@@ -543,7 +543,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-activity:last-child pre[aria-label="返回结果"]'), null)
   const done = { ...cua, status: 'completed', tool: { ...cua.tool, durationMs: 1234, detailsVersion: 2 } }
   stream.send('turn', { turn: { ...turn, items: [searchTool, done] }, requests: [] })
-  await wait('.ag-group-toggle[aria-label="已调用 2 次工具"]')
+  await wait('.ag-group-toggle[aria-label="已使用 Flowx Runtime 集成已调用一个工具"]')
   await wait('.ag-activity:last-child .ag-tool-payload [role=status]')
   const toolOutput = '插件市场\n<img src="test"> <script>unsafe()</script>'
   toolResult.resolve(Response.json({ arguments: computerArgs, result: toolOutput, imageCount: 2 }))
@@ -598,12 +598,12 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(document.querySelectorAll('.ag-panel').length, 1)
   const stopped = { id: 'stopped', type: 'activity', text: 'cua_repl · js', status: 'inProgress' }
   stream.send('turn', { turn: { ...turn, status: 'interrupted', items: [stopped] }, requests: [] })
-  await click('.ag-group-toggle[aria-label="已调用 1 次工具 · 1 项未成功"]')
+  await click('.ag-group-toggle[aria-label="已调用一个工具"][title$="1 项未成功"]')
   await click('.ag-activity-row[aria-label="操作电脑 · 已停止"]')
   assert.match((await wait('.ag-panel')).textContent!, /cua_repl · js.*stopped.*已停止/)
   const lookup = { id: 'lookup', type: 'activity', text: '管理工作流', status: 'failed', detail: '未找到节点' }
   stream.send('turn', { turn: { ...turn, items: [lookup] }, requests: [] })
-  await click('.ag-group-toggle[aria-expanded=false][aria-label="已调用 1 次工具 · 1 项未成功"]')
+  await click('.ag-group-toggle[aria-expanded=false][aria-label="已调用一个工具"][title$="1 项未成功"]')
   ;(await wait('[aria-label="管理工作流 · 失败"]')).click()
   assert.equal((await wait('.ag-output pre')).textContent, '未找到节点')
   const activity = { id: 'command', type: 'activity', text: '/bin/zsh -lc "pnpm test"', action: { type: 'command' } }
@@ -616,13 +616,13 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const updates = [...items.slice(0, -1), { ...activity, detail: 'first\nsecond', status: 'completed', exitCode: 0 }]
   const split = [...updates, { id: 'msg2', type: 'message', text: '继续验证' }, { ...activity, id: 'second', status: 'completed' }]
   stream.send('turn', { turn: { ...turn, items: split }, requests: [] })
-  await wait('[aria-label="已运行 1 条命令"]')
+  await wait('[aria-label="已运行一条命令"]')
   assert.deepEqual(Array.from(document.querySelectorAll('.ag-group-label'), el => el.textContent),
-    ['已读取 1 个文件、搜索 1 次、运行 1 条命令', '已运行 1 条命令'])
+    ['已读取一个文件已搜索文件 1 次已运行一条命令', '已运行一条命令'])
   assert.equal(find('.ag-activity'), null)
   assert.equal(document.querySelectorAll('.ag-message').length, 2)
   assert.equal(find('.ag-working'), null)
-  assert.equal(find('.ag-group-label[role=status]')!.textContent, '已运行 1 条命令')
+  assert.equal(find('.ag-group-label[role=status]')!.textContent, '已运行一条命令')
   assert.equal(document.querySelectorAll('.ag-messages .ag-shimmer').length, 1)
   const tail = find('.ag-group-label[role=status]')!
   const activityLabel = { summary: '检查会话配置', past: '已检查会话配置' }
@@ -640,7 +640,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-group-label[role=status]'), tail)
   assert.equal(find('.ag-working'), null)
   stream.send('turn', { turn: { ...turn, items: [...labelled, { ...next, status: 'failed' }] }, requests: [] })
-  await wait('[aria-label="已运行 2 条命令 · 1 项未成功"]')
+  await wait('[aria-label="已运行2 条命令"][title$="1 项未成功"]')
   assert.equal(find('.ag-group-label[role=status]'), tail)
   assert.equal(find('.ag-working'), null)
   stream.send('turn', { turn: { ...turn, items: [...labelled, { id: 'note', type: 'message', text: '已核实' }] }, requests: [] })

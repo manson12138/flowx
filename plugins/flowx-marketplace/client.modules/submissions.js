@@ -26,15 +26,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
   const authorize = button('连接 GitHub', () => run(connect))
   authorize.hidden = true
   let reviews
-  const review = button('审核 PR', () => {
-    if (!data?.canReview || pending) return
-    reviews = new AbortController()
-    const view = reviewPanel({ h, apiRequest, signal: reviews.signal, button, link, actions, run, scrollContainer, back: () => open() })
-    page('reviews', view.node)
-    run(() => view.list(), '正在读取待审核 PR…')
-  })
-  const controls = actions(account, authorize, refresh, remove)
-  const history = h('div', {}, controls, list)
+  const history = h('div', {}, actions(account, authorize, refresh, remove), list)
   let data, editor, timer, login, pending, reading, stage, generation = 0
   const post = (action, body = {}) => apiRequest(base + '/' + action, {
     method: 'POST', body, signal, headers: { 'x-flowx-apps': '1' },
@@ -65,7 +57,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     generation++
     reviews?.abort()
     reviews = undefined
-    review.remove()
+    if (stage === 'reviews') content.replaceChildren()
     stage = undefined
     clearTimeout(timer)
     stopLogin()
@@ -86,9 +78,6 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       !end.includes(row.status) && !(row.status === 'failed' && !row.number && !row.delist)))
   }
   function renderHistory() {
-    if (data.canReview) {
-      if (!review.parentNode) controls.append(review)
-    } else review.remove()
     remove.hidden = !data.account || !available().length
     authorize.hidden = !!data.account || !data.enabled
     account.textContent = data.account ? 'GitHub · @' + data.account : '请连接 GitHub 查看审核进度'
@@ -131,10 +120,6 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     if (read !== reading || revision !== generation || signal.aborted) return
     const accountChanged = data?.account !== result.account || data?.enabled !== result.enabled
     data = result
-    if (stage === 'reviews' && (!data.canReview || accountChanged)) {
-      open()
-      return
-    }
     if (stage === 'history') renderHistory()
     if (editor?.removing && ['edit', 'confirm'].includes(stage) && editor.account !== result.account) {
       editor = undefined
@@ -161,7 +146,7 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
     }, 30000)
   }
   function changed(key) {
-    if (key === 'marketplace' && stage !== 'history') return
+    if (stage === 'reviews' || (key === 'marketplace' && stage !== 'history')) return
     if (stage && !login) void load().catch(() => {})
   }
 
@@ -370,6 +355,16 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       h('label', { class: 'fx-post-consent' }, agree, removing ? '我已核对删除范围，确认公开提交下架申请' : '我已检查文件，确认有权公开发布以上内容'), actions(back, submit)))
   }
 
+  function openReviews(onCount, onDecision) {
+    if (stage === 'reviews') return
+    close()
+    editor = undefined
+    reviews = new AbortController()
+    const view = reviewPanel({ h, apiRequest, signal: reviews.signal, button, link, actions, run, scrollContainer, onCount, onDecision })
+    page('reviews', view.node)
+    run(() => view.list(), '正在读取待审核 PR…')
+  }
+
   function open(start) {
     if ((!start && stage === 'history') || (start && stage && !['history', 'reviews'].includes(stage))) return
     close()
@@ -383,5 +378,5 @@ export function submissionPanel({ h, apiRequest, signal, scrollContainer, readFi
       else { schedule(); return load(true) }
     }, '正在读取投稿…')
   }
-  return { panel, open, close, changed }
+  return { panel, open, openReviews, close, changed }
 }

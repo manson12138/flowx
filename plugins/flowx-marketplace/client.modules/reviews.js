@@ -1,22 +1,24 @@
 import { confirmModal } from '@flowx/client-modules/modal'
 
 const labels = { APPROVED: '已批准', CHANGES_REQUESTED: '要求修改', COMMENTED: '评论', DISMISSED: '已撤销' }
+const states = { draft: '草稿', self: '本人提交', pending: '待审核', approved: '已批准', changes: '已要求修改' }
 const files = { added: '新增', removed: '删除', modified: '修改', renamed: '重命名' }
 
-export function reviewPanel({ h, apiRequest, signal, actions, button, link, run, back, scrollContainer }) {
+export function reviewPanel({ h, apiRequest, signal, actions, button, link, run, onCount, onDecision, scrollContainer }) {
   const queue = h('div', { class: 'fx-post-list' })
   const detail = h('div', { class: 'fx-post-form', hidden: true })
   const refresh = button('刷新 PR', () => run(() => list(page), '正在刷新…'))
   const node = h('div', { class: 'fx-post-form' },
-    actions(button('返回我的投稿', back), h('strong', { text: '市场审核' }), refresh), queue, detail)
+    actions(h('strong', { text: '审核 PR' }), refresh), queue, detail)
   let page = 1
   const post = (action, body) => apiRequest('/marketplace/reviews/' + action, {
     method: 'POST', body, signal, headers: { 'x-flowx-apps': '1' },
   })
   async function list(next = 1) {
-    const { items, more } = await post('list', { page: next })
+    const { items, more, count } = await post('list', { page: next })
     if (signal.aborted) return
     const top = scrollContainer.scrollTop
+    onCount(count)
     const same = !queue.hidden && page === next
     page = next
     queue.hidden = false
@@ -24,7 +26,7 @@ export function reviewPanel({ h, apiRequest, signal, actions, button, link, run,
     detail.replaceChildren()
     const rows = items.map(pr => h('article', {},
       h('div', {}, h('strong', { text: '#' + pr.number + ' · ' + pr.title }),
-        h('p', { text: '@' + pr.author + ' · ' + pr.head.slice(0, 8) + (pr.draft ? ' · 草稿' : '') })),
+        h('p', { text: '@' + pr.author + ' · ' + pr.head.slice(0, 8) + ' · ' + states[pr.status] })),
       actions(link('GitHub', pr.url), button('查看变更', () => run(() => read(pr), '正在读取差异与检查结果…'), true))))
     if (!items.length) rows.push(h('p', { text: page === 1 ? '暂无待审核的 PR' : '已到最后一页' }))
     if (more || page > 1) rows.push(actions(
@@ -67,6 +69,7 @@ export function reviewPanel({ h, apiRequest, signal, actions, button, link, run,
         if (!await confirm(label, '将以你的 GitHub 账号公开提交本次审核。' + (text ? '\n\n' + text : '批准后仍需单独确认合并。'), '确认提交')) return
         await post('submit', { ...revision, event, body: text, confirm: true })
         if (signal.aborted) return
+        if (event !== 'COMMENT') void onDecision()
         body.value = ''
         if (event === 'APPROVE') {
           approve.disabled = true

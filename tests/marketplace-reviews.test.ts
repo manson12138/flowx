@@ -31,6 +31,8 @@ test('only the live marketplace owner can review, request a suggestion and merge
   const reviews: any[] = []
   let account = user, identity = user, repoOwner = owner, conclusion = 'success', filename = 'demo/plugin.json'
   let prompt = ''
+  let listReads = 0
+  let drafts = 0
   h.host.ctx.plugin({ name: 'review-test', apply(ctx) {
     ctx.provide('marketplaceReviewAI', async (text: string) => { prompt = text; return '请补充测试' })
   } })
@@ -47,7 +49,13 @@ test('only the live marketplace owner can review, request a suggestion and merge
       }
       if (path === 'user') return identity
       if (path === repo) return { ...market, owner: repoOwner }
-      if (path.startsWith(repo + '/pulls?')) return [pull]
+      if (path.startsWith(repo + '/pulls?')) {
+        listReads++
+        const page = Number(new URLSearchParams(path.split('?')[1]).get('page'))
+        const all = [...Array.from({ length: drafts }, (_, i) => ({ ...pull, number: i + 10, draft: true })),
+          { ...pull, number: 9, user: owner }, pull]
+        return all.slice((page - 1) * 100, page * 100)
+      }
       if (path === url) return pull
       if (path.startsWith(url + '/files?')) return [
         { filename: 'listings/demo.json', patch: '+entry', additions: 1, deletions: 0 },
@@ -62,13 +70,17 @@ test('only the live marketplace owner can review, request a suggestion and merge
   }))
   const prefix = '/api/marketplace/reviews/'
   const api = async (action: string, body: object, status = 200) => {
-    const response = await h.url(prefix + action, { method: 'POST', body, headers: { 'x-flowx-apps': '1' } })
+    const response = await h.url(prefix + action, {
+      ...(action === 'summary' ? {} : { method: 'POST', body }), headers: { 'x-flowx-apps': '1' },
+    })
     const data = await response.json()
     assert.equal(response.status, status, JSON.stringify(data))
     return data
   }
-  const visible = async () => (await (await h.url('/api/marketplace/submissions')).json()).canReview
-  assert.equal(await visible(), false)
+  const summary = () => api('summary', {})
+  assert.deepEqual(await summary(), { canReview: false })
+  assert.equal(listReads, 0)
+  assert.equal((await h.url(prefix + 'summary')).status, 403)
   for (const action of ['list', 'detail', 'ai', 'submit', 'merge']) await api(action, approval, 403)
   account = owner
   await api('list', {}, 403)
@@ -76,7 +88,15 @@ test('only the live marketplace owner can review, request a suggestion and merge
   repoOwner = user
   await api('list', {}, 403)
   repoOwner = owner
-  assert.equal(await visible(), true)
+  drafts = 100
+  assert.deepEqual(await summary(), { canReview: true, count: 1 })
+  assert.equal(listReads, 2)
+  const list = await api('list', {})
+  assert.equal(list.count, 1)
+  assert.equal(list.more, true)
+  assert.equal(list.items[0].number, 7)
+  assert.equal(list.items[0].status, 'pending')
+  drafts = 0
   assert.equal((await h.url(prefix + 'merge', { method: 'POST', body: confirmed })).status, 403)
   assert.equal((await api('list', {})).items[0].number, 7)
   const detail = await api('detail', revision)
@@ -100,12 +120,16 @@ test('only the live marketplace owner can review, request a suggestion and merge
   assert.match(prompt, /demo\/plugin.json/)
   assert.equal(writes.length, 0)
   await api('submit', { ...confirmed, event: 'REQUEST_CHANGES', body: '请补充测试' })
+  assert.equal((await summary()).count, 0)
+  assert.equal((await api('list', {})).items.find((row: any) => row.number === 7).status, 'changes')
   conclusion = 'success'
   await api('merge', confirmed, 409)
   await api('submit', approval)
   assert.deepEqual(writes[1].body, { commit_id: head, event: 'APPROVE', body: '' })
   assert.equal((await api('detail', revision)).canMerge, true)
+  assert.equal((await summary()).count, 0)
   pull.head.sha = base
+  assert.equal((await summary()).count, 1)
   await api('merge', confirmed, 409)
   pull.head.sha = head
   reviews[1].commit_id = base

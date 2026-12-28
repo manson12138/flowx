@@ -215,19 +215,26 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   const start = setupClient(t)
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
-  let owner = false, merged = false
+  let owner = false, merged = false, reads = 0, checks = 0
   const writes: string[] = []
   const item = { number: 1, title: '示例插件', author: 'alice', base: 'b'.repeat(40), head: 'a'.repeat(40), url: 'https://github.com/wwog/flowx-marketplace/pull/1' }
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
-    if (url === '/api/marketplace/updates') return Response.json({ catalogs: [], count: 0, repositories: {}, plugins: [] })
+    if (url === '/api/marketplace/updates') return Response.json({ githubConnected: true, catalogs: [], count: 0, repositories: {}, plugins: [] })
     if (url === '/api/plugins') return Response.json({ plugins: [plugin] })
     if (url === '/api/nodes') return Response.json({ nodes: [] })
-    if (url === base) return Response.json({ enabled: true, account: owner ? 'wwog' : 'user', canReview: owner,
-      sources: [], drafts: [], records: [] })
+    if (url === base) {
+      reads++
+      return Response.json({ enabled: true, account: owner ? 'wwog' : 'user', sources: [], drafts: [], records: [] })
+    }
     if (!url.startsWith('/api/marketplace/reviews/')) return Response.json({})
     assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
+    const count = writes.length ? 0 : 1
+    if (url.endsWith('/summary')) {
+      checks++
+      return Response.json(owner ? { canReview: true, count } : { canReview: false })
+    }
     const input = JSON.parse(String(init.body))
-    if (url.endsWith('/list')) return Response.json({ items: merged ? [] : [item] })
+    if (url.endsWith('/list')) return Response.json({ count, items: merged ? [] : [{ ...item, status: 'pending' }] })
     assert.equal(input.head, item.head)
     if (url.endsWith('/detail')) return Response.json({ ...item, files: [{ path: 'demo/index.js', patch: '+<script>test</script>' }],
       history: [], ai: true, canMerge: false })
@@ -243,14 +250,28 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   const kernel = await start(['flowx-marketplace', 'ui-plugins', 'ui-shell'])
   find('[data-nav=plugins]').click()
   await waitFor(() => button('我的投稿'))
-  button('我的投稿').click()
-  await waitFor(() => button('刷新'))
-  await ready()
-  assert.ok(!button('审核 PR'))
+  await waitFor(() => checks > 0)
+  const tab = () => find('.fx-market-tabs [data-action=review-pr]')
+  const mine = button('我的投稿')
+  assert.ok(!tab())
   owner = true
   kernel.emit('invalidate', 'submissions')
-  await waitFor(() => button('审核 PR'))
-  button('审核 PR').click()
+  await waitFor(() => tab()?.textContent === '审核 PR（1）')
+  assert.equal(tab().previousElementSibling, mine)
+  assert.equal(reads, 0)
+  tab().click()
+  await waitFor(() => button('查看变更'))
+  await ready()
+  assert.equal(tab().getAttribute('aria-pressed'), 'true')
+  assert.equal(mine.getAttribute('aria-pressed'), 'false')
+  assert.equal(reads, 0)
+  assert.ok(!button('返回我的投稿'))
+  mine.click()
+  await waitFor(() => reads > 0 && button('刷新'))
+  await ready()
+  assert.equal(tab().getAttribute('aria-pressed'), 'false')
+  assert.ok(!find('.fx-post [data-action=review-pr]'))
+  tab().click()
   await waitFor(() => button('查看变更'))
   await ready()
   button('查看变更').click()
@@ -267,6 +288,10 @@ test('review is private to the owner, keeps drafts during AI review and confirms
     submit.click()
     await ready()
   }
+  const previous = checks
+  kernel.emit('invalidate', 'submissions')
+  await waitFor(() => checks > previous)
+  assert.equal(find('textarea[aria-label=审核意见]'), draft)
   await confirm('AI 辅助审核')
   assert.equal(top.scrollTop, 120)
   assert.equal(draft.value, '初稿')
@@ -276,11 +301,15 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   assert.deepEqual(writes, [])
   await confirm('批准 PR')
   assert.deepEqual(writes, ['APPROVE'])
+  await waitFor(() => tab().textContent === '审核 PR')
+  assert.equal(top.scrollTop, 120)
   assert.ok(!button('合并 PR').disabled)
   await confirm('合并 PR')
   assert.deepEqual(writes, ['APPROVE', 'merge'])
   assert.match(find('.fx-post').textContent, /暂无待审核/)
   owner = false
   kernel.emit('invalidate', 'submissions')
-  await waitFor(() => button('刷新') && !button('审核 PR'))
+  await waitFor(() => !tab())
+  assert.equal(button('浏览市场').getAttribute('aria-pressed'), 'true')
+  assert.equal(find('.fx-post').hidden, true)
 })

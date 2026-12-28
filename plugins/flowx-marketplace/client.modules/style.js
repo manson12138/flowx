@@ -32,7 +32,7 @@ export const styles = `
   display: flex; align-items: center; gap: 8px; min-width: 0;
 }
 .fx-market-tabs, .fx-market-filters { justify-content: space-between; flex-wrap: wrap; margin: 18px 0 12px; }
-.fx-market-tabs [role=group] { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--fx-panel-2); }
+.fx-market-tabs [role=group] { display: flex; max-width: 100%; overflow-x: auto; white-space: nowrap; gap: 2px; padding: 3px; border-radius: 10px; background: var(--fx-panel-2); }
 .fx-market-tabs [aria-pressed], .fx-market-types button {
   padding: 6px 12px; border: 0; border-radius: 8px; font-size: 13px; color: var(--fx-muted); background: transparent;
 }

@@ -11,7 +11,7 @@ const sha = /^[0-9a-f]{40}$/
 type Advisor = (text: string, signal: AbortSignal) => Promise<string>
 type Input = { number?: number; head?: string; base?: string; page?: number; event?: string; body?: string; confirm?: boolean }
 
-export async function isMarketOwner(gh: GitHubSession) {
+async function isMarketOwner(gh: GitHubSession) {
   if (gh.id !== ownerId) return false
   const [user, market] = await Promise.all([gh.request('user'), gh.request(repo)])
   return user.id === gh.id && user.login === gh.login && market.owner?.id === gh.id && market.full_name === marketplaceSlug
@@ -63,6 +63,11 @@ async function statusFor(gh: GitHubSession, pr: any) {
   const runs = await gh.request(repo + '/actions/workflows/marketplace.yml/runs?event=pull_request&head_sha=' + pr.head.sha + '&per_page=100')
   const run = runs.workflow_runs.find((r: any) => r.head_sha === pr.head.sha && r.event === 'pull_request' &&
     r.head_repository?.id === pr.head.repo?.id && (!r.pull_requests?.length || r.pull_requests.some((p: any) => p.number === pr.number)))
+  const check = run?.status === 'completed' ? run.conclusion : 'pending'
+  return { check, ...await ownerReviews(gh, pr) }
+}
+
+async function ownerReviews(gh: GitHubSession, pr: any) {
   let decision
   const history = []
   for (let page = 1; ; page++) {
@@ -75,9 +80,29 @@ async function statusFor(gh: GitHubSession, pr: any) {
     if (reviews.length < 100) break
     if (page >= 30) conflict('审核记录过多，请前往 GitHub 处理')
   }
-  const approved = decision?.state === 'APPROVED' && decision.commit_id === pr.head.sha
-  const check = run?.status === 'completed' ? run.conclusion : 'pending'
-  return { approved, check, history: history.slice(-5) }
+  const current = decision?.commit_id === pr.head.sha ? decision.state : undefined
+  return { approved: current === 'APPROVED', changesRequested: current === 'CHANGES_REQUESTED', history: history.slice(-5) }
+}
+
+// A review applies to one head. Keep reviewed PRs accessible for merging or follow-up.
+async function reviewQueue(gh: GitHubSession) {
+  const items = []
+  for (let page = 1; ; page++) {
+    const batch = await gh.request(pulls + '?state=open&base=main&per_page=100&page=' + page)
+    for (let i = 0; i < batch.length; i += 5) {
+      const rows = await Promise.all(batch.slice(i, i + 5).map(async (pr: any) => {
+        const item = summary(pr)
+        if (item.draft) return { ...item, status: 'draft' }
+        if (pr.user.id === gh.id) return { ...item, status: 'self' }
+        const { approved, changesRequested } = await ownerReviews(gh, pr)
+        return { ...item, status: approved ? 'approved' : changesRequested ? 'changes' : 'pending' }
+      }))
+      items.push(...rows)
+    }
+    if (batch.length < 100) break
+  }
+  const pending = items.filter(item => item.status === 'pending')
+  return { count: pending.length, items: [...pending, ...items.filter(item => item.status !== 'pending')] }
 }
 
 async function inspect(gh: GitHubSession, pr: any, input: Input) {
@@ -109,19 +134,27 @@ function reviewPrompt(detail: Awaited<ReturnType<typeof inspect>>) {
 
 export function registerReviews(ctx: Context, session: (signal: AbortSignal) => Promise<GitHubSession>, lifetime: AbortSignal) {
   const advisor = () => ctx.get<Advisor>('marketplaceReviewAI')
-  for (const action of ['list', 'detail', 'ai', 'submit', 'merge']) {
-    ctx.server.route('POST', '/api/marketplace/reviews/' + action, async req => {
+  for (const action of ['summary', 'list', 'detail', 'ai', 'submit', 'merge']) {
+    ctx.server.route(action === 'summary' ? 'GET' : 'POST', '/api/marketplace/reviews/' + action, async req => {
+      if (action === 'summary' && (!ctx.apps || !ctx.get('github'))) return { canReview: false }
       if (!ctx.apps) invalid('请启用 Apps')
       ctx.apps.checkRequest(req)
       const signal = AbortSignal.any([lifetime, req.signal])
-      const gh = await session(signal)
-      if (!await isMarketOwner(gh)) throw new HttpError(403, 'REVIEW_FORBIDDEN', '只有默认市场仓库所有者可以审核')
+      const gh = await session(signal).catch(error => {
+        if (action === 'summary' && error instanceof HttpError && error.status === 401) return
+        throw error
+      })
+      if (!gh || !await isMarketOwner(gh)) {
+        if (action === 'summary') return { canReview: false }
+        throw new HttpError(403, 'REVIEW_FORBIDDEN', '只有默认市场仓库所有者可以审核')
+      }
       const input = (req.body || {}) as Input
-      if (action === 'list') {
+      if (action === 'summary' || action === 'list') {
         const page = input.page ?? 1
         if (!Number.isSafeInteger(page) || page < 1) invalid('无效的页码')
-        const items = await gh.request(pulls + '?state=open&base=main&per_page=30&page=' + page)
-        return { items: items.map(summary), more: items.length === 30 }
+        const { items, count } = await reviewQueue(gh)
+        if (action === 'summary') return { canReview: true, count }
+        return { items: items.slice((page - 1) * 30, page * 30), count, more: items.length > page * 30 }
       }
       const pr = await readPull(gh, input)
       const path = pulls + '/' + pr.number

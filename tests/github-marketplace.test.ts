@@ -164,12 +164,15 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   await request(base + '/draft', input)
   assert.equal((await request(base)).drafts.length, 1)
   await request(base + '/preview', input, 401)
+  const connected = async () => (await request('/api/marketplace/updates')).githubConnected
+  assert.equal(await connected(), false)
   const first = await request(github + 'connect', { scope: 'repo' })
   const code = await request(github + 'connect', {})
   assert.equal(code.userCode, '1234-ABCD')
   assert.equal((await request(github + 'authorization', first)).status, 'invalid')
   await sleep(1150)
   assert.equal((await request(github + 'authorization', code)).status, 'connected')
+  assert.equal(await connected(), true)
   assert.equal((await request(base)).account, 'author')
   const service = h.host.ctx.get<GitHub>('github')!
   assert.equal((await service.session(AbortSignal.timeout(1000))).id, 123)
@@ -242,6 +245,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   assert.equal(JSON.parse(files[0].content).owner, 'author')
   assert.equal(JSON.parse(files[0].content).version, '1.1.0')
   await request(github + 'disconnect', {})
+  assert.equal(await connected(), false)
   assert.equal((await request(base)).records.length, 0)
   await assert.rejects(service.session(AbortSignal.timeout(1000)), /连接 GitHub/)
 })

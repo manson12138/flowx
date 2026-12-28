@@ -51,9 +51,13 @@ export function apply(ctx: Context, config: unknown) {
     updates.search(repositories, query, operation(signal)))
   submissions(ctx, installer, dataDir, updates, lifetime.signal)
   ctx.on('flowx/plugins-changed', notify)
+  ctx.on('flowx/bindings-changed', notify)
   const check = () => updates.check(repositories(), lifetime.signal)
   ctx.on('flowx/host-ready', check)
-  ctx.server.route('GET', '/api/marketplace/updates', () => updates.summary(installer.installedVersions(), repositories()))
+  ctx.server.route('GET', '/api/marketplace/updates', () => ({
+    ...updates.summary(installer.installedVersions(), repositories()),
+    githubConnected: !!ctx.apps?.hasBinding('github'),
+  }))
   ctx.server.route('POST', '/api/marketplace/updates/refresh', () => {
     check()
     return { ok: true }

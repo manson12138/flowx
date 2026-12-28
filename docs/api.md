@@ -118,7 +118,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/marketplace/updates` | 返回 `{ count, repositories, plugins, catalogs, installed, checking, failed }`。`count` 是去重后的更新数量，`repositories` 以仓库 ID 为键返回各仓库非零数量，`installed` 以插件名为键返回本机安装副本的版本，`checking` 表示检测中，`failed` 列出刷新失败的仓库 ID。仅读取已取得的索引和本地版本 |
+| GET | `/api/marketplace/updates` | 返回 `{ count, repositories, plugins, catalogs, installed, checking, failed, githubConnected }`。`count` 是去重后的更新数量，`repositories` 以仓库 ID 为键返回各仓库非零数量，`installed` 以插件名为键返回本机安装副本的版本，`checking` 表示检测中，`failed` 列出刷新失败的仓库 ID。仅读取已取得的索引和本地版本 |
 | POST | `/api/marketplace/updates/refresh` | 异步重新检测全部市场，返回 `{ ok: true }`。检测中重复请求会复用当前检测 |
 | GET | `/api/marketplace/repositories` | 返回 `{ repositories }`，只读取仓库配置 |
 | POST | `/api/marketplace/repositories` | 提交 `{ url, ref?, dir? }`，验证[市场索引](extensions.md#插件市场与仓库格式)后保存并返回该仓库的插件列表 |
@@ -139,7 +139,7 @@
 
 ### 默认市场投稿
 
-`GET /api/marketplace/submissions` 返回可选源码、草稿、当前连接账号及其投稿记录。`canReview` 表示已核实是默认仓库所有者。`owned` 列出默认市场归该账号所有的插件名称、标题与版本，`categories` 为下架原因选项。下列 POST 均以 `/api/marketplace/submissions` 为前缀，使用 JSON 和 `X-Flowx-Apps: 1`。主机检查请求来源。收到 `invalidate` 的 `submissions` 通知后重新读取本机状态。
+`GET /api/marketplace/submissions` 返回可选源码、草稿、当前连接账号及其投稿记录。`owned` 列出默认市场归该账号所有的插件名称、标题与版本，`categories` 为下架原因选项。下列 POST 均以 `/api/marketplace/submissions` 为前缀，使用 JSON 和 `X-Flowx-Apps: 1`。主机检查请求来源。收到 `invalidate` 的 `submissions` 通知后重新读取本机状态。
 
 | 路径 | 用法 |
 | --- | --- |
@@ -156,11 +156,12 @@
 
 ### 默认市场审核
 
-以下接口使用 `POST /api/marketplace/reviews/<操作>`、JSON 和 `X-Flowx-Apps: 1`。主机逐次核对当前账号与仓库，非所有者返回 403。除 `list` 外，传入列表中的 `number`、`head`、`base`。PR 关闭或提交发生变化时返回 409，重新获取列表再审核。
+审核接口使用 `/api/marketplace/reviews/<操作>` 和 `X-Flowx-Apps: 1`。摘要使用 GET，其余操作使用 POST 和 JSON。主机逐次核对当前账号与仓库。除摘要外，非所有者访问审核数据返回 403。除 `summary` 和 `list` 外，传入列表中的 `number`、`head`、`base`。PR 关闭或提交发生变化时返回 409，重新获取列表再审核。
 
 | 操作 | 行为 |
 | --- | --- |
-| `list` | 列出目标为 main 的开放 PR，`page` 从 1 开始，每页 30 条 |
+| `summary` | 市场在本机已连接 GitHub 时读取。返回 `canReview`，核实为仓库所有者时另返回 `count`。计入所有分页中他人提交、非草稿、当前提交尚未批准或要求修改的开放 PR |
+| `list` | 列出目标为 main 的开放 PR，待审优先。返回 `items`、`more` 和全量待审数 `count`，`page` 从 1 开始，每页 30 条 |
 | `detail` | 返回文件、差异、市场校验、近期本人审核、合并条件和 AI 可用性。差异总计最多 30 万字符，缺失或截断时标记 `incomplete` 和文件级 `partial` |
 | `ai` | 传 `confirm: true`，将 PR 说明及差异交给只读 Codex，返回 `suggestion`，不写 GitHub |
 | `submit` | 传 `confirm: true`、`event`（`COMMENT`、`REQUEST_CHANGES`、`APPROVE`）和 `body`。只有批准可省略正文 |

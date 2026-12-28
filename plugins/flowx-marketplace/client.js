@@ -199,16 +199,64 @@ export function apply(ctx) {
         renderList()
       },
     })
-    posts.add(posting.changed)
-    signal.addEventListener('abort', () => posts.delete(posting.changed), { once: true })
     const mine = h('button', { type: 'button', text: '我的投稿', onClick: () => openPosts() })
+    const review = h('button', { type: 'button', 'data-action': 'review-pr', onClick: () => openPosts(false, true) })
+    const tabs = h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available, mine)
+    let readingReviews, reviewTimer, githubConnected = false
+    function showCount(count) {
+      review.textContent = count > 0 ? '审核 PR（' + count + '）' : '审核 PR'
+    }
+    function hideReview() {
+      review.remove()
+      if (review.getAttribute('aria-pressed') === 'true') switchList(false)
+    }
+    async function syncReviews() {
+      if (signal.aborted || !githubConnected) return
+      const request = readingReviews = {}
+      try {
+        const result = await apiRequest('/marketplace/reviews/summary', {
+          cache: 'no-store', signal, headers: { 'x-flowx-apps': '1' },
+        })
+        if (signal.aborted || readingReviews !== request) return
+        if (result.canReview) {
+          showCount(result.count)
+          if (!review.parentNode) tabs.append(review)
+        } else hideReview()
+      } catch (error) {
+        // Preserve the owner's draft during a transient failure, but revoke the view on auth loss.
+        if (!signal.aborted && readingReviews === request && [401, 403].includes(error.status)) hideReview()
+      } finally {
+        if (!signal.aborted && readingReviews === request) {
+          clearTimeout(reviewTimer)
+          if (review.parentNode) reviewTimer = setTimeout(() => {
+            if (!document.hidden) void syncReviews()
+          }, 60_000)
+        }
+      }
+    }
+    function changed(key) {
+      if (key === 'submissions') void syncReviews()
+      posting.changed(key)
+    }
+    function visible() {
+      if (!document.hidden) void syncReviews()
+    }
+    posts.add(changed)
+    document.addEventListener('visibilitychange', visible)
+    signal.addEventListener('abort', () => {
+      clearTimeout(reviewTimer)
+      posts.delete(changed)
+      document.removeEventListener('visibilitychange', visible)
+    }, { once: true })
     const upload = h('button', { class: 'fx-btn fx-btn-primary', onClick: () => openPosts(true) }, icon('add'), '提交插件')
-    function openPosts(start) {
-      if (busy) return
-      mine.setAttribute('aria-pressed', 'true')
+    function openPosts(start, reviewing = false) {
+      if (busy || (reviewing && !review.parentNode)) return
+      mine.setAttribute('aria-pressed', String(!reviewing))
+      review.setAttribute('aria-pressed', String(reviewing))
       for (const tab of [browse, available]) tab.setAttribute('aria-pressed', 'false')
       controls.hidden = recheck.hidden = add.hidden = form.hidden = true
-      posting.open(start)
+      if (reviewing) posting.openReviews(showCount, syncReviews)
+      else posting.open(start)
     }
     function switchList(show) {
       if (busy || (posting.panel.hidden && show === showingUpdates && browse.hasAttribute('aria-pressed'))) return
@@ -217,6 +265,7 @@ export function apply(ctx) {
         scrollContainer.scrollTop = 0
       }
       mine.setAttribute('aria-pressed', 'false')
+      review.setAttribute('aria-pressed', 'false')
       showingUpdates = show
       browse.setAttribute('aria-pressed', String(!show))
       available.setAttribute('aria-pressed', String(show))
@@ -320,6 +369,15 @@ export function apply(ctx) {
 
     function syncSummary() {
       if (busy || signal.aborted) return
+      if (githubConnected !== !!summary.githubConnected) {
+        githubConnected = !!summary.githubConnected
+        if (githubConnected) void syncReviews()
+        else {
+          readingReviews = undefined
+          clearTimeout(reviewTimer)
+          hideReview()
+        }
+      }
       hint.hidden = true
       info.hidden = !showingUpdates
       if (showingUpdates) {
@@ -524,7 +582,7 @@ export function apply(ctx) {
         h('div', { class: 'fx-plugin-actions' }, updateAll, add, upload)),
       form,
       h('div', { class: 'fx-market-tabs' },
-        h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available, mine), controls, recheck),
+        tabs, controls, recheck),
       info, hint, status, filters, banner.root, list, posting.panel)
   })
 }

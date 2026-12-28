@@ -19,13 +19,18 @@ test('README downloads follow Latest and use the published desktop and CLI filen
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
   const publish = workflow.slice(workflow.indexOf('gh release create'))
-  for (const key of ['DESKTOP_DMG', 'CLI_ARCHIVE']) {
-    const file = workflow.match(new RegExp(key + ': dist/release/([\\w.-]+)$', 'm'))?.[1]
-    assert.ok(file, key + ' needs a fixed asset name')
-    assert.ok(publish.includes('"$' + key + '"'))
-    assert.ok(readme.includes('https://github.com/' + repo + '/releases/latest/download/' + file))
+  for (const pattern of ['Flowx-darwin-{arm64,x64}.dmg', 'flowx-cli-darwin-{arm64,x64}.tar.gz']) {
+    assert.ok(publish.includes('dist/release/' + pattern))
+    for (const arch of ['arm64', 'x64']) {
+      const file = pattern.replace('{arm64,x64}', arch)
+      assert.ok(readme.includes('https://github.com/' + repo + '/releases/latest/download/' + file))
+    }
   }
+  assert.ok(publish.includes('dist/release/Flowx{,-x64}.app.tar.gz{,.sig}'))
+  assert.ok(workflow.includes('bash scripts/verify-macos.sh'))
 })
+
+const signatures = { arm64: 'abc\n', x64: 'xyz\n' }
 
 function release(tag_name: string, body: string | null = null) {
   return { tag_name, body, draft: false, prerelease: false }
@@ -35,14 +40,14 @@ test('RC labels the release but participates in the same numeric update sequence
   const notes = '## Flowx 0.1.0 RC\r\n\r\n首次发布'
   assert.equal(releaseTitle('v0.1.0', notes), 'Flowx v0.1.0 RC')
   assert.equal(releaseTitle('v0.1.1', '## Flowx 0.1.1\n修复 RC 问题'), 'Flowx v0.1.1')
-  const first = releaseManifest('v0.1.0', notes, 'signed', [])
+  const first = releaseManifest('v0.1.0', notes, signatures, [])
   assert.equal(first.version, '0.1.0')
   assert.equal(first.minimumVersion, undefined)
   const history = [release('v0.1.0', notes)]
-  const next = releaseManifest('v0.1.1', '修复', 'signed', history)
+  const next = releaseManifest('v0.1.1', '修复', signatures, history)
   assert.equal(next.version, '0.1.1')
   assert.equal(next.minimumVersion, undefined)
-  assert.throws(() => releaseManifest('v0.1.0', '重发', 'signed', history), /newer/)
+  assert.throws(() => releaseManifest('v0.1.0', '重发', signatures, history), /newer/)
 })
 
 test('stable releases require a matching tag, notes and a standalone hidden marker', () => {
@@ -54,12 +59,15 @@ test('stable releases require a matching tag, notes and a standalone hidden mark
     assert.throws(() => validateRelease('v1.2.3', '1.2.3', notes))
   }
   const notes = '新功能\r\n\r\n' + marker
-  const update = releaseManifest('v1.2.3', notes, 'abc\n', [])
+  const update = releaseManifest('v1.2.3', notes, signatures, [])
   assert.equal(update.version, '1.2.3')
   assert.equal(update.minimumVersion, '1.2.3')
   assert.equal(update.notes, notes)
   assert.deepEqual(update.platforms['darwin-aarch64'], {
     signature: 'abc', url: 'https://github.com/wwog/flowx/releases/download/v1.2.3/Flowx.app.tar.gz',
+  })
+  assert.deepEqual(update.platforms['darwin-x86_64'], {
+    signature: 'xyz', url: 'https://github.com/wwog/flowx/releases/download/v1.2.3/Flowx-x64.app.tar.gz',
   })
 })
 
@@ -70,12 +78,14 @@ test('updates preserve the highest mandatory stable version; drafts and prerelea
     { ...release('v4.0.0', marker), prerelease: true },
     release('v1.12.0-rc.1', marker),
   ]
-  const update = (tag: string) => releaseManifest(tag, '修复', 'abc', history)
+  const update = (tag: string) => releaseManifest(tag, '修复', signatures, history)
   assert.equal(update('v1.12.0').minimumVersion, '1.10.0')
   assert.throws(() => update('v1.9.1'), /newer/)
   assert.throws(() => update('v1.11.0'), /newer/)
-  assert.equal(releaseManifest('v1.0.0', '普通更新', 'abc', []).minimumVersion, undefined)
-  assert.throws(() => releaseManifest('v1.0.0', '普通更新', '', []), /signature/)
+  assert.equal(releaseManifest('v1.0.0', '普通更新', signatures, []).minimumVersion, undefined)
+  for (const invalid of [{ arm64: '', x64: 'b' }, { arm64: 'a', x64: ' ' }, { arm64: 'a', x64: 'a\n' }]) {
+    assert.throws(() => releaseManifest('v1.0.0', '普通更新', invalid, []), /signature/)
+  }
 })
 
 test('release builds require a public key, signed versions and the stable feed', () => {

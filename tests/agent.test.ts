@@ -227,6 +227,29 @@ test('Editing a project message replaces only its suffix and resumes from the re
   assert.equal(native(), thread)
 })
 
+test('a refused replacement after Codex revert keeps the local history and retries from the correct prefix', async t => {
+  const h = await hostFor(t, options())
+  const project = (await json(h)).projects[0].id
+  const { chat, turn: first } = await json(h, '/turns', { ...prompt, project, text: 'keep' })
+  const path = '/chats/' + chat
+  const completed = (turn: string) => until(h, chat, s => s.turns.at(-1).id === turn && s.turns.at(-1).status === 'completed')
+  await completed(first)
+  const { turn } = await json(h, '/turns', { ...prompt, project, chat, text: 'original' })
+  await completed(turn)
+  const edit = (after: string, text: string) => json(h, path + '/edit-message', { turn, after, text })
+  const failed = await edit(turn, 'reject-edit')
+  const snapshot = await until(h, chat, s => s.turns.at(-1).status === 'failed')
+  assert.deepEqual(snapshot.turns.map((t: any) => t.id), [first, turn, failed.turn])
+  assert.equal(openFlowxDatabase(h.dataDir).prepare('SELECT session FROM agent_chats WHERE id=?').get(chat)!.session, null)
+  const retried = await edit(failed.turn, 'reject-edit')
+  const again = await until(h, chat, s => s.turns.at(-1).id === retried.turn && s.turns.at(-1).status === 'failed')
+  assert.equal(again.turns[1].id, turn)
+  const replacement = await edit(retried.turn, 'show-history')
+  const saved = await completed(replacement.turn)
+  assert.deepEqual(saved.turns.map((t: any) => t.id), [first, replacement.turn])
+  assert.deepEqual(JSON.parse(saved.turns.at(-1).items.at(-1).text), [['user', 'keep'], ['assistant', 'new keep']])
+})
+
 test('Agent message edits keep original attachments and preserve history when the native revert fails', async t => {
   const config = options()
   const h = await hostFor(t, config)

@@ -99,10 +99,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const controller = new AbortController()
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     const running = () => turn.status === 'running' && !signal.aborted
-    // A native edit only becomes permanent once the provider confirms its revert.
+    // Keep local history until the provider accepts the replacement, even after a native revert.
     const edit = options.edit
     store.start(options.manualMode ? { ...entry, mode: options.manualMode } : entry, turn, input, origin, options.message?.id,
-      edit?.session ? undefined : edit?.turn)
+      options.recordPosition ? undefined : edit?.turn)
     let timer: NodeJS.Timeout | undefined
     let started: number
     let sending = false
@@ -148,7 +148,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       }
     }
     const job: Active = {
-      replacing: edit?.session ? edit.turn : undefined,
+      replacing: options.recordPosition ? edit?.turn : undefined,
       turn, controller, pending: new Map(), pendingDetails, entry, origin, done: done.promise,
       revokeChannelPermissions() {
         // A switch back to the same mode must not revive an old approval.
@@ -247,12 +247,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (turn.status === 'running') changes = files
       },
       session(id) {
-        if (running()) store.session(entry.id, id, options.recordPosition ? turn.id : undefined)
+        if (!running()) return
+        store.session(entry.id, id, options.recordPosition ? turn.id : undefined, job.replacing)
+        job.replacing = undefined
       },
       reverted() {
         if (turn.status !== 'running' || !job.replacing) throw new Error('编辑已失效')
-        store.reverted(turn, job.replacing)
-        job.replacing = undefined
+        store.reverted(entry.id)
       },
       activityTitle(title) {
         if (!running() || turn.activityTitle === title) return

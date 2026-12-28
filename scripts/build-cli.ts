@@ -3,6 +3,7 @@ import {
   readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join, parse, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
 import { skillFiles } from '../packages/discovery/src/skills.ts'
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
@@ -86,8 +87,17 @@ export async function assembleCli(dest: string) {
     entryPoints: entries, outdir: dest, bundle: true, format: 'esm',
     platform: 'node', target: 'node26', external: ['@flowx/*'],
   })
-  copy(process.execPath, 'bin/node')
-  copy(resolve(process.execPath, '../../LICENSE'), 'bin/LICENSE')
+  // esbuild runs natively. Only the embedded runtime belongs to the target.
+  const node = process.env.FLOWX_NODE_BINARY || process.execPath
+  if (process.platform === 'darwin') {
+    const arch = process.env.TAURI_ENV_ARCH || process.arch
+    const mach = arch === 'aarch64' || arch === 'arm64' ? 'arm64' : arch === 'x86_64' || arch === 'x64' ? 'x86_64' : ''
+    if (!mach || execFileSync('lipo', ['-archs', node], { encoding: 'utf8' }).trim() !== mach) {
+      throw new Error('Expected a matching macOS Node runtime for ' + arch + '. Set FLOWX_NODE_BINARY.')
+    }
+  }
+  copy(node, 'bin/node')
+  copy(resolve(node, '../../LICENSE'), 'bin/LICENSE')
   copy('flowx.config.json')
   copy('scripts/flowx', 'flowx')
   chmodSync(join(dest, 'flowx'), 0o755)

@@ -11,7 +11,7 @@ jobs:
   release:
     if: github.repository == 'wwog/flowx'
     runs-on: macos-15
-    timeout-minutes: 50
+    timeout-minutes: 90
     environment: release
     concurrency:
       group: stable-release
@@ -20,8 +20,6 @@ jobs:
       contents: write
     env:
       TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
-      CLI_ARCHIVE: dist/release/flowx-cli-darwin-arm64.tar.gz
-      DESKTOP_DMG: dist/release/Flowx-darwin-arm64.dmg
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -32,21 +30,16 @@ jobs:
           test "$(uname -m)" = arm64
           node scripts/release.ts check "$GITHUB_REF_NAME"
       - run: pnpm typecheck
-      - name: Build and archive standalone macOS arm64 CLI
+      - name: Compile macOS desktops and CLIs before loading signing secrets
         run: |
-          set -euo pipefail
-          pnpm build:cli
-          mkdir -p dist/release
-          COPYFILE_DISABLE=1 tar -czf "$CLI_ARCHIVE" -C dist cli
-      - name: Run tests against the extracted CLI release archive
-        run: FLOWX_CLI_ARCHIVE="$CLI_ARCHIVE" pnpm test
+          rustup target add x86_64-apple-darwin
+          bash scripts/build-macos.sh
+      - name: Run full tests with Apple Silicon CLI and exercise Intel CLI under Rosetta
+        run: |
+          FLOWX_EXPECT_ARCH=arm64 FLOWX_CLI_ARCHIVE=dist/release/flowx-cli-darwin-arm64.tar.gz pnpm test
+          FLOWX_EXPECT_ARCH=x64 FLOWX_CLI_ARCHIVE=dist/release/flowx-cli-darwin-x64.tar.gz node --test tests/cli-build.test.ts
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
-      - name: Compile the desktop application before loading signing secrets
-        run: |
-          set -euo pipefail
-          node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
-          pnpm tauri build --no-bundle --config "$RUNNER_TEMP/release.json"
       - name: Sign and bundle desktop downloads and updates
         id: desktop
         env:
@@ -74,33 +67,46 @@ jobs:
             echo "adhoc=true" >> "$GITHUB_OUTPUT"
           fi
           node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
-          if ! pnpm tauri bundle --bundles "$bundles" --config "$RUNNER_TEMP/release.json" >/dev/null 2>&1; then
-            echo "::error::Desktop packaging, signing or notarization failed."
-            exit 1
-          fi
-          if [[ "$bundles" == app,dmg ]]; then
-            stage="notarization verification"
-            app=src-tauri/target/release/bundle/macos/Flowx.app
-            xcrun stapler validate "$app"
-            spctl --assess --type execute "$app"
-          fi
-      - name: Package and verify DMG with first-launch instructions
-        if: steps.desktop.outputs.adhoc == 'true'
+          for arch in arm64 x64; do
+            target=aarch64-apple-darwin
+            if [[ $arch == x64 ]]; then target=x86_64-apple-darwin; fi
+            mv "$RUNNER_TEMP/cli-$arch" dist/cli
+            if [[ "$bundles" == app,dmg ]]; then
+              sign Node dist/cli/bin/node --entitlements scripts/node.entitlements.plist >/dev/null 2>&1
+              stage="application signing and notarization for $arch"
+            fi
+            if ! pnpm tauri bundle --target "$target" --bundles "$bundles" --config "$RUNNER_TEMP/release.json" >/dev/null 2>&1; then
+              echo "::error::Desktop packaging, signing or notarization failed for $arch."
+              exit 1
+            fi
+            mv dist/cli "$RUNNER_TEMP/cli-$arch"
+          done
+      - name: Prepare both installers and signed updates
+        env:
+          ADHOC: ${{ steps.desktop.outputs.adhoc }}
         run: |
           set -euo pipefail
-          bundle=src-tauri/target/release/bundle
-          python3 -m venv "$RUNNER_TEMP/dmg"
-          "$RUNNER_TEMP/dmg/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/dmg/requirements.txt
-          "$RUNNER_TEMP/dmg/bin/python" scripts/dmg/build.py "$bundle/macos/Flowx.app" \
-            "$bundle/dmg/Flowx_${GITHUB_REF_NAME#v}_aarch64.dmg"
-      - name: Verify app and prepare downloads
-        run: |
-          set -euo pipefail
-          bundle=src-tauri/target/release/bundle
-          codesign --verify --deep --strict "$bundle/macos/Flowx.app"
-          test "$(dist/cli/flowx --version)" = "flowx ${GITHUB_REF_NAME#v}"
-          cp "$bundle/dmg/"*.dmg "$DESKTOP_DMG"
-          cp "$bundle/macos/Flowx.app.tar.gz" "$bundle/macos/Flowx.app.tar.gz.sig" dist/release/
+          if [[ "$ADHOC" == true ]]; then
+            python3 -m venv "$RUNNER_TEMP/dmg"
+            "$RUNNER_TEMP/dmg/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/dmg/requirements.txt
+          fi
+          for arch in arm64 x64; do
+            target=aarch64-apple-darwin
+            update=Flowx.app.tar.gz
+            if [[ $arch == x64 ]]; then
+              target=x86_64-apple-darwin
+              update=Flowx-x64.app.tar.gz
+            fi
+            bundle="src-tauri/target/$target/release/bundle"
+            dmg="dist/release/Flowx-darwin-$arch.dmg"
+            if [[ "$ADHOC" == true ]]; then
+              "$RUNNER_TEMP/dmg/bin/python" scripts/dmg/build.py "$bundle/macos/Flowx.app" "$dmg"
+            else
+              cp "$bundle/dmg/"*.dmg "$dmg"
+            fi
+            cp "$bundle/macos/Flowx.app.tar.gz" "dist/release/$update"
+            cp "$bundle/macos/Flowx.app.tar.gz.sig" "dist/release/$update.sig"
+          done
       - name: Generate release manifest and check version history
         env:
           GH_TOKEN: ${{ github.token }}
@@ -117,17 +123,7 @@ jobs:
       - name: Check first launch and Jira binding in both desktop downloads
         env:
           FLOWX_VERIFY_DEVELOPER_ID: ${{ steps.desktop.outputs.adhoc != 'true' }}
-        run: |
-          set -euo pipefail
-          work="$(mktemp -d "$RUNNER_TEMP/flowx-packages.XXXXXX")"
-          hdiutil attach -readonly -nobrowse -mountpoint "$work/installer" "$DESKTOP_DMG"
-          trap 'hdiutil detach "$work/installer"' EXIT
-          ditto "$work/installer/Flowx.app" "$work/installed/Flowx.app"
-          tar -xzf dist/release/Flowx.app.tar.gz -C "$work"
-          for app in "$work/installed/Flowx.app" "$work/Flowx.app"; do
-            echo "Testing $app"
-            FLOWX_DESKTOP_APP="$app" node --test tests/cli-build.test.ts
-          done
+        run: bash scripts/verify-macos.sh
       - name: Publish desktop downloads and standalone CLI to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,5 +132,5 @@ jobs:
           title="$(node scripts/release.ts title "$GITHUB_REF_NAME")"
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "$title" --notes-file "releases/$GITHUB_REF_NAME.md" \
-            "$CLI_ARCHIVE" "$DESKTOP_DMG" dist/release/Flowx.app.tar.gz \
-            dist/release/Flowx.app.tar.gz.sig dist/release/latest.json dist/release/SHA256SUMS
+            dist/release/flowx-cli-darwin-{arm64,x64}.tar.gz dist/release/Flowx-darwin-{arm64,x64}.dmg \
+            dist/release/Flowx{,-x64}.app.tar.gz{,.sig} dist/release/latest.json dist/release/SHA256SUMS

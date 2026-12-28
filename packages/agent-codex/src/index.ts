@@ -155,7 +155,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     const resume = personal?.resume ?? project?.resume
     const guard = full ? await commandGuard(rpc, input.cwd) : undefined
     signal.throwIfAborted()
-    const overrides: Payload = reviewOnly ? {
+    const overrides: Payload = reviewOnly || metadata ? {
       'features.shell_tool': false, 'features.memories': false, 'features.apps': false,
       'memories.generate_memories': false, 'memories.use_memories': false,
       web_search: 'disabled', mcp_servers: {},
@@ -177,7 +177,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       cwd: input.cwd, model: input.model, approvalPolicy: policy, approvalsReviewer: reviewer, permissions,
       ...metadata && { isolatedDynamicTools: true, environments: [],
         baseInstructions: metadata.baseInstructions, developerInstructions: metadata.developerInstructions },
-      config: project || mcp || reviewOnly || guard ? overrides : undefined,
+      config: project || mcp || reviewOnly || metadata || guard ? overrides : undefined,
     }
     const result = resume
       ? await rpc.call('thread/resume', { ...config, threadId: resume, excludeTurns: true,

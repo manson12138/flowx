@@ -232,7 +232,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(p.permissions, ':read-only')
       assert.deepEqual(p.environments, [])
       assert.ok(p.baseInstructions && p.developerInstructions)
-      assert.equal(p.config, undefined)
+      assert.equal(p.config['features.shell_tool'], false)
+      assert.equal(p.config['features.apps'], false)
+      assert.equal(p.config['features.memories'], false)
+      assert.equal(p.config.web_search, 'disabled')
+      assert.deepEqual(p.config.mcp_servers, {})
     }
     const thread = { id: session.threadId, ephemeral: p.ephemeral ?? false, cwd: p.cwd, path: null, status: { type: 'idle' } }
     if (p.model === 'persistent') thread.ephemeral = false
@@ -364,6 +368,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (p.model !== 'custom') assert.equal(p.effort, 'high')
     assert.equal('serviceTier' in p, false)
     const text = p.input[0].text ?? ''
+    if (text === 'reject-edit') {
+      write({ id, error: { message: 'Replacement refused' } })
+      continue
+    }
     loaded.get(session.threadId).messages.set(randomUUID(), ['user', text])
     if (text === 'disconnect') process.exit(1)
     send('thread/name/updated', { threadName: text.startsWith('请优化消息流') ? '请优化消息流' : '示例对话' })

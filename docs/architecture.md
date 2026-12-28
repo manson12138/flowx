@@ -103,7 +103,7 @@ Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onl
 
 支持文字历史的提供者可在项目聊天中编辑提问。`POST /api/agent/chats/:id/edit-message` 接收 Flowx 轮次 ID、用户最后看到的轮次 ID 和修改后的正文。主机校验会话空闲、末轮未变、目标属于该会话且不会移除工作流任务，重新校验原文件并沿用图片。插话不单独开启轮次。
 
-声明 `projectEdits` 的提供者可通过 `Prompt.editSession` 取得主机在 `agent_turn_sessions` 保存的目标位置。Codex 核对目标和当前线程身份、账号、最近轮次与权限后，以 `thread/revert` 回到目标轮次之前。确认成功后调用 `sink.reverted()`，再用 `turn/start` 提交新正文。原生回退未确认时保留原记录。没有可用原生位置时从保留的近期文本建立新上下文。主机用 `agent_replaced_turns` 记录替换关系，保持终态数据不变。历史、摘要、详情和后续模型输入只读取当前有效的轮次。编辑不撤销工作区操作。
+声明 `projectEdits` 的提供者可通过 `Prompt.editSession` 取得主机在 `agent_turn_sessions` 保存的目标位置。Codex 核对目标和当前线程身份、账号、最近轮次与权限后，以 `thread/revert` 回到目标轮次之前。确认成功后调用 `sink.reverted()` 清除已失效的续聊位置。仅在 `turn/start` 确认接收时，才在同一事务中保存新位置并替换原记录。回退或接收失败时保留原记录。没有可用原生位置时只用编辑位置之前的近期文本建立新上下文。主机用 `agent_replaced_turns` 记录替换关系，保持终态数据不变。历史、摘要、详情和后续模型输入只读取当前有效的轮次。编辑不撤销工作区操作。
 
 模型面板通过项目 ID 取得该项目的可用模型与默认档位。主机将登记的真实路径交给 Codex 的 `config/read`，按 `model/list` 中可用的模型和档位解析 `model`、`model_reasoning_effort`。跟随配置时每轮重新解析，手动选择只保存于当前 Flowx 对话。恢复默认设置清除覆盖值。页面不接收完整 Codex 配置，Flowx 不改写本机配置文件。
 
@@ -319,7 +319,7 @@ Agent 侧栏的会话右键菜单提供置顶、重命名和归档操作。命�
 
 Agent 以首轮来源确定会话的默认标题和工作流标识。「置顶」、项目列表、「最近」和归档列表通过 `workflowRun` 取得首轮的工作流 ID 和运行 ID。图标使用独立按钮打开该次执行历史，不触发会话选择或恢复。后续任务和手动改名不改变跳转目标。SQLite 临时视图 `agent_named_chats` 通过会话索引找到首轮，标题为空时，工作流会话显示该轮的工作流名称和任务创建时间，普通会话显示「新聊天」和会话创建时间。项目列表、最近、归档、任务和 `agent.sessions` 共用这一规则。后续轮次和 `updated` 的变化不影响标题。
 
-普通聊天首轮通过 `TurnSink.chatTitle` 接收标题。主机遮盖首条消息中的常见凭据，最多取 2,000 个 UTF-16 代码单元供命名。Codex 适配器先处理已收到的 `thread/name/updated`，没有可用名称时，在独立的只读临时线程中使用同一模型和 [`turn/start.outputSchema`](https://developers.openai.com/codex/app-server/) 请求单个 `title` 字段。命名线程确认 `isolatedDynamicTools` 后才发送文字，不传图片、历史或工具。生成过程不阻塞主对话，结果不进入消息流。主机拒绝空值、超过 48 个 UTF-16 代码单元、含常见凭据或照搬消息开头的标题。仅在标题仍为空时写入，随后发送 `refresh`，不改变活动时间。
+普通聊天首轮通过 `TurnSink.chatTitle` 接收标题。主机遮盖首条消息中的常见凭据，最多取 2,000 个 UTF-16 代码单元供命名。Codex 适配器先处理已收到的 `thread/name/updated`，没有可用名称时，在独立的只读临时线程中使用同一模型和 [`turn/start.outputSchema`](https://developers.openai.com/codex/app-server/) 请求单个 `title` 字段。命名线程确认 `isolatedDynamicTools` 后才发送文字，不传图片、历史或工具。生成过程不阻塞主对话，结果不进入消息流。主机拒绝空值、超过 48 个 UTF-16 代码单元、含常见凭据、截断的令牌或照搬消息开头的标题。仅在原轮次仍有效且标题仍为空时写入，随后发送 `refresh`，不改变活动时间。
 
 [归档扫描](../packages/agent/src/tasks.ts)在启动、保存设置及每分钟执行。只归档首轮由工作流发起、未置顶且没有排队或运行轮次的空闲会话。归档更新直接排除 `agent_chat_pins` 中的会话，取消置顶后下次扫描按原活动时间检查。默认期限为 3 天，恢复会话后重新计时。`agent_settings` 在当前数据目录共享归档期限和并发上限。
 
@@ -535,12 +535,12 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层，�
 
 - **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。本机构建使用临时签名，未公证。
-- **桌面签名** 配有 Apple 凭据的发布任务在编译后用同一 Developer ID 依次签署内置原生模块、Node 和应用。仅 Node 启用 JIT 权限。签名后直接封装，避免重建 CLI。两个桌面下载包都要验证应用公证票据和内置程序的签名。
-- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本，独立构建 CLI 的 `tar.gz` 并解压运行测试，再打包带有更新公钥的应用。发布前，独立 CLI、DMG 和更新包均须通过[首次启动和 Jira 令牌绑定测试](release.md#ci-与交付)。三份产物随同一份 SHA-256 校验清单发布。DMG 和独立 CLI 的[附件名](release.md#ci-与交付)固定，README 通过 GitHub Latest 下载当前版本。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。
+- **桌面签名** 配有 Apple 凭据的发布任务在编译后用同一 Developer ID 分别签署两个架构的内置 Node 和应用。仅 Node 启用 JIT 权限。签名后直接封装，避免重建 CLI。每个架构的两个桌面下载包都要验证应用公证票据和内置程序的签名。
+- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[发布流程](../.github/workflows/release.yml) 在一台 Apple Silicon Mac 上分别构建 ARM64 和 Intel x86_64 版应用及 CLI。打包时检查 Node 架构，Intel 版通过 Rosetta 运行测试。发布前，独立 CLI、DMG 和更新包均须通过[首次启动和 Jira 令牌绑定测试](release.md#ci-与交付)。两个架构的产物随同一份 SHA-256 校验清单发布。DMG 和独立 CLI 的[附件名](release.md#ci-与交付)固定，README 通过 GitHub Latest 下载当前版本。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。
 
 桌面端绑定 [ui-update](../src-tauri/plugins/ui-update)，向 `ui-shell` 的 `desktop-actions` 插槽和「设置 → 软件更新」注册界面。客户端内核在主机推送模块清单时保留桌面插件。浏览器和独立 CLI 不提供桌面更新入口。开发版及未启用签名更新的本地构建在首次打开设置项时读取公开清单，仅提供手动检查和下载页链接，原生端拒绝应用内下载和重启安装命令。
 
-当前版本取自桌面进程的应用信息。原生端分页读取 GitHub Releases，按语义版本比较稳定版标签和 GitHub Latest 清单，只向 Tauri 的 `restore_update` 提交最高版本的清单。若 Latest 落后，按最高版本标签读取并核对清单。发现更高版本即作废旧下载，旧包无法在退出时安装。检查失败时保留上次成功的版本和日志并标明状态。页面以文本展示日志，只为标题、列表、粗体和行内代码添加格式，项目仓库和发布记录使用固定链接。
+当前版本取自桌面进程的应用信息。原生端分页读取 GitHub Releases，按语义版本比较稳定版标签和 GitHub Latest 清单，只向 Tauri 的 `restore_update` 提交最高版本的清单。Tauri 按桌面程序的编译架构选取 `darwin-aarch64` 或 `darwin-x86_64`，各自独立签名。主机核对版本和对应架构的固定下载地址。若 Latest 落后，按最高版本标签读取并核对清单。发现更高版本即作废旧下载，旧包无法在退出时安装。检查失败时保留上次成功的版本和日志并标明状态。页面以文本展示日志，只为标题、列表、粗体和行内代码添加格式，项目仓库和发布记录使用固定链接。
 
 发行版工作台就绪后，[更新器](../src-tauri/src/update.rs)在后台检查一次，之后每 2 小时检查。所有窗口共用一个定时器。自动和手动检查共用任务，每轮失败最多重试 3 次。窗口共享原生进程中的进度与已验证的更新包。页面可请求检查、忽略或下载已公布的版本及重启，不能指定下载地址、签名或安装文件。原生进程校验更新包签名和版本。
 

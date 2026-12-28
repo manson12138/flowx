@@ -193,7 +193,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     ON CONFLICT(turn,item) DO UPDATE SET arguments=coalesce(excluded.arguments,arguments), result=coalesce(excluded.result,result)`)
   const saveImages = db.prepare(`INSERT INTO agent_tool_images(turn,item,images) VALUES (?,?,?)
     ON CONFLICT(turn,item) DO UPDATE SET images=excluded.images`)
-  function replace(turn: Turn, edit: string) {
+  function replace(turn: Pick<Turn, 'id' | 'chat'>, edit: string) {
     // Keep terminal rows immutable. The new native handle is set only once the next turn starts.
     const result = db.prepare(`INSERT INTO agent_replaced_turns(turn,replacement)
       SELECT id,? FROM agent_current_turns WHERE chat=? AND id<>?
@@ -295,9 +295,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
     },
-    suggestTitle(id: string, title: string) {
+    suggestTitle(id: string, turn: string, title: string) {
       // A late suggestion must never overwrite a rename or reorder the conversation.
-      return db.prepare("UPDATE agent_chats SET title=? WHERE id=? AND title=''").run(title, id).changes
+      return db.prepare(`UPDATE agent_chats SET title=? WHERE id=? AND title=''
+        AND EXISTS (SELECT 1 FROM agent_current_turns WHERE chat=? AND id=?)`).run(title, id, id, turn).changes
     },
     sessions(query: SessionQuery, owner: string, messages: boolean) {
       // Order by the last association, independent of later manual messages and wall-clock ties.
@@ -317,8 +318,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       if (!row) throw new HttpError(409, 'EXPIRED', '消息已变化或后续包含工作流任务，无法编辑')
       return { input: JSON.parse(String(row.input)) as TurnInput, session: row.session as string | null }
     },
-    reverted(turn: Turn, edit: string) {
-      withTransaction(db, () => replace(turn, edit))
+    reverted(chat: string) {
+      // The provider moved back, but has not yet accepted the replacement.
+      db.prepare('UPDATE agent_chats SET session=NULL WHERE id=?').run(chat)
     },
     start(chat: Chat, turn: Turn, input: TurnInput, origin?: TaskOrigin, message?: string, edit?: string) {
       withTransaction(db, () => {
@@ -339,8 +341,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         WHERE id=? AND status='running'`).run(path, JSON.stringify(images), turn)
       if (!result.changes) throw new Error('图片所属的轮次已结束')
     },
-    session(id: string, session: string, turn?: string) {
+    session(id: string, session: string, turn?: string, edit?: string) {
       withTransaction(db, () => {
+        if (turn && edit) replace({ id: turn, chat: id }, edit)
         db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
         if (turn) db.prepare('INSERT OR REPLACE INTO agent_turn_sessions(turn,session) VALUES (?,?)').run(turn, session)
       })
@@ -387,14 +390,15 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         }
       })
     },
-    messages(id: string, format?: MessageText): HistoryMessage[] {
+    messages(id: string, format?: MessageText, before?: string): HistoryMessage[] {
       // Only read conversational text. Tool details, binary attachments and approvals stay local.
       const rows = db.prepare(`SELECT json_extract(input,'$.text') AS prompt, ${conversation} AS items
         FROM agent_current_turns t WHERE chat=? AND status='completed' AND json_extract(input,'$.to') IS NULL
+        AND (? IS NULL OR position < (SELECT position FROM agent_current_turns WHERE id=? AND chat=t.chat))
         ORDER BY position DESC LIMIT 32`)
       const messages: HistoryMessage[] = []
       let remaining = 64000
-      for (const row of rows.iterate(id)) {
+      for (const row of rows.iterate(id, before ?? null, before ?? null)) {
         const prompt = String(row.prompt)
         const replies: HistoryMessage[] = []
         for (const { type, text } of replay(String(row.items), format)) {

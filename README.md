@@ -15,11 +15,14 @@
 
 <p align="center">
   <a href="https://github.com/wwog/flowx/releases/latest"><strong>查看最新 Release</strong></a> ·
-  <a href="https://github.com/wwog/flowx/releases/latest/download/Flowx-darwin-arm64.dmg">下载桌面版 ↓</a> ·
-  <a href="https://github.com/wwog/flowx/releases/latest/download/flowx-cli-darwin-arm64.tar.gz">下载服务版 ↓</a> ·
+  <a href="https://github.com/wwog/flowx/releases/latest/download/Flowx-darwin-arm64.dmg">Apple Silicon 桌面版 ↓</a> ·
+  <a href="https://github.com/wwog/flowx/releases/latest/download/flowx-cli-darwin-arm64.tar.gz">Apple Silicon CLI ↓</a> ·
+  <br>
+  <a href="https://github.com/wwog/flowx/releases/latest/download/Flowx-darwin-x64.dmg">Intel 桌面版 ↓</a> ·
+  <a href="https://github.com/wwog/flowx/releases/latest/download/flowx-cli-darwin-x64.tar.gz">Intel CLI ↓</a> ·
   <a href="#安装与启动">安装与启动</a>
   <br>
-  <sub>macOS 14+ · Apple Silicon</sub>
+  <sub>macOS 14+ · Apple Silicon / Intel</sub>
 </p>
 
 <p align="center">
@@ -45,7 +48,7 @@ Agent 回复时，首段文字到达就开始显示，后续正文按屏幕刷�
 
 Codex 需要你选择城市、通知渠道等信息时，可以在输入框上方的[提问面板](docs/agent.md#回答问题和补充消息)逐题选择或自行填写。运行中也能按 Enter 补充文字、图片、视频或其他文件。右下角只有一个操作按钮，草稿为空时可以停止当前任务，加入内容后可以发送。
 
-新建项目聊天后，Codex 会根据首条消息生成简短标题。侧栏和顶栏同步显示标题，生成期间或失败时显示「新聊天」和创建时间。右键点击会话可重命名。
+新建项目聊天后，Codex 会根据首条消息生成简短标题。侧栏和顶栏同步显示标题，生成期间或失败时显示「新聊天」和创建时间。右键点击会话可重命名。自动标题会过滤常见凭据和截断的令牌。Codex 未接收编辑后的提问时，原消息和后续记录仍然保留。
 
 把图片、视频、源码或文档拖到 Agent 对话区，或点 **＋ → 添加图片和文件**。图片可放大查看，视频可在发送前预览。在 macOS 桌面版，通过 **＋** 选择、从访达拖入或复制粘贴视频、源码和文档等[文件附件](docs/agent.md#添加附件)时，Flowx 优先引用原路径，只有取不到路径的文件才会上传。卡片标有「原文件」时，Flowx 不保存副本。也可以点 **＋ → 引用主机文件** 直接选择原文件。
 
@@ -152,12 +155,14 @@ MCP 工具的完整参数和文件修改差异只在本机审批面板展示。�
 
 ## 安装与启动
 
+在「关于本机」查看处理器。Apple Silicon 选 `arm64`，Intel 选 `x64`。桌面自动更新沿用已安装应用的架构。
+
 如果直链暂不可用，请从[最新发布页](https://github.com/wwog/flowx/releases/latest)的 **Assets** 里选择桌面版（`.dmg`）或服务版（`flowx-cli-*.tar.gz`）。两版共用本机数据。
 
 | 版本 | 下载文件 | 启动方式 |
 | --- | --- | --- |
-| **桌面版** · 日常使用 | `Flowx-darwin-arm64.dmg` | 打开镜像，把 Flowx 拖入「应用程序」后打开。若附带「安装说明.txt」，请先阅读。 |
-| **服务版** · 独立 CLI | `flowx-cli-darwin-arm64.tar.gz` | 对照同一发布页的 `SHA256SUMS` 校验，解压到空目录。运行 `./cli/flowx`，用浏览器打开终端显示的地址。 |
+| **桌面版** · 日常使用 | `Flowx-darwin-arm64.dmg` 或 `Flowx-darwin-x64.dmg` | 打开镜像，把 Flowx 拖入「应用程序」后打开。若附带「安装说明.txt」，请先阅读。 |
+| **服务版** · 独立 CLI | `flowx-cli-darwin-arm64.tar.gz` 或 `flowx-cli-darwin-x64.tar.gz` | 对照同一发布页的 `SHA256SUMS` 校验，解压到空目录。运行 `./cli/flowx`，用浏览器打开终端显示的地址。 |
 
 **接入私人助手**　先在本机登录 Codex，再到 **Apps → AI 助手 → ChatGPT-Codex** 连接。用[微信扫码绑定 ClawBot](docs/apps.md#微信-clawbot) 并发一条私聊消息，或从插件市场安装 [Telegram](docs/apps.md#telegram) 并绑定自己的机器人。收发消息时请保持 Flowx 运行。
 

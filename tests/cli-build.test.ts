@@ -76,6 +76,17 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     await assembleCli(bundle)
   }
   const cli = join(bundle, 'flowx')
+  const arch = process.env.FLOWX_EXPECT_ARCH
+  if (arch) {
+    assert.ok(arch === 'arm64' || arch === 'x64')
+    assert.equal(execFileSync(join(bundle, 'bin/node'), ['-p', 'process.arch'], { encoding: 'utf8' }).trim(), arch)
+    if (desktop) {
+      const app = join(desktop, 'Contents/MacOS/flowx')
+      assert.equal(execFileSync('lipo', ['-archs', app], { encoding: 'utf8' }).trim(), arch === 'arm64' ? 'arm64' : 'x86_64')
+      assert.equal(execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-',
+        join(desktop, 'Contents/Info.plist')], { encoding: 'utf8' }).trim(), manifest.version)
+    }
+  }
   const fixture = await jiraFixture(t, dir)
   const options = { cwd: dir, env: {
     PATH: '/usr/bin:/bin', FLOWX_APP_DATA_DIR: join(dir, 'User Data'), NODE_EXTRA_CA_CERTS: fixture.cert,

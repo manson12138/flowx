@@ -109,6 +109,25 @@ test('Agent nodes without a project keep their own directories, sessions and que
   assert.equal((await api(h, '/turns', { ...input, project: '' })).status, 400)
 })
 
+test('automatic titles cannot echo truncated credentials or rename a replaced first turn', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  let suggest!: (title: string) => boolean
+  register(h, async (_, sink) => {
+    if (sink.chatTitle) suggest = sink.chatTitle.suggest
+    sink.item({ id: 'reply', type: 'message', text: '完成' })
+  })
+  const project = (await read(h)).projects[0].id
+  const { chat, turn } = await read(h, '/turns', { project, provider: 'fixture', text: '配置 sk-abcdef1234567890 的服务' })
+  const path = '/chats/' + chat
+  await until(async () => (await read(h, path)).turns[0].status === 'completed')
+  assert.equal(suggest('配置 sk-abcdef…'), false)
+  assert.equal(suggest('配置 [Flowx redacted credential] 服务'), false)
+  const edited = await read(h, path + '/edit-message', { turn, after: turn, text: '检查列表排版' })
+  await until(async () => (await read(h, path)).turns[0].id === edited.turn)
+  assert.equal(suggest('原项目配置'), false)
+  assert.match((await read(h)).chats[0].title, /^新聊天 · /)
+})
+
 test('only first personal turns offer a title and late results respect manual names and activity order', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const suggestions: ((title: string) => boolean)[] = []

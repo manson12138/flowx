@@ -48,10 +48,11 @@ function compare(a: string, b: string) {
   return 0
 }
 
-export function releaseManifest(tag: string, notes: string, signature: string, history: Release[]) {
+export function releaseManifest(tag: string, notes: string, signatures: { arm64: string; x64: string }, history: Release[]) {
   const version = tag.slice(1)
   validateRelease(tag, version, notes)
-  if (!signature.trim()) throw new Error('Missing updater signature')
+  const arm64 = signatures.arm64.trim(), x64 = signatures.x64.trim()
+  if (!arm64 || !x64 || arm64 === x64) throw new Error('Expected distinct updater signatures for arm64 and x64')
   let minimum: string | undefined
   const isForced = (body: string | null) => body?.split(/\r?\n/).some(line => line.trim() === marker)
   for (const release of history) {
@@ -65,8 +66,12 @@ export function releaseManifest(tag: string, notes: string, signature: string, h
     version, notes, pub_date: new Date().toISOString(), minimumVersion: minimum?.slice(1),
     platforms: {
       'darwin-aarch64': {
-        signature: signature.trim(),
+        signature: arm64,
         url: 'https://github.com/' + repo + '/releases/download/' + tag + '/Flowx.app.tar.gz',
+      },
+      'darwin-x86_64': {
+        signature: x64,
+        url: 'https://github.com/' + repo + '/releases/download/' + tag + '/Flowx-x64.app.tar.gz',
       },
     },
   }
@@ -84,7 +89,8 @@ if (import.meta.main) {
     console.log(JSON.stringify(updaterConfig(TAURI_UPDATER_PUBLIC_KEY || '', APPLE_SIGNING_IDENTITY)))
   } else if (operation === 'manifest') {
     const pages: Release[][] = JSON.parse(readFileSync(0, 'utf8'))
-    const signature = readFileSync('dist/release/Flowx.app.tar.gz.sig', 'utf8')
-    console.log(JSON.stringify(releaseManifest(tag, notes, signature, pages.flat()), null, 2))
+    const arm64 = readFileSync('dist/release/Flowx.app.tar.gz.sig', 'utf8')
+    const x64 = readFileSync('dist/release/Flowx-x64.app.tar.gz.sig', 'utf8')
+    console.log(JSON.stringify(releaseManifest(tag, notes, { arm64, x64 }, pages.flat()), null, 2))
   } else if (operation !== 'check') throw new Error('Expected check, title, config or manifest')
 }

@@ -485,6 +485,17 @@ fn remember_minimum(
     prior.max(found)
 }
 
+fn asset_url(version: &Version, arch: &str) -> Result<String> {
+    let name = match arch {
+        "aarch64" => "Flowx.app.tar.gz",
+        "x86_64" => "Flowx-x64.app.tar.gz",
+        _ => return Err("Unsupported update architecture".into()),
+    };
+    Ok(format!(
+        "https://github.com/wwog/flowx/releases/download/v{version}/{name}"
+    ))
+}
+
 async fn check(
     app: &AppHandle,
     path: &Path,
@@ -556,9 +567,7 @@ async fn check(
             offer: None,
         });
     };
-    if update.download_url.as_str()
-        != format!("https://github.com/wwog/flowx/releases/download/v{version}/Flowx.app.tar.gz")
-    {
+    if update.download_url.as_str() != asset_url(&version, std::env::consts::ARCH)? {
         return Err("Unexpected release or asset URL".into());
     }
     let published = minimum(
@@ -763,6 +772,21 @@ pub fn update_action(
 mod tests {
     use super::*;
     use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    #[test]
+    fn update_asset_is_bound_to_the_binary_architecture() {
+        let version = Version::new(0, 1, 14);
+        let root = "https://github.com/wwog/flowx/releases/download/v0.1.14/";
+        assert_eq!(
+            asset_url(&version, "aarch64").unwrap(),
+            format!("{root}Flowx.app.tar.gz")
+        );
+        assert_eq!(
+            asset_url(&version, "x86_64").unwrap(),
+            format!("{root}Flowx-x64.app.tar.gz")
+        );
+        assert!(asset_url(&version, "other").is_err());
+    }
 
     fn checked(offer: Option<Offer>) -> Result<Checked> {
         let latest = Latest {

@@ -1,6 +1,6 @@
 # macOS 发布和更新
 
-首个发行目标是 macOS 14 及以上的 Apple Silicon 设备。桌面版使用 [GitHub Releases](https://github.com/wwog/flowx/releases) 的 Latest 发布。RC 与后续版本共用这一更新渠道。独立 CLI 以单独的压缩包交付，需手动替换程序目录。两种程序的数据目录均在安装目录以外。
+桌面版和独立 CLI 支持 macOS 14 及以上的 Apple Silicon 和 Intel Mac。桌面版使用 [GitHub Releases](https://github.com/wwog/flowx/releases) 的 Latest 发布。RC 与后续版本共用这一更新渠道。独立 CLI 以单独的压缩包交付，需手动替换程序目录。两种程序的数据目录均在安装目录以外。
 
 ## 首次发版前
 
@@ -70,9 +70,9 @@ git push origin "$tag"
 
 [Flowx Tests](../.github/workflows/ci.yml) 在主分支推送、PR 和手动运行时使用 Ubuntu 做类型检查、Node 测试和 Rust 格式检查。此流程没有桌面构建、签名或发布步骤。两个流程均使用 Node 26、仓库指定的 pnpm 和冻结的依赖锁文件。
 
-只有向原仓库推送 `v主版本.次版本.修订号` 标签才触发 [Flowx Desktop and CLI Release](../.github/workflows/release.yml)。标签不会再触发 Flowx Tests。发布任务在同一台 macOS arm64 运行器上校验版本、运行完整测试（含 macOS CLI 和桌面测试）、打包并发布。先推主分支再推标签时，Actions 列表会分别显示测试和发布两条记录。
+只有向原仓库推送 `v主版本.次版本.修订号` 标签才触发 [Flowx Desktop and CLI Release](../.github/workflows/release.yml)。标签不会再触发 Flowx Tests。发布任务在同一台 macOS arm64 运行器上校验版本、运行完整测试（含 macOS CLI 和桌面测试）、打包并发布两个架构。先推主分支再推标签时，Actions 列表会分别显示测试和发布两条记录。
 
-发布任务会先独立构建 CLI，压缩整个 `cli/` 目录，解压测试后再生成桌面应用、DMG 和签名更新包。CI 从历次已发布的稳定版说明中查找最高强制版本，生成更新清单。发布前用相同公钥确认错误版本会被拒绝，并将真实更新包安装到临时目录，检查应用签名和内置 CLI。
+[双架构构建脚本](../scripts/build-macos.sh) 在 Apple Silicon 上使用 Rust 的 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 两个目标。安装 Intel 目标需运行 `rustup target add x86_64-apple-darwin`。脚本下载与本机相同版本的官方 x64 Node，核验 SHA-256 并按目标分别嵌入运行时及其许可证。编译后暂存两份 CLI，签名和封装时各取对应目录。运行 Intel 测试需要 Rosetta。CI 从历次已发布的稳定版说明中查找最高强制版本，生成更新清单。发布前用相同公钥对两套签名分别确认错误版本会被拒绝，再将两个真实更新包安装到不同临时目录，检查应用签名及应用和内置 Node 的架构。
 
 配置 Apple 凭据时，发布任务先编译桌面程序，再在临时钥匙串中核对 Developer ID 和团队，签署待嵌入的 Node 并为其启用 JIT 权限。随后 `tauri bundle` 使用同一个钥匙串签署应用并公证，避免重新构建 CLI 覆盖已签名的文件。签名步骤退出时删除临时钥匙串，失败时只报告所在阶段。CI 会检查 Gatekeeper，并在 DMG 和更新包中分别验证应用公证票据、应用与 Node 的签名团队、时间戳和强化运行时。独立 CLI 压缩包不在这次桌面公证范围内。
 
@@ -82,10 +82,10 @@ git push origin "$tag"
 
 | 产物 | 用途 |
 | --- | --- |
-| `Flowx-darwin-arm64.dmg` | 首次安装或手动恢复。拖入「应用程序」后启动 |
-| `Flowx.app.tar.gz` 和 `Flowx.app.tar.gz.sig` | 桌面自动更新包和签名 |
+| `Flowx-darwin-arm64.dmg`、`Flowx-darwin-x64.dmg` | 首次安装或手动恢复。拖入「应用程序」后启动 |
+| `Flowx.app.tar.gz`、`Flowx-x64.app.tar.gz` 及各自的 `.sig` | 分别对应 `darwin-aarch64`、`darwin-x86_64` 的更新包和签名 |
 | `latest.json` | 最新版本、最低可用版本、发布说明、下载地址和签名 |
-| `flowx-cli-darwin-arm64.tar.gz` | 独立 CLI 和运行时 |
+| `flowx-cli-darwin-arm64.tar.gz`、`flowx-cli-darwin-x64.tar.gz` | 独立 CLI 和运行时 |
 | `SHA256SUMS` | 下载完整性校验，可在下载全部文件后运行 `shasum -a 256 -c SHA256SUMS` |
 
 ## 客户端策略与故障处理

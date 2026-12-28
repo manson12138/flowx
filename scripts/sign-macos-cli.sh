@@ -65,5 +65,3 @@ sign() {
   codesign --verify --strict "$file"
   codesign -dvvv "$file" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
 }
-sign Node dist/cli/bin/node --entitlements scripts/node.entitlements.plist
-stage="application signing and notarization"

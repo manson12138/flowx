@@ -6,7 +6,7 @@ import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
-import { safeText } from '@flowx/discovery/privacy'
+import { hidden, safeText } from '@flowx/discovery/privacy'
 import { withRuntimeMcp } from './mcp.ts'
 import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
@@ -720,9 +720,12 @@ export function apply(ctx: Context, raw: unknown) {
           suggest(value) {
             if (signal.aborted || providers.get(entry.provider)?.provider !== agent || typeof value !== 'string') return false
             const title = value.replace(/\s+/g, ' ').trim()
-            if (!title || title.length > 48 || safeText(title) !== title ||
-                text.replace(/\s+/g, ' ').startsWith(title.replace(/[…。.!！?？]+$/, ''))) return false
-            if (!store.suggestTitle(entry.id, title)) return false
+            const prefix = title.replace(/[…。.!！?？]+$/, '')
+            // A native name may have clipped the original credential before redaction.
+            if (!prefix || title.length > 48 || title.includes(hidden) || safeText(title) !== title ||
+                /\b(?:sk-|gh[pousr]_|github_pat_)[\w-]+/.test(title) ||
+                input.text.replace(/\s+/g, ' ').startsWith(prefix) || text.replace(/\s+/g, ' ').startsWith(prefix)) return false
+            if (!store.suggestTitle(entry.id, turn.id, title)) return false
             send('refresh')
             return true
           },
@@ -732,7 +735,9 @@ export function apply(ctx: Context, raw: unknown) {
       const current = entry.project ? project(entry.project) : undefined
       if (current && origin?.issue) checkBinding(current, origin.issue)
       const bindings = Object.entries(current?.bindings ?? {}).map(([app, p]) => ({ app, key: p.key }))
-      if (agent.history === 'messages' && !input.session) input.history = store.messages(entry.id, agent.messageText)
+      if (agent.history === 'messages' && !input.session) {
+        input.history = store.messages(entry.id, agent.messageText, input.projectChat && agent.projectEdits ? options.edit?.turn : undefined)
+      }
       let text = filePrompt(input.text, options.files)
       if (message?.loadImages) {
         try {

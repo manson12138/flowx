@@ -5,7 +5,7 @@ import { toUSVString } from 'node:util'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
-import type { FileChange, HistoryMessage, Item, SessionQuery } from './provider.ts'
+import type { AgentProvider, FileChange, HistoryMessage, Item, SessionQuery } from './provider.ts'
 import type { StoredDetails } from './tool-images.ts'
 import type { Attachment } from './attachments.ts'
 import { taskStore, type TaskOrigin } from './tasks.ts'
@@ -56,6 +56,24 @@ export interface Turn {
   error?: string
 }
 
+type MessageText = AgentProvider['messageText']
+
+// Read only conversation fields for counts and model history. In particular
+// neither path needs to materialize attachments or tool payloads.
+const conversation = `(SELECT json_group_array(json_object('type',value->>'type','text',value->>'text',
+    'phase',value->>'phase','questions',value->'questions') ORDER BY key)
+  FROM json_each(t.items) WHERE value->>'type' IN ('message','user'))`
+
+function replay(raw: string, format: MessageText) {
+  const items: Item[] = JSON.parse(raw)
+  if (!format) return items
+  return items.filter(item => {
+    if (item.type !== 'message' || item.questions?.length) return true
+    item.text = format(item.text, item.phase)
+    return !!item.text
+  })
+}
+
 export function directory(path: string) {
   try {
     if (isAbsolute(path) && statSync(path).isDirectory()) return realpathSync(path)
@@ -92,6 +110,14 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
       status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS agent_turn_sessions (
+      turn TEXT PRIMARY KEY REFERENCES agent_turns(id), session TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agent_replaced_turns (
+      turn TEXT PRIMARY KEY REFERENCES agent_turns(id), replacement TEXT NOT NULL REFERENCES agent_turns(id)
+    );
+    CREATE TEMP VIEW IF NOT EXISTS agent_current_turns AS
+      SELECT rowid AS position,* FROM agent_turns WHERE id NOT IN (SELECT turn FROM agent_replaced_turns);
     CREATE TABLE IF NOT EXISTS agent_turn_times (
       turn TEXT PRIMARY KEY REFERENCES agent_turns(id), duration_ms INTEGER NOT NULL
     );
@@ -159,7 +185,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(selfCwd)
   // The empty key groups unbound chats for queueing and history. It is never a selectable directory.
   db.exec("INSERT OR IGNORE INTO agent_projects(id,cwd,name,bindings) VALUES ('','','未绑定项目','{}')")
-  const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=c.id AND status='completed') AS completed`
+  const completed = `EXISTS (SELECT 1 FROM agent_current_turns WHERE chat=c.id AND status='completed') AS completed`
   const channel = '(SELECT name FROM agent_channels WHERE chat=c.id) AS channel'
   const messageTime = db.prepare(`INSERT INTO agent_chat_times(chat,last_message_at) VALUES (?,?)
     ON CONFLICT(chat) DO UPDATE SET last_message_at=excluded.last_message_at`)
@@ -167,6 +193,15 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     ON CONFLICT(turn,item) DO UPDATE SET arguments=coalesce(excluded.arguments,arguments), result=coalesce(excluded.result,result)`)
   const saveImages = db.prepare(`INSERT INTO agent_tool_images(turn,item,images) VALUES (?,?,?)
     ON CONFLICT(turn,item) DO UPDATE SET images=excluded.images`)
+  function replace(turn: Turn, edit: string) {
+    // Keep terminal rows immutable. The new native handle is set only once the next turn starts.
+    const result = db.prepare(`INSERT INTO agent_replaced_turns(turn,replacement)
+      SELECT id,? FROM agent_current_turns WHERE chat=? AND id<>?
+      AND position >= (SELECT position FROM agent_current_turns WHERE chat=? AND id=?)`)
+      .run(turn.id, turn.chat, turn.id, turn.chat, edit)
+    if (!result.changes) throw new HttpError(409, 'EXPIRED', '原消息已变化')
+    db.prepare('UPDATE agent_chats SET session=NULL WHERE id=?').run(turn.chat)
+  }
   function saveChat(chat: Chat) {
     db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
       VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
@@ -245,14 +280,17 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         WHERE id=? AND (archived=0 OR ? OR id IN (SELECT chat FROM agent_channels))`).get(id, Number(includeArchived)) as unknown as Chat | undefined
     },
     // Only inspect the requested transcript. Deltas replace the same message in items.
-    chatSummary(id: string) {
-      return db.prepare(`SELECT started_at AS startedAt, last_message_at AS lastMessageAt,
-        (SELECT count(*) FROM agent_turns WHERE chat=c.id) +
-        (SELECT count(*) FROM agent_channel_workflow_messages WHERE chat=c.id) +
-        (SELECT count(*) FROM agent_turns t, json_each(t.items) i
-          WHERE t.chat=c.id AND (i.value->>'type'='user' OR
-            (i.value->>'type'='message' AND length(i.value->>'text')>0))) AS messageCount
-        FROM agent_chats c LEFT JOIN agent_chat_times a ON a.chat=c.id WHERE c.id=?`).get(id)
+    chatSummary(id: string, format?: MessageText) {
+      const summary = db.prepare(`SELECT started_at AS startedAt, last_message_at AS lastMessageAt,
+        (SELECT count(*) FROM agent_current_turns WHERE chat=c.id) +
+        (SELECT count(*) FROM agent_channel_workflow_messages WHERE chat=c.id) AS messageCount
+        FROM agent_chats c LEFT JOIN agent_chat_times a ON a.chat=c.id WHERE c.id=?`).get(id)!
+      let messageCount = Number(summary.messageCount)
+      const rows = db.prepare(`SELECT ${conversation} AS items FROM agent_current_turns t WHERE chat=?`)
+      for (const row of rows.iterate(id)) {
+        for (const item of replay(String(row.items), format)) if (item.type === 'user' || item.text) messageCount++
+      }
+      return { ...summary, messageCount }
     },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
@@ -264,17 +302,30 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     sessions(query: SessionQuery, owner: string, messages: boolean) {
       // Order by the last association, independent of later manual messages and wall-clock ties.
       return db.prepare(`SELECT c.id AS chat,c.title,c.updated FROM agent_workflow_turns w
-        JOIN agent_turns t ON t.id=w.turn JOIN agent_named_chats c ON c.id=t.chat
+        JOIN agent_current_turns t ON t.id=w.turn JOIN agent_named_chats c ON c.id=t.chat
         WHERE w.task_key=? AND c.project=? AND c.provider=? AND c.owner=? AND c.archived=0
           AND (t.status IN ('running','queued') OR CASE WHEN ? THEN t.status='completed' ELSE c.session IS NOT NULL END)
         GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)
         .all(query.taskKey, query.project ?? '', query.provider, owner, Number(messages)) as unknown as { chat: string; title: string; updated: number }[]
     },
-    start(chat: Chat, turn: Turn, input: TurnInput, origin?: TaskOrigin, message?: string) {
+    editInput(chat: string, turn: string) {
+      // A workflow step and its run link must never disappear through a chat edit.
+      const row = db.prepare(`SELECT input, (SELECT session FROM agent_turn_sessions WHERE turn=t.id) AS session
+        FROM agent_current_turns t WHERE chat=? AND id=?
+        AND NOT EXISTS (SELECT 1 FROM agent_workflow_turns w JOIN agent_turns a ON a.id=w.turn
+          WHERE a.chat=t.chat AND a.rowid>=t.position)`).get(chat, turn)
+      if (!row) throw new HttpError(409, 'EXPIRED', '消息已变化或后续包含工作流任务，无法编辑')
+      return { input: JSON.parse(String(row.input)) as TurnInput, session: row.session as string | null }
+    },
+    reverted(turn: Turn, edit: string) {
+      withTransaction(db, () => replace(turn, edit))
+    },
+    start(chat: Chat, turn: Turn, input: TurnInput, origin?: TaskOrigin, message?: string, edit?: string) {
       withTransaction(db, () => {
         saveChat(chat)
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")
-          .run(turn.id, chat.id, JSON.stringify(message ? { ...input, source: chat.channel } : input), turn.status)
+          .run(turn.id, chat.id, JSON.stringify({ ...input, sentAt: chat.updated, source: message ? chat.channel : undefined }), turn.status)
+        if (edit) replace(turn, edit)
         messageTime.run(chat.id, chat.updated)
         if (message) db.prepare('INSERT INTO agent_channel_messages(chat,message,turn) VALUES (?,?,?)')
           .run(chat.id, message, turn.id)
@@ -288,23 +339,26 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         WHERE id=? AND status='running'`).run(path, JSON.stringify(images), turn)
       if (!result.changes) throw new Error('图片所属的轮次已结束')
     },
-    session(id: string, session: string) {
-      db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
+    session(id: string, session: string, turn?: string) {
+      withTransaction(db, () => {
+        db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
+        if (turn) db.prepare('INSERT OR REPLACE INTO agent_turn_sessions(turn,session) VALUES (?,?)').run(turn, session)
+      })
     },
     activity(chat: string, turn: string, item: string): Item | undefined {
-      const row = db.prepare(`SELECT i.value FROM agent_turns t, json_each(t.items) i
+      const row = db.prepare(`SELECT i.value FROM agent_current_turns t, json_each(t.items) i
         WHERE t.chat=? AND t.id=? AND i.value->>'id'=? AND i.value->>'type'='activity'`).get(chat, turn, item)
       if (row) return JSON.parse(String(row.value))
     },
     toolDetails(chat: string, turn: string, item: string): StoredDetails | undefined {
-      const row = db.prepare(`SELECT d.arguments,d.result,i.images FROM agent_tool_details d JOIN agent_turns t ON t.id=d.turn
+      const row = db.prepare(`SELECT d.arguments,d.result,i.images FROM agent_tool_details d JOIN agent_current_turns t ON t.id=d.turn
         LEFT JOIN agent_tool_images i ON i.turn=d.turn AND i.item=d.item
         WHERE t.chat=? AND d.turn=? AND d.item=?`).get(chat, turn, item)
       if (row) return { arguments: row.arguments as string ?? undefined, result: row.result as string ?? undefined,
         images: row.images ? JSON.parse(String(row.images)) : undefined }
     },
     filePreview(chat: string, turn: string, index: number) {
-      const row = db.prepare(`SELECT f.preview FROM agent_file_changes f JOIN agent_turns t ON t.id=f.turn
+      const row = db.prepare(`SELECT f.preview FROM agent_file_changes f JOIN agent_current_turns t ON t.id=f.turn
         WHERE t.chat=? AND f.turn=? AND f.idx=?`).get(chat, turn, index)
       if (row) return JSON.parse(String(row.preview))
     },
@@ -333,19 +387,17 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         }
       })
     },
-    messages(id: string): HistoryMessage[] {
+    messages(id: string, format?: MessageText): HistoryMessage[] {
       // Only read conversational text. Tool details, binary attachments and approvals stay local.
-      const rows = db.prepare(`SELECT json_extract(input,'$.text') AS prompt,
-          (SELECT json_group_array(json_array(value->>'type',value->>'text') ORDER BY key)
-           FROM json_each(t.items) WHERE value->>'type' IN ('message','user')) AS conversation
-        FROM agent_turns t WHERE chat=? AND status='completed' AND json_extract(input,'$.to') IS NULL
-        ORDER BY rowid DESC LIMIT 32`)
+      const rows = db.prepare(`SELECT json_extract(input,'$.text') AS prompt, ${conversation} AS items
+        FROM agent_current_turns t WHERE chat=? AND status='completed' AND json_extract(input,'$.to') IS NULL
+        ORDER BY position DESC LIMIT 32`)
       const messages: HistoryMessage[] = []
       let remaining = 64000
       for (const row of rows.iterate(id)) {
         const prompt = String(row.prompt)
         const replies: HistoryMessage[] = []
-        for (const [type, text] of JSON.parse(String(row.conversation))) {
+        for (const { type, text } of replay(String(row.items), format)) {
           if (!text) continue
           const last = replies.at(-1)
           if (type === 'message' && last?.role === 'assistant') last.text += '\n' + text
@@ -367,16 +419,16 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       return messages.reverse()
     },
     latestTurn(id: string) {
-      return db.prepare('SELECT id FROM agent_turns WHERE chat=? ORDER BY rowid DESC LIMIT 1').get(id)?.id
+      return db.prepare('SELECT id FROM agent_current_turns WHERE chat=? ORDER BY position DESC LIMIT 1').get(id)?.id
     },
-    history(id: string) {
-      return db.prepare(`SELECT t.*, d.duration_ms AS durationMs, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
+    history(id: string, format?: MessageText) {
+      return db.prepare(`SELECT t.id,t.chat,t.input,t.items,t.status,t.error, d.duration_ms AS durationMs, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
         (SELECT json_group_array(json_object('path',path,'added',added,'removed',removed) ORDER BY idx)
          FROM agent_file_changes WHERE turn=t.id) AS changes
-        FROM agent_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id
-        LEFT JOIN agent_turn_times d ON d.turn=t.id WHERE t.chat=? ORDER BY t.rowid`).all(id)
+        FROM agent_current_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id
+        LEFT JOIN agent_turn_times d ON d.turn=t.id WHERE t.chat=? ORDER BY t.position`).all(id)
         .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)),
-          items: JSON.parse(String(row.items)), changes: row.changes === '[]' ? undefined : JSON.parse(String(row.changes)) }))
+          items: replay(String(row.items), format), changes: row.changes === '[]' ? undefined : JSON.parse(String(row.changes)) }))
     },
   }
 }

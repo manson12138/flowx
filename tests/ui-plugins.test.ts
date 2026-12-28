@@ -8,6 +8,42 @@ const marketPlugins = ['flowx-marketplace', 'ui-plugins', 'ui-shell']
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
 
+test('only vertical scroll panes reserve space, including the fallback for older WebKit', async t => {
+  await setupClient(t)(['ui-shell'])
+  const dialog = document.createElement('dialog')
+  dialog.className = 'fx-modal'
+  dialog.open = true
+  document.body.append(dialog)
+  const style = (node: Element) => window.getComputedStyle(node)
+  assert.equal(style(dialog).scrollbarGutter, 'stable')
+  dialog.innerHTML = '<div class="fx-scroll"><textarea></textarea></div>'
+  assert.notEqual(style(dialog).scrollbarGutter, 'stable')
+  const panes = [find('.fx-scroll'), find('textarea')]
+  for (const name of ['fx-settings', 'fx-workflow-tree', 'fx-side-scroll', 'fx-run-results', 'fx-run-output', 'fx-dropdown-list']) {
+    const pane = document.createElement('div')
+    pane.className = name
+    document.body.append(pane)
+    panes.push(pane)
+  }
+  for (const pane of panes) {
+    assert.equal(style(pane).scrollbarGutter, 'stable', pane.className)
+    assert.equal(style(pane).overflowY, 'auto', pane.className)
+  }
+
+  // jsdom parses feature queries but doesn't apply them. Exercise the fallback cascade.
+  const fallback = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules])
+    .find((rule): rule is CSSSupportsRule => 'conditionText' in rule && rule.conditionText === 'not (scrollbar-gutter: stable)')
+  assert.ok(fallback)
+  const sheet = document.createElement('style')
+  sheet.textContent = [...fallback.cssRules].map(rule => rule.cssText).join('\n')
+  document.head.append(sheet)
+  for (const pane of panes) {
+    assert.equal(style(pane).overflowY, 'scroll', pane.className)
+    assert.equal(style(pane).overflowX, 'auto', pane.className)
+  }
+  assert.equal(style(dialog).overflowY, 'auto')
+})
+
 test('the shell shows focus indicators only for keyboard navigation, including top-level dialogs', async t => {
   const kernel = await setupClient(t)(['ui-shell'])
   const root = document.documentElement
@@ -430,6 +466,10 @@ test('two rows use the measured width and reserve the last slot only on overflow
   const panel = find('.fx-nav-overflow')
   assert.equal(list.children[9], more)
   assert.deepEqual(ids(panel), order.slice(9))
+  assert.equal(panel.style.getPropertyValue('--fx-overflow-columns'), '3')
+  resize(120)
+  assert.equal(panel.style.getPropertyValue('--fx-overflow-columns'), '2')
+  resize(309)
   assert.ok(panel.hidden)
   const hover = () => more.dispatchEvent(new window.PointerEvent('pointerenter', { pointerType: 'mouse' }))
   hover()

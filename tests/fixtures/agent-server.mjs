@@ -21,19 +21,20 @@ function stored(id) {
 function capture(method, params) {
   const current = loaded.get(session.threadId)
   if (!current?.native || params.threadId && params.threadId !== session.threadId) return
-  const { messages, native } = current
+  const { messages, native, positions } = current
   const item = params.item
   if (method === 'item/agentMessage/delta') {
     messages.set(params.itemId, ['assistant', (messages.get(params.itemId)?.[1] ?? '') + params.delta])
   }
   if (method === 'item/completed' && item.type === 'agentMessage') messages.set(item.id, ['assistant', item.text])
   if (method !== 'turn/completed') return
+  positions.push({ id: params.turn.id, offset: history.length })
   for (const [role, text] of messages.values()) {
     const last = history.at(-1)
     if (role === 'assistant' && last?.[0] === role) last[1] += '\n' + text
     else history.push([role, text])
   }
-  writeFileSync(threadFile(native.id), JSON.stringify({ native, last: params.turn, history }))
+  writeFileSync(threadFile(native.id), JSON.stringify({ native, last: params.turn, history, positions }))
 }
 const requests = new Map()
 const send = (method, params, id) => {
@@ -199,7 +200,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ data: thread && !option('missing') ? [thread] : [] })
     continue
   }
-  if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/resume', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
+  if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/resume', 'thread/revert', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
   if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(released + loaded.size, threads)
     const resume = method === 'thread/resume'
@@ -236,7 +237,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const thread = { id: session.threadId, ephemeral: p.ephemeral ?? false, cwd: p.cwd, path: null, status: { type: 'idle' } }
     if (p.model === 'persistent') thread.ephemeral = false
     if (p.model === 'temporary') thread.ephemeral = true
-    loaded.set(session.threadId, { session, config, history, native: !thread.ephemeral && thread, messages: new Map() })
+    loaded.set(session.threadId, { session, config, history, native: !thread.ephemeral && thread, messages: new Map(),
+      positions: saved ? saved.positions : [] })
     const full = p.permissions === ':danger-full-access'
     assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
     assert.ok(!('sandbox' in p))
@@ -250,6 +252,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const target = p?.threadId ?? (!method && requests.get(id))
   if (target) ({ session, config, history } = loaded.get(target))
+  if (method === 'thread/revert') {
+    const current = loaded.get(target)
+    const index = current.positions.findIndex(turn => turn.id === p.beforeTurnId)
+    assert.ok(index >= 0)
+    assert.equal(config.threadId, target)
+    if (option('revert-failed')) {
+      write({ id, error: { message: p.beforeTurnId } })
+      continue
+    }
+    history.splice(current.positions[index].offset)
+    current.positions.splice(index)
+    current.reverted = true
+    reply({ thread: current.native })
+  }
   if (method === 'hooks/list') {
     const { matcher, hooks: [handler] } = config.config['hooks.PreToolUse'][0]
     assert.equal(handler.onFailure, 'block')
@@ -344,6 +360,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue
     }
     assert.equal(p.outputSchema, undefined)
+    assert.equal(p.turnTrigger, loaded.get(session.threadId).reverted ? 'edit_user_message' : undefined)
     if (p.model !== 'custom') assert.equal(p.effort, 'high')
     assert.equal('serviceTier' in p, false)
     const text = p.input[0].text ?? ''
@@ -406,6 +423,11 @@ for await (const line of createInterface({ input: process.stdin })) {
           data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' },
         { type: 'text', text: 'private-page' },
       ] } } })
+      const marker = { id: 'browser-end', type: 'agentMessage', phase: 'commentary' }
+      send('item/started', { item: marker })
+      send('item/agentMessage/delta', { itemId: marker.id, delta: '::browser-' })
+      send('item/agentMessage/delta', { itemId: marker.id, delta: 'complete{title="Checked plugin marketplace"}' })
+      send('item/completed', { item: marker })
       send('item/completed', { item: { ...computer, id: 'next', status: 'failed',
         arguments: { title: '检查安装状态', code: 'private-code' }, error: { message: '拒绝访问 Bearer private-token' } } })
       send('item/completed', { item: { id: 'other', type: 'mcpToolCall', server: 'other', tool: 'flowx_search',
@@ -413,7 +435,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         result: { content: [{ type: 'text', text: 'private-output' }], structuredContent: {
           rows: [{ name: '城市天气', apiKey: 'private-key' }], count: 1,
         } } } })
-      send('turn/completed', { turn: { status: 'completed', id: session.turnId, items: [computer] } })
+      send('turn/completed', { turn: { status: 'completed', id: session.turnId, items: [computer, marker] } })
     } else if (text === 'query tools') {
       await queryTools(config.config['mcp_servers.flowx_runtime'])
       send('item/completed', { item: { id: 'query', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_read' } })

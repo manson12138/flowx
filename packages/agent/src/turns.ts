@@ -12,6 +12,7 @@ import { filePrompt, type Attachment } from './attachments.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
 
 interface Active {
+  replacing?: string
   entry: Chat
   done: Promise<void>
   origin?: TaskOrigin
@@ -27,6 +28,7 @@ interface Active {
 }
 
 export interface TurnOptions {
+  edit?: { turn: string; session?: string }
   files?: Attachment[]
   signal?: AbortSignal
   origin?: TaskOrigin
@@ -96,7 +98,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const controller = new AbortController()
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     const running = () => turn.status === 'running' && !signal.aborted
-    store.start(options.manualMode ? { ...entry, mode: options.manualMode } : entry, turn, input, origin, options.message?.id)
+    // A native edit only becomes permanent once the provider confirms its revert.
+    const edit = options.edit
+    store.start(options.manualMode ? { ...entry, mode: options.manualMode } : entry, turn, input, origin, options.message?.id,
+      edit?.session ? undefined : edit?.turn)
     let timer: NodeJS.Timeout | undefined
     let started: number
     let sending = false
@@ -142,6 +147,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       }
     }
     const job: Active = {
+      replacing: edit?.session ? edit.turn : undefined,
       turn, controller, pending: new Map(), pendingDetails, entry, origin, done: done.promise,
       revokeChannelPermissions() {
         // A switch back to the same mode must not revive an old approval.
@@ -178,7 +184,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         turn.steerImages = false
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
         active.delete(entry.id)
-        flush(true)
+        flush(true, !!job.replacing)
         done.resolve()
         if (origin && active.size) dispatch(entry.project)
       },
@@ -213,6 +219,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           if (!running() || sending) throw new HttpError(409, 'BUSY', '请等待当前消息发送完成')
           const question = job.question
           const position = items.size
+          const sentAt = Date.now()
           sending = true
           try {
             await send(filePrompt(text, files), images)
@@ -226,7 +233,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           const later = items.size === position ? [] : [...items].slice(position)
           const itemId = randomUUID()
           if (images.length) store.attachImages(turn.id, images, itemId)
-          sink.item({ type: 'user', id: itemId, text, files })
+          sink.item({ type: 'user', id: itemId, text, files, sentAt })
           for (const [id, item] of later) {
             items.delete(id)
             items.set(id, item)
@@ -239,7 +246,12 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (turn.status === 'running') changes = files
       },
       session(id) {
-        if (running()) store.session(entry.id, id)
+        if (running()) store.session(entry.id, id, turn.id)
+      },
+      reverted() {
+        if (turn.status !== 'running' || !job.replacing) throw new Error('编辑已失效')
+        store.reverted(turn, job.replacing)
+        job.replacing = undefined
       },
       activityTitle(title) {
         if (!running() || turn.activityTitle === title) return

@@ -84,7 +84,7 @@ export function apply(ctx) {
         state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
       }
       root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, visit: signal,
-        FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
+        desktop: ctx.get('desktop'), FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
     }
     return { node, activate, dispose: () => root.unmount() }
   })

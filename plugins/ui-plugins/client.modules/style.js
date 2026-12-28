@@ -21,7 +21,7 @@ ${themePalette({
   position: absolute; right: 1px; top: 1px; height: 15px; min-width: 15px; padding: 0 4px; font-size: 10px;
 }
 .fx-plugin-sidebar .fx-plugin-update-count { margin-left: auto; }
-.fx-plugin-review { margin-top: 14px; max-height: 54vh; overflow: auto; font-size: 13px; }
+.fx-plugin-review { margin-top: 14px; max-height: 54vh; font-size: 13px; }
 .fx-plugin-review article { padding: 14px; margin-top: 10px; border-radius: 12px; background: var(--fx-panel-2); }
 .fx-plugin-review h3 { font-size: 15px; margin: 0; }
 .fx-plugin-review h4 { margin: 14px 0 6px; font-size: 13px; }
@@ -49,7 +49,7 @@ ${themePalette({
   color: var(--fx-ink); background: var(--fx-card);
 }
 .fx-plugin-views { overflow-wrap: anywhere; }
-.fx-plugin-list { overflow-y: auto; min-height: 0; padding-bottom: 10px; }
+.fx-plugin-list { min-height: 0; padding-bottom: 10px; }
 .fx-plugin-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-plugin-row { gap: 8px; font-size: 13px; }
 .fx-plugin-row svg { color: var(--fx-muted); }

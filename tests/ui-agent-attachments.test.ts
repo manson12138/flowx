@@ -101,6 +101,79 @@ test('Agent accepts file drops throughout the conversation, previews drafts and 
   assert.equal(thread.scrollTop, 143)
 })
 
+test('Agent references picked, pasted and dropped desktop files and uploads only files missing paths', async t => {
+  const restore = installDom()
+  const project = { id: 'p', name: 'demo', cwd: '/demo', bindings: {} }
+  const provider = { id: 'fixture', name: 'Test', modes: [{ id: 'ask', name: 'Ask' }] }
+  const video = new window.File([], '演示.mov', { type: 'video/quicktime' })
+  Object.defineProperty(video, 'size', { value: 2 * 1024 ** 3 })
+  const other = new window.File(['notes'], 'notes.txt')
+  const path = '/Volumes/Media/演示.mov'
+  const bindings = new WeakMap<Event, object[]>()
+  Object.assign(window, { __FLOWX_DESKTOP__: { filesForEvent: (event: Event) => bindings.get(event) } })
+  const original = { file: video, name: video.name, size: video.size, path }
+  const uploads: unknown[] = [], turns: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [], channels: [], providers: [provider] })
+    if (url === '/api/agent/models/fixture') return Response.json([{ id: 'test', name: 'Test', efforts: [], images: true }])
+    if (url.startsWith('/api/agent/attachments?')) {
+      uploads.push(init.body)
+      return Response.json({ upload: 'notes-ref' })
+    }
+    if (url === '/api/agent/turns') {
+      turns.push(JSON.parse(String(init.body)).files)
+      return Response.json({ error: { message: '请重试' } }, { status: 409 })
+    }
+    throw Error(url)
+  })
+  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
+  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  kernel.get('shell').navigate('agent', { project: project.id })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const input = await waitFor(() => find('.ag-box textarea'))
+  await waitFor(() => find('.ag-model'))
+  const drop = Object.assign(new window.Event('drop', { bubbles: true, cancelable: true }),
+    { dataTransfer: { files: [video], types: ['Files'] } })
+  bindings.set(drop, [original])
+  input.dispatchEvent(drop)
+  const card = await waitFor(() => find('.ag-box .ag-file-card'))
+  assert.equal(card.title, path)
+  assert.match(card.textContent!, /2 GiB · 原文件/)
+  assert.ok(find('[aria-label="预览视频 演示.mov"]'))
+  find('.ag-send:enabled').click()
+  await waitFor(() => find('.ag-error')?.textContent?.includes('请重试'))
+  assert.deepEqual(turns, [[{ path }]])
+  assert.deepEqual(uploads, [])
+  find('[aria-label="移除文件 演示.mov"]').click()
+  await waitFor(() => !find('.ag-box .ag-file-card'))
+  const picker = find('.ag-box input[type=file]')
+  Object.defineProperty(picker, 'files', { value: [video, other] })
+  const selection = new window.Event('change', { bubbles: true })
+  bindings.set(selection, [original, { file: other, name: other.name, size: other.size }])
+  picker.dispatchEvent(selection)
+  await waitFor(() => find('[aria-label="移除文件 notes.txt"]'))
+  assert.equal(find('.ag-box .ag-file-card').title, path)
+  assert.ok(find('[aria-label="预览视频 演示.mov"]'))
+
+  const paste = (files: File[], refs?: object[]) => {
+    const event = Object.assign(new window.Event('paste', { bubbles: true, cancelable: true }), { clipboardData: { files } })
+    if (refs) bindings.set(event, refs)
+    input.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  assert.equal(paste([]), false)
+  assert.equal(paste([video], [original]), true)
+  const code = { name: 'a.ts', path: '/tmp/a.ts', size: 4 }
+  assert.equal(paste([], [code]), true)
+  await waitFor(() => find('[aria-label="移除文件 a.ts"]'))
+  assert.equal(document.querySelectorAll('.ag-box .ag-file-card').length, 3)
+  find('.ag-send:enabled').click()
+  await waitFor(() => turns.length === 2)
+  assert.equal(uploads.length, 1)
+  assert.equal(uploads[0], other)
+  assert.deepEqual(turns[1], [{ path }, { upload: 'notes-ref' }, { path: code.path }])
+})
+
 test('Agent switches a single action in place and retains image follow-ups until acknowledged', async t => {
   const restore = installDom()
   const project = { id: 'p', name: 'demo', bindings: {} }

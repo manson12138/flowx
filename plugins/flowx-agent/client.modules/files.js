@@ -6,7 +6,7 @@ import { button, icon } from './ui.js'
 export async function uploadFiles(files, signal) {
   const refs = []
   for (const { file, path, name } of files) {
-    if (!file) {
+    if (path) {
       refs.push({ path })
       continue
     }
@@ -51,7 +51,7 @@ export function FileCard({ attachment, remove }) {
     (file?.type.startsWith('video/') && !/\.ts$/i.test(name))
   const ext = name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase()
   const kind = video ? '视频' : ext || '文件'
-  const detail = size === undefined ? '主机文件' : bytes(size)
+  const detail = size === undefined ? '主机文件' : bytes(size) + (path && remove ? ' · 原文件' : '')
   const label = h('span', { className: 'ag-file-label' }, icon(video ? 'video' : 'document', 22),
     h('span', null, h('bdi', { dir: 'auto' }, name), h('small', null, kind + ' · ' + detail)))
   return h('div', { className: 'ag-file-card' + (remove ? ' ag-attachment' : ''), title: path || name },

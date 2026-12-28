@@ -1,0 +1,83 @@
+import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
+import { button, Copy, icon } from './ui.js'
+import { FileCard } from './files.js'
+
+const clock = { hour: '2-digit', minute: '2-digit' }
+const today = new Intl.DateTimeFormat('zh-CN', clock)
+const week = new Intl.DateTimeFormat('zh-CN', { ...clock, weekday: 'long' })
+const date = new Intl.DateTimeFormat('zh-CN', { ...clock, month: 'short', day: 'numeric' })
+const full = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeStyle: 'long' })
+
+function sentTime(sentAt) {
+  if (!Number.isFinite(sentAt)) return null
+  const sent = new Date(sentAt)
+  const now = new Date()
+  const recent = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)
+  const format = sent.toDateString() === now.toDateString() ? today : sent < now && sent >= recent ? week : date
+  return h('time', { dateTime: sent.toISOString(), title: full.format(sent) }, format.format(sent))
+}
+
+function Editor({ message, editor }) {
+  const [text, change] = useState(message.text)
+  const [error, fail] = useState('')
+  const [sending, wait] = useState(false)
+  const input = useRef(null)
+  useLayoutEffect(() => {
+    input.current.focus({ preventScroll: true })
+    input.current.setSelectionRange(text.length, text.length)
+    // A long prompt can shrink to a short editor above the reader's viewport.
+    const box = input.current.closest('.ag-edit-message')
+    const list = box.closest('.ag-messages')
+    const bounds = list.getBoundingClientRect()
+    const rect = box.getBoundingClientRect()
+    if (rect.top < bounds.top || rect.height > bounds.height) list.scrollTop += rect.top - bounds.top
+    else if (rect.bottom > bounds.bottom) list.scrollTop += rect.bottom - bounds.bottom
+  }, [])
+  const disabled = sending || !editor.send || (!text.trim() && !message.images?.length && !message.files?.length)
+  async function submit() {
+    if (disabled) return
+    wait(true)
+    fail('')
+    try { await editor.send(text.trim()) }
+    catch (e) { fail(e.message); wait(false) }
+  }
+  return h('div', { className: 'ag-box ag-edit-message' },
+    h('textarea', { ref: input, rows: 2, value: text, 'aria-label': '编辑消息', readOnly: sending,
+      onChange: e => change(e.target.value), onKeyDown: e => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return
+        if (e.key === 'Escape' && !sending) { e.preventDefault(); editor.cancel() }
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!editor.newer && !e.repeat) submit() }
+      } }),
+    editor.newer && h('small', { role: 'status' }, '编辑期间有新消息，请检查后再发送。'),
+    h('small', null, '发送后将替换原回复并移除后续消息。文件改动和已执行的命令不会撤销。'),
+    error && h('div', { className: 'ag-error', role: 'alert' }, error),
+    h('footer', null, button('取消', editor.cancel, undefined, { disabled: sending }),
+      button(editor.newer ? '发送并移除后续消息' : '发送', submit, undefined, { disabled, className: 'ag-primary' })))
+}
+
+export function UserMessage({ message, images, edit, editor }) {
+  const { text, files, sentAt } = message
+  const editing = !!editor
+  const restore = useRef(null)
+  const pencil = useRef(null)
+  function begin() {
+    restore.current = pencil.current.closest('.ag-messages').scrollTop
+    edit()
+  }
+  useLayoutEffect(() => {
+    if (editing || restore.current === null) return
+    if (pencil.current) {
+      pencil.current.closest('.ag-messages').scrollTop = restore.current
+      pencil.current.focus({ preventScroll: true })
+    }
+    restore.current = null
+  }, [editing])
+  return h('div', { className: message.type === 'user' ? 'ag-prompt ag-steer' : 'ag-prompt' },
+    (!editing || !!images?.length || !!files?.length) && h('div', { className: message.type === 'user' ? 'ag-user ag-followup' : 'ag-user' },
+      files?.map((attachment, i) => h(FileCard, { attachment, key: i })),
+      images?.map((src, i) => h('img', { src, key: i, alt: '附件' })), !editing && text),
+    editing ? h(Editor, { message, editor }) : h('div', { className: 'ag-user-actions' },
+      sentTime(sentAt),
+      !!text && h(Copy, { text, label: '复制消息' }),
+      edit && button('编辑消息', begin, icon('rename', 15), { ref: pencil })))
+}

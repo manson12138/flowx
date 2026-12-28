@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { api, button, Dropdown } from './ui.js'
 
 const css = `
-.ag-queue { flex:1; overflow:auto; padding:clamp(20px,4vw,50px) 18px }
+.ag-queue { flex:1; padding:clamp(20px,4vw,50px) 18px }
 .ag-queue > div { max-width:780px; margin:auto }
 .ag-queue h1 { margin:0; font-size:25px; font-weight:600; letter-spacing:-.5px }
 .ag-queue h2 { margin:26px 0 6px; font-size:13px; font-weight:550; color:var(--fx-muted) }

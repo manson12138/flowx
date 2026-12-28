@@ -44,7 +44,7 @@ function useFileDrop(main, attach) {
       clear()
       if (!event.dataTransfer?.files.length) return
       event.preventDefault()
-      add([...event.dataTransfer.files])
+      add(event)
     }
     area.addEventListener('dragenter', over)
     area.addEventListener('dragover', over)
@@ -65,7 +65,7 @@ function useFileDrop(main, attach) {
 }
 
 export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers,
-  mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, FilePicker, greeting }) {
+  mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
   const picker = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
@@ -120,16 +120,26 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     session.start()
     record(true)
   }
-  async function attach(list, path) {
+  function attachEvent(e) {
+    const event = e.nativeEvent || e
+    const files = desktop?.filesForEvent?.(event) ?? Array.from(
+      (event.clipboardData || event.dataTransfer || event.target).files || [],
+      file => ({ file, name: file.name, size: file.size }))
+    if (!files.length) return
+    if (event.type === 'paste') e.preventDefault()
+    attach(files)
+  }
+  async function attach(list) {
     const target = input.current
     try {
       const added = []
-      const documents = path ? [{ name: path.split(/[/\\]/).at(-1), path }] : []
-      for (const file of list) {
-        if (/^image\/(png|gif|webp|jpeg)$/.test(file.type)) {
+      const documents = []
+      for (const ref of list) {
+        const { file } = ref
+        if (/^image\/(png|gif|webp|jpeg)$/.test(file?.type)) {
           if (file.size > 8 * 1024 * 1024) throw new Error('单张图片最大 8 MiB')
           added.push(await readImage(file))
-        } else documents.push({ file, name: file.name, size: file.size })
+        } else documents.push(ref)
       }
       if (target !== input.current) return
       change(current => {
@@ -140,7 +150,7 @@ export function Composer({ visit, project, projects, select, settings, open, dra
           if (!ref.path || !refs.some(item => item.path === ref.path)) refs.push(ref)
         }
         if (refs.length > 16) throw new Error('每条消息最多添加 16 个文件')
-        if (refs.reduce((n, ref) => n + (ref.size || 0), 0) > 1024 ** 3) throw new Error('单次上传合计最大 1 GiB，可改为引用主机文件')
+        if (refs.reduce((n, ref) => ref.path ? n : n + ref.size, 0) > 1024 ** 3) throw new Error('单次上传合计最大 1 GiB，可改为引用主机文件')
         return { images: next, files: refs }
       })
       target.focus({ preventScroll: true })
@@ -151,12 +161,12 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     change(current => ({ [field]: current[field].filter((_, i) => i !== index) }))
     input.current.focus({ preventScroll: true })
   }
-  const dropOverlay = useFileDrop(main, attach)
+  const dropOverlay = useFileDrop(main, attachEvent)
   return h('div', { className: 'ag-compose' },
     dropOverlay,
     browsing && h(FilePicker, { mode: 'file', initial: project.cwd, onClose: path => {
       browse(false)
-      if (path) attach([], path)
+      if (path) attach([{ name: path.split(/[/\\]/).at(-1), path }])
       else input.current?.focus({ preventScroll: true })
     } }),
     chat?.connected && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
@@ -174,21 +184,19 @@ export function Composer({ visit, project, projects, select, settings, open, dra
       settings && button('项目设置与绑定', settings, icon('more')),
       bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · '))),
     h('div', { className: 'ag-box' },
-      hasAttachments && h('div', { className: 'ag-images fx-scroll' },
+      hasAttachments && h('div', { className: 'ag-images' },
         images.length > 0 && h(ImageAttachments, { images, remove: i => remove('images', i) }),
         files.map((attachment, i) => h(FileCard, { key: i, attachment, remove: () => remove('files', i) }))),
       h('textarea', { ref: input, rows: 2, value: text, 'aria-label': '发送消息', autoFocus: true,
         placeholder: steerable ? '补充信息或调整当前任务' : (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问',
         title: steerable ? '补充信息或调整当前任务' : '向 Agent 提问',
         onChange: e => change({ text: e.target.value }),
-        onPaste: e => {
-          if (e.clipboardData.files.length) { e.preventDefault(); attach([...e.clipboardData.files]) }
-        },
+        onPaste: attachEvent,
         onKeyDown,
       }),
       h('div', { className: 'ag-bottom' },
         h('input', { ref: picker, hidden: true, multiple: true, type: 'file',
-          onChange: e => { attach([...e.target.files]); e.target.value = '' } }),
+          onChange: e => { attachEvent(e); e.target.value = '' } }),
         h(Menu, { title: '添加内容', trigger: icon('plus', 20) },
           FilePicker && button('引用主机文件', () => browse(true), [icon('open'), '引用主机文件']),
           button('添加图片和文件', () => picker.current.click(), [icon('clip'), '添加图片和文件']),

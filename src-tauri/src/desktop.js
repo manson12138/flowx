@@ -2,6 +2,48 @@
   if (window !== window.top || location.origin !== '__FLOWX_ORIGIN__' || location.pathname !== '/') return
   const send = action => window.__TAURI_INTERNALS__.invoke('window_action', { action })
   const plugins = __FLOWX_PLUGINS__
+  // The native callback arrives just before the corresponding WebKit event.
+  // Keep the three sources separate and consume each batch only once.
+  const batches = new Map()
+  const attachments = new WeakMap()
+  function clearFiles(type) {
+    clearTimeout(batches.get(type)?.timer)
+    batches.delete(type)
+  }
+  Object.defineProperty(window, '__FLOWX_FILES__', { value(type, entries) {
+    clearFiles(type)
+    if (!entries.length) return
+    batches.set(type, { entries, timer: setTimeout(() => clearFiles(type), 1500) })
+  } })
+  window.addEventListener('dragenter', () => clearFiles('drop'), true)
+  for (const type of ['drop', 'paste', 'change']) window.addEventListener(type, event => {
+    const batch = batches.get(type)
+    if (!event.isTrusted || !batch) return
+    if (type === 'change' && event.target.type !== 'file') return
+    clearFiles(type)
+    const list = (event.dataTransfer || event.clipboardData || event.target).files
+    const files = Array.from(list || [], file => ({ file, name: file.name, size: file.size }))
+    const originals = batch.entries.map(([path, size]) => ({ path, size, name: path.slice(path.lastIndexOf('/') + 1) }))
+    // Finder may supply URLs while the DOM paste only contains display names.
+    if (type === 'paste' && !files.length) {
+      attachments.set(event, originals)
+      return
+    }
+    const key = ref => ref.size + '/' + ref.name.normalize()
+    const groups = new Map()
+    for (const ref of originals) {
+      const id = key(ref)
+      if (!groups.has(id)) groups.set(id, { paths: [], files: [] })
+      groups.get(id).paths.push(ref.path)
+    }
+    for (const ref of files) groups.get(key(ref))?.files.push(ref)
+    for (const group of groups.values()) {
+      if (group.paths.length !== group.files.length) continue
+      group.files.forEach((ref, i) => { ref.path = group.paths[i] })
+    }
+    attachments.set(event, files)
+  }, true)
+
   let decoration = Promise.resolve()
   const desktop = Object.freeze({
     plugins: Object.freeze(plugins.map(({ name, source }) => Object.freeze({
@@ -9,6 +51,7 @@
     }))),
     label: '__FLOWX_LABEL__',
     page: new URL(location.href).searchParams.get('page'),
+    filesForEvent: event => attachments.get(event),
     open({ label, page, width, height }) {
       return send({ type: 'open', label, page, width, height })
     },

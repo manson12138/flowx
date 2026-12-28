@@ -1,5 +1,5 @@
-import { createElement as h, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
+import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { api, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages } from './ui.js'
 
 // Only simplify the shell wrapper for display. Approval always shows the original request.
 const shell = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-(?:lc|c)\s+([\s\S]+)$/
@@ -37,7 +37,7 @@ function summary(item, active, plain) {
     case 'command': return ['terminal', active ? '正在运行 ' : '已运行 ', displayCommand(text)]
     case 'web': return ['web', active ? '正在搜索网页 ' : '已搜索网页 ', text]
     case 'edit': return ['new', active ? '正在编辑 ' : '已编辑 ', text, true]
-    case 'image': return ['book', active ? '正在查看图片 ' : '已查看图片 ', text]
+    case 'image': return ['image', active ? '正在查看图片 ' : '已查看图片 ', text]
     default: {
       const name = item.tool?.name ?? text
       if (name === 'cua_repl · js' || name === 'cua_repl · js_reset') {
@@ -175,12 +175,49 @@ function ToolDetails({ item }) {
     value ? [h('dt', { key }, key), h('dd', { key: key + '-value' }, value)] : []))
 }
 
-function ViewedImage({ chat, turn, item }) {
+export function ImageGroup({ items, turn, owner, history, closing }) {
   const Preview = useContext(PreviewContext)
-  const images = useMemo(() => previewImages(chat, 'viewed-image', { turn, item }, '已查看的图片', 1),
-    [chat, turn, item])
-  return h('div', { className: 'ag-tool-images' },
-    Preview ? h(Preview, { images }) : '启用「媒体预览」插件可查看图片')
+  const [collapsed, collapse] = useState(false)
+  const [missing, markMissing] = useState(null)
+  const follow = useRef(true)
+  const last = items.at(-1).id
+  const unavailable = missing === last
+  const open = !collapsed && !unavailable
+  const label = '已查看 ' + items.length + ' 张图像'
+  const paths = items.map(item => item.text).join('\n')
+  function toggle() {
+    follow.current = true
+    markMissing(null)
+    collapse(open)
+  }
+  function loaded(event) {
+    const strip = event.currentTarget
+    if (owner && follow.current && strip.contains(event.target)) {
+      strip.scrollLeft = strip.scrollWidth
+    }
+  }
+  function track(event) {
+    const strip = event.currentTarget
+    follow.current = strip.scrollWidth - strip.clientWidth - strip.scrollLeft <= 1
+  }
+  // Keep only the empty track while folding. Unmount the entire preview,
+  // including any in-flight reads and the dialog, at the start of the fold.
+  return h('div', { className: (history ? 'ag-history-group' : 'ag-activity-group') + ' ag-viewed' },
+    button(label, toggle, [
+      icon('image', 16),
+      h('span', { className: 'ag-group-label' + (owner ? ' ag-shimmer' : ''), role: owner ? 'status' : undefined }, label),
+      !unavailable && icon('down', 13),
+    ], { className: 'ag-group-toggle', 'aria-expanded': open, title: unavailable ? '无法预览，点击重试\n' + paths : paths }),
+    h('div', { className: 'ag-reveal' + (open ? ' expanded' : ''), inert: !open },
+      h('div', null, Preview ? h('div', { className: 'ag-viewed-strip', onLoad: loaded, onScroll: track,
+        onFocus: () => { follow.current = false }, onBlur: track,
+      }, open && !closing && h(Preview, {
+        images: items.map(({ id, text }, index) => ({
+          ...previewImage(turn.chat, 'viewed-image', { turn: turn.id, item: id }, '已查看的图像 ' + (index + 1)),
+          key: JSON.stringify([turn.chat, turn.id, id, text]),
+        })),
+        onUnavailable: () => markMissing(last),
+      })) : h('small', null, '启用「媒体预览」插件可查看图片'))))
 }
 
 function Panel({ item, turn, command, status }) {
@@ -189,8 +226,6 @@ function Panel({ item, turn, command, status }) {
   return h('div', { className: 'ag-panel' },
     activityType(item) === 'tool' && h(ToolDetails, { item }),
     !command && item.action && !item.detail && h('header', null, item.text),
-    activityType(item) === 'image' && item.status === 'completed' &&
-      h(ViewedImage, { chat: turn.chat, turn: turn.id, item: item.id }),
     command && h('header', null, 'Shell'),
     command && h('div', { className: 'ag-command' },
       button(full ? '收起命令' : '展开命令', () => expand(!full),

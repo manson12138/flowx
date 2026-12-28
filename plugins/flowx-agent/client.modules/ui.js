@@ -26,9 +26,9 @@ export function api(path = '', data) {
   })
 }
 
-export function previewImages(chat, resource, fields, label, count) {
-  return Array.from({ length: count }, (_, index) => ({
-    alt: label + ' ' + (index + 1),
+export function previewImage(chat, resource, fields, alt, index = 0) {
+  return {
+    alt,
     async load(signal) {
       const response = await fetch('/api/agent/chats/' + encodeURIComponent(chat) + '/' + resource, {
         method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-flowx-agent': '1' },
@@ -37,10 +37,16 @@ export function previewImages(chat, resource, fields, label, count) {
       if (!response.ok) throw Error('图片读取失败')
       return response.blob()
     },
-  }))
+  }
+}
+
+export function previewImages(chat, resource, fields, label, count) {
+  return Array.from({ length: count }, (_, index) =>
+    previewImage(chat, resource, fields, label + ' ' + (index + 1), index))
 }
 
 const paths = {
+  image: 'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm-3 12 4-4a2 2 0 0 1 3 0l3 3 2-2a2 2 0 0 1 3 0l3 3M17 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z',
   document: 'M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM13 2v6h6M8 12h7m-7 4h5',
   video: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM10 8.5v7l5-3.5Z',
   warning: 'M10.3 4.3a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3ZM12 9v4.5m0 3.5v.1',
@@ -49,6 +55,7 @@ const paths = {
   right: 'm9 5 7 7-7 7', left: 'm15 5-7 7 7 7',
   down: 'm5 9 7 7 7-7', bottom: 'M12 4v16m-7-7 7 7 7-7',
   terminal: 'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm1 5 3 3-3 3m6 0h4',
+  laptop: 'M4 16V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10M4 16h16l2 3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z',
   book: 'M12 21c-3-2-6-2-9-2V5h3m6 16c3-2 6-2 9-2V5c-4 0-7 1-9 3v13Zm0-1c-1-2-3-4-6-4V2c3 1 5 3 6 6',
   web: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-18 0h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
   tool: 'm14 6 3 3 4-4a6 6 0 0 1-7 8l-7 7a2 2 0 0 1-3-3l7-7a6 6 0 0 1 8-7Z',

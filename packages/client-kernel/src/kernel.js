@@ -722,10 +722,12 @@ class ClientKernel {
       const title = document.createElement('div')
       title.style.cssText = 'margin-bottom:5px;font:600 13px var(--fx-sans,system-ui)'
       title.textContent = 'Flowx 插件热重载失败'
+      // The shell stylesheet may itself be unavailable during a failed reload.
+      const scroll = 'overflow:auto var(--fx-overflow-y, auto);scrollbar-gutter:stable;overscroll-behavior:contain'
       const message = document.createElement('div')
-      message.style.cssText = 'max-height:40vh;overflow:auto;overscroll-behavior:contain'
+      message.style.cssText = 'max-height:40vh;' + scroll
       const status = document.createElement('div')
-      status.style.cssText = 'max-height:20vh;overflow:auto;overscroll-behavior:contain'
+      status.style.cssText = 'max-height:20vh;' + scroll
       details.append(title, message, status)
       const restart = document.createElement('button')
       restart.type = 'button'

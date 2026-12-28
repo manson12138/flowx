@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useEffectEvent, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu } from './ui.js'
 import { Sidebar, Dialog, scrollTitle } from './projects.js'
@@ -27,6 +27,7 @@ function mergeWorkflow(history, messages) {
 // history request, keeping the project list and reconnect timer alive.
 function useChatStream(id, refresh, fail, visit) {
   const [history, setHistory] = useState(null)
+  const [revision, reload] = useReducer(n => n + 1, 0)
   const [offline, disconnect] = useState(false)
   const pending = useRef()
   const snapshot = useEffectEvent(async () => {
@@ -62,7 +63,7 @@ function useChatStream(id, refresh, fail, visit) {
     if (visit.aborted) return
     snapshot()
     return () => { pending.current = null }
-  }, [id, visit])
+  }, [id, visit, revision])
   useEffect(() => {
     if (visit.aborted) return
     refresh()
@@ -87,10 +88,10 @@ function useChatStream(id, refresh, fail, visit) {
     visit.addEventListener('abort', stop, { once: true })
     return () => { visit.removeEventListener('abort', stop); stop() }
   }, [offline, visit])
-  return { history, offline }
+  return { history, offline, reload }
 }
 
-export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardView, visit }) {
+export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePicker, cardView, visit }) {
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const [data, setData] = useState(empty)
   const selection = state.selection || {}
@@ -122,7 +123,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
   // A provider may withdraw a mode. Never replace an existing choice with broader permissions.
   const mode = provider && (provider.modes.find(m => m.id === selectedMode)
     ?? (selectedMode ? { name: '选择权限' } : provider.modes[0]))
-  const { history, offline } = useChatStream(chat?.id, refresh, fail, visit)
+  const { history, offline, reload } = useChatStream(chat?.id, refresh, fail, visit)
   const turns = chat && history?.id === chat.id ? history.turns : []
   const latest = turns.at(-1)
   const running = ['queued', 'running'].includes(latest?.status)
@@ -191,7 +192,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     if (busy) return
     if (!steerable && !mode?.id) return fail('请在输入框下方重新选择权限模式')
     const initial = state.selection
-    const controller = payload.files?.some(ref => ref.file) ? new AbortController() : null
+    const controller = payload.files?.some(ref => !ref.path) ? new AbortController() : null
     wait(true)
     fail('')
     try {
@@ -225,6 +226,14 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     change({ text: text + (draft.text || '') })
     input.current?.focus()
   }
+  async function editMessage(fields) {
+    wait(true)
+    try {
+      await api('/chats/' + chat.id + '/edit-message', fields)
+      reload()
+      await refresh()
+    } finally { wait(false) }
+  }
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main', ref: main },
     h('style', null, css),
@@ -236,6 +245,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, target: selection.turn && selection, tasks: data.tasks,
+      editMessage: provider?.canEditMessages && !chat.channel && !chat.running && !busy ? editMessage : undefined,
       workflowMessages: history?.id === chat.id ? history.workflowMessages : undefined,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
         change({ text })
@@ -263,7 +273,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker, cardV
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
-    !queue && project && !disconnected && h(Composer, { key, visit, project, projects: data.projects, FilePicker,
+    !queue && project && !disconnected && h(Composer, { key, visit, project, projects: data.projects, desktop, FilePicker,
       upload: upload?.key === key ? upload?.controller : null,
       settings, select, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); select(project.id, null, id) },

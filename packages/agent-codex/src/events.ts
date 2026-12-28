@@ -3,6 +3,7 @@ import { safeText } from '@flowx/discovery/privacy'
 import type { Event, Payload } from './rpc.ts'
 import { editDetail, fileChanges } from './changes.ts'
 import { toolDetails } from './tool-details.ts'
+import { messageText } from './message-text.ts'
 import { activityLabels, publicHeadings, type GenerateLabel } from './activity-labels.ts'
 
 function tail(text?: string) {
@@ -115,6 +116,9 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
 
 export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: GenerateLabel) {
   const items = new Map<string, Item>()
+  // Deltas and textless completions refer to the original message. Never
+  // concatenate new tokens onto a filtered prefix or a formatted review.
+  const messages = new Map<string, Item>()
   const edits = new Map<string, Payload[]>()
   const readHeading = publicHeadings(sink)
   const labels = generate && activityLabels(generate, sink.signal, (id, activityLabel) => {
@@ -130,6 +134,13 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
     items.set(item.id, item)
     sink.item(item, item.tool && source ? toolDetails(source) : undefined)
   }
+  function message(item: Item, complete: boolean) {
+    messages.set(item.id, item)
+    const text = item.questions?.length ? item.text : messageText(item.text, item.phase, !complete)
+    if (!text) return
+    if (!complete && items.get(item.id)?.text === text) return
+    put({ ...item, text })
+  }
   function record(event: Event) {
     const { method, params: p } = event
     readHeading(event)
@@ -144,7 +155,7 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
     } else if (method === 'item/started' || method === 'item/completed' || method === 'item/fileChange/patchUpdated') {
       const source = method === 'item/fileChange/patchUpdated'
         ? { type: 'fileChange', id: p.itemId, changes: p.changes } : p.item
-      const previous = items.get(source.id)
+      const previous = messages.get(source.id) ?? items.get(source.id)
       const item = activity(source, mcp, previous)
       if (!item) return
       if (item.type === 'activity') {
@@ -162,14 +173,16 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
         item.questions ??= previous?.questions
         if (!item.text) item.text = previous?.text ?? ''
         if (item.phase === 'commentary' && method === 'item/completed') item.status = 'completed'
+        if (item.type === 'message') return message(item, method === 'item/completed')
       }
       if (item.text || item.type === 'activity') put(item, source)
       else items.set(item.id, item)
-    } else if (method === 'item/agentMessage/delta' || method === 'item/plan/delta') {
-      const previous = items.get(p.itemId)
-      const text = (previous?.text ?? '') + p.delta
-      put({ id: p.itemId, type: method === 'item/plan/delta' ? 'plan' : 'message', text, phase: previous?.phase,
-        questions: previous?.questions })
+    } else if (method === 'item/agentMessage/delta') {
+      const previous = messages.get(p.itemId)
+      message({ id: p.itemId, type: 'message', text: (previous?.text ?? '') + p.delta,
+        phase: previous?.phase, questions: previous?.questions }, false)
+    } else if (method === 'item/plan/delta') {
+      put({ id: p.itemId, type: 'plan', text: (items.get(p.itemId)?.text ?? '') + p.delta })
     } else if (method === 'item/commandExecution/outputDelta') {
       const item = items.get(p.itemId)
       if (item) put({ ...item, detail: tail((item.detail || '') + p.delta) })

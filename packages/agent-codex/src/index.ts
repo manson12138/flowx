@@ -6,6 +6,7 @@ import type { AppsService, Connector } from '@flowx/apps'
 import type { ChannelBinding, Model, Prompt, TurnSink } from '@flowx/agent'
 import { connect, type Connection, type Event, type Payload } from './rpc.ts'
 import { reverse, transcript } from './events.ts'
+import { messageText } from './message-text.ts'
 import { subscription } from './subscription.ts'
 import { channelHome, channelModels, channelProject, type ChannelOptions } from './channel.ts'
 import { privateServer } from './login.ts'
@@ -150,7 +151,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     const mcp = input.mcp
     const project = input.channel?.space
       ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
-    const personal = input.projectChat ? await projectThread(rpc, input.cwd, input.session) : undefined
+    const personal = input.projectChat ? await projectThread(rpc, input.cwd, input.session, input.editSession) : undefined
     const resume = personal?.resume ?? project?.resume
     const guard = full ? await commandGuard(rpc, input.cwd) : undefined
     signal.throwIfAborted()
@@ -201,6 +202,12 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     signal.throwIfAborted()
     await project?.begin(result.thread)
     signal.throwIfAborted()
+    if (input.editSession) {
+      if (!personal || !sink.reverted) throw new Error('无法确认编辑位置，已停止发送')
+      await personal.revert()
+      sink.reverted()
+      signal.throwIfAborted()
+    }
     if (!resume && input.history?.length) {
       const items = input.history.map(({ role, text }) => ({
         type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
@@ -211,7 +218,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       signal.throwIfAborted()
     }
     const { turn } = await rpc.call('turn/start', {
-      threadId, model: input.model, effort: input.effort,
+      threadId, model: input.model, effort: input.effort, turnTrigger: input.editSession ? 'edit_user_message' : undefined,
       outputSchema: metadata?.schema,
       input: userInput(input.text, input.images),
     })
@@ -396,7 +403,7 @@ export function apply(ctx: Context, raw: unknown) {
     }
   }, signal))
   ctx.agents.register({
-    id: appId, name: 'Codex', supportsMcp: true, history: 'messages', projectSessions: true,
+    id: appId, name: 'Codex', supportsMcp: true, history: 'messages', projectSessions: true, projectEdits: true, messageText,
     get requiresApp() { return ctx.apps ? appId : undefined },
     defaultChatMode: 'auto',
     modes: [

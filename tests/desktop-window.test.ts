@@ -8,6 +8,56 @@ const source = readFileSync(new URL('../src-tauri/src/desktop.js', import.meta.u
   .replace('__FLOWX_LABEL__', 'main')
   .replace('__FLOWX_PLUGINS__', '[]')
 
+test('desktop binds each native batch to a single trusted file selection, drop or paste', t => {
+  const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
+  t.after(() => window.close())
+  // JSDOM only dispatches synthetic events. Exercise the capture handlers
+  // with the same trusted input WebKit supplies.
+  const listeners = t.mock.method(window, 'addEventListener')
+  window.eval(source)
+  const read = window.__FLOWX_DESKTOP__.filesForEvent
+  const capture = (type: string, data: object, isTrusted = true) => {
+    const listener = listeners.mock.calls.find(call => call.arguments[0] === type)!.arguments[1] as Function
+    const event = { type, isTrusted, ...data }
+    listener(event)
+    return read(event)
+  }
+  const file = (name: string, content = '1') => new window.File([content], name)
+  const a = file('café.mov'), b = file('same.ts'), c = file('same.ts')
+  const wrong = file('other.pdf', 'different size')
+  const original = '/tmp/cafe\u0301.mov'
+  window.__FLOWX_FILES__('drop', [[original, 1], ['/one/same.ts', 1], ['/two/same.ts', 1], ['/tmp/other.pdf', 1]])
+  const drop = { dataTransfer: { files: [b, wrong, a, c] } }
+  assert.equal(capture('drop', drop, false), undefined)
+  const refs = capture('drop', drop)
+  assert.deepEqual(Array.from(refs, (ref: any) => ref.path), ['/one/same.ts', undefined, original, '/two/same.ts'])
+  assert.equal(refs[2].file, a)
+  assert.equal(capture('drop', drop), undefined)
+  window.__FLOWX_FILES__('drop', [[original, 1]])
+  assert.equal(capture('drop', { dataTransfer: { files: [a, file('café.mov')] } })[0].path, undefined)
+  window.__FLOWX_FILES__('drop', [[original, 1]])
+  window.dispatchEvent(new window.Event('dragenter'))
+  assert.equal(capture('drop', drop), undefined)
+
+  const change = { target: { type: 'file', files: [a, wrong] } }
+  const paste = { clipboardData: { files: [a] } }
+  window.__FLOWX_FILES__('change', [[original, 1]])
+  window.__FLOWX_FILES__('paste', [['/copy/café.mov', 1]])
+  assert.equal(capture('change', { target: { type: 'text' } }), undefined)
+  assert.equal(capture('paste', paste, false), undefined)
+  assert.equal(capture('paste', paste)[0].path, '/copy/café.mov')
+  assert.equal(capture('paste', paste), undefined)
+  const selected = capture('change', change)
+  assert.equal(selected[0].path, original)
+  assert.equal(selected[0].file, a)
+  assert.equal(selected[1].file, wrong)
+  assert.equal(selected[1].path, undefined)
+  assert.equal(capture('change', change), undefined)
+  window.__FLOWX_FILES__('paste', [['/docs/note.md', 33]])
+  const namesOnly = capture('paste', { clipboardData: { files: [] } })
+  assert.deepEqual({ ...namesOnly[0] }, { path: '/docs/note.md', name: 'note.md', size: 33 })
+})
+
 test('desktop opens external anchors once and preserves local navigation and downloads', t => {
   const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
   t.after(() => window.close())

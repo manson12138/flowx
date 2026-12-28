@@ -45,7 +45,9 @@
       animation:spin .8s linear infinite }
     @keyframes spin { to { transform:rotate(1turn) } }
     @media (prefers-reduced-motion:reduce) { #refresh[aria-busy=true]::before { animation:none } }
-    #providers { flex:1; overflow:auto; margin-top:-5px; scrollbar-width:thin }
+    #providers { flex:1; overflow:auto; margin-top:-5px; scrollbar-gutter:stable }
+    @supports not (scrollbar-gutter:stable) { #providers { overflow-y:scroll } }
+    @media (prefers-contrast:no-preference) { #providers { scrollbar-width:thin } }
     #providers > small { display:grid; place-items:center; text-align:center; height:100% }
     article + article { padding-top:10px; margin-top:10px; border-top:1px solid var(--line) }
     .provider { margin-bottom:6px; font-size:12px }

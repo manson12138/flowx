@@ -22,7 +22,7 @@ export const storageStyles = `
 .fx-storage details { margin-top:8px; font-size:13px }
 .fx-storage summary { color:var(--fx-label); cursor:pointer; width:fit-content }
 .fx-storage summary:hover { color:var(--fx-ink) }
-.fx-storage .fx-scroll { max-height:240px; margin-top:8px; overflow:auto }
+.fx-storage .fx-scroll { max-height:240px; margin-top:8px }
 .fx-storage-item { display:flex; justify-content:space-between; gap:12px; align-items:center; padding:8px; width:100%;
   background:transparent; border:0; border-radius:8px; text-align:left }
 .fx-storage-item span { flex:none; color:var(--fx-muted) }

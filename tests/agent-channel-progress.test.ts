@@ -109,6 +109,9 @@ test('Weixin and Telegram relay completed user-facing commentary, coalesce burst
   assert.equal(tg.sent.length, 0)
   record({ method: 'item/agentMessage/delta', params: { itemId: source.id, delta: text.slice(8) } })
   record({ method: 'item/completed', params: { item: { id: source.id, type: 'agentMessage' } } })
+  record({ method: 'item/completed', params: { item: {
+    ...source, id: 'browser-end', text: '::browser-complete{title="Checked weather settings"}',
+  } } })
   const comment = (id: string, text: string) => jobs.get('plugin')!.sink.item({
     type: 'message', phase: 'commentary', id, text, status: 'completed',
   })

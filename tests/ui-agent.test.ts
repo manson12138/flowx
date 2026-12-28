@@ -523,6 +523,11 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('dialog.fx-modal button')!.click()
   assert.match(find('.ag-panel footer')!.textContent!, /0 ms/)
   const computerButton = find('.ag-activity-row.active')!
+  const computerIcon = computerButton.querySelector(':scope > svg:first-child path')?.getAttribute('d')
+  assert.ok(computerIcon)
+  assert.equal(find('.ag-group-toggle > svg:first-child path')?.getAttribute('d'), computerIcon)
+  assert.equal(window.getComputedStyle(computerButton).justifyContent, 'start')
+  assert.notEqual(window.getComputedStyle(computerButton.querySelector('.ag-summary')!).marginRight, 'auto')
   computerButton.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
   computerButton.focus()
   assert.equal(window.getComputedStyle(computerButton).outlineStyle, 'none')
@@ -532,6 +537,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   computerButton.click()
   assert.match((await wait('.ag-activity:last-child .ag-tool-details')).textContent!, /cua_repl · js.*检查插件市场/)
   const script = await wait('.ag-activity:last-child pre[aria-label="调用参数"]')
+  assert.equal(window.getComputedStyle(script).scrollbarGutter, 'stable')
   script.scrollTop = 35
   assert.match(script.textContent!, /await tab.title/)
   assert.equal(find('.ag-activity:last-child pre[aria-label="返回结果"]'), null)
@@ -734,6 +740,15 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     ...updates, { ...answer, text },
   ] }, requests: [] })
   const steps = await wait('[aria-label$="查看工作过程"]')
+  // WebKit still shrinks a stable gutter on overflow if a custom track has a fixed width.
+  for (const sheet of document.styleSheets) {
+    for (const rule of sheet.cssRules) {
+      assert.doesNotMatch(rule.cssText, /::-webkit-scrollbar\s*\{[^}]*\bwidth\s*:/)
+    }
+  }
+  assert.equal(window.getComputedStyle(feed).scrollbarGutter, 'stable')
+  assert.equal(window.getComputedStyle(find('.ag-tree')!).scrollbarGutter, 'stable')
+  assert.notEqual(window.getComputedStyle(scroller).scrollbarGutter, 'stable')
   assert.equal(steps.textContent, '用时 11分钟 32秒')
   assert.equal(steps.title, '已执行 3 项操作')
   assert.ok(find('.ag-live-work') === work)
@@ -744,6 +759,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   // compact summaries untouched until their transition actually ends.
   steps.click()
   const reopening = await wait('.ag-steps + .ag-reveal.expanded')
+  assert.equal(find('.ag-messages'), feed)
+  assert.equal(window.getComputedStyle(feed).overflowY, 'auto')
   assert.notEqual(reopening, liveTrack)
   assert.ok(find('.ag-live-work') === work)
   assert.ok(reopening.querySelector('.ag-history-group'))

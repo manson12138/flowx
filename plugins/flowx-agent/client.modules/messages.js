@@ -1,23 +1,30 @@
 import { createElement as h, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { openRun, Origin } from './tasks.js'
-import { ActivityGroup } from './activity.js'
+import { ActivityGroup, ImageGroup } from './activity.js'
 import { FileChanges } from './changes.js'
 import { RichText } from './markdown.js'
-import { FileCard } from './files.js'
+import { UserMessage } from './user-message.js'
 
-// Keep each run of tools anchored to its first item as the stream grows.
-function groupActivities(turn, items, render, { owner, pending, history }) {
+function activityGroup(item) {
+  if (item?.type !== 'activity') return null
+  return !item.tool && item.action?.type === 'image' && item.status === 'completed' && !item.exitCode
+    ? ImageGroup : ActivityGroup
+}
+
+// Keep each run of tools or inspected images anchored to its first item as the stream grows.
+function groupActivities(turn, items, render, { owner, pending, history, closing }) {
   const rows = []
   for (let i = 0; i < items.length;) {
     const item = items[i++]
-    if (item.type !== 'activity') {
+    const Group = activityGroup(item)
+    if (!Group) {
       rows.push(render(item))
       continue
     }
     const group = [item]
-    while (items[i]?.type === 'activity') group.push(items[i++])
-    rows.push(h(ActivityGroup, { key: item.id, items: group, turn, pending, history,
+    while (activityGroup(items[i]) === Group) group.push(items[i++])
+    rows.push(h(Group, { key: item.id, items: group, turn, pending, history, closing,
       owner: group.includes(owner) ? owner : null }))
   }
   return rows
@@ -31,13 +38,7 @@ function elapsed(ms) {
     .filter(Boolean).join(' ')
 }
 
-function userMessage(text, images, files, key) {
-  return h('div', { key, className: key ? 'ag-user ag-followup' : 'ag-user' },
-    files?.map((attachment, i) => h(FileCard, { attachment, key: i })),
-    images?.map((src, i) => h('img', { src, key: i, alt: '附件' })), text)
-}
-
-const Message = memo(function Message({ turn, pending, task, shell, connected, restoreText, cardView, followTail }) {
+const Message = memo(function Message({ turn, edit, editor, pending, task, shell, connected, restoreText, cardView, followTail }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const [startedLive] = useState(running || turn.status === 'queued')
@@ -54,7 +55,7 @@ const Message = memo(function Message({ turn, pending, task, shell, connected, r
   const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
     : last?.phase === 'final_answer' ? '正在回复' : turn.activityTitle || '正在思考'
   function render(item) {
-    if (item.type === 'user') return userMessage(item.text, turn.input.followupImages?.[item.id], item.files, item.id)
+    if (item.type === 'user') return h(UserMessage, { key: item.id, message: item, images: turn.input.followupImages?.[item.id] })
     if (pending?.async && pending.itemId === item.id) return null
     if (item.type === 'card') {
       const View = cardView(item.card.kind)
@@ -83,9 +84,11 @@ const Message = memo(function Message({ turn, pending, task, shell, connected, r
       // its current height by the size of the new content in one frame.
       const id = items[first].id
       if (grouped) rows.push(h(Reveal, { key: 'history-' + id, open: expanded }, () =>
-        h('div', { className: 'ag-process' }, groupActivities(turn, items.slice(first, i), render, { history: true }))))
+        h('div', { className: 'ag-process' }, groupActivities(turn, items.slice(first, i), render,
+          { history: true, closing: !expanded }))))
       if (!grouped || startedLive) rows.push(h(Reveal, { key: 'work-' + id, live: !grouped, open: !grouped }, () =>
-        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render, { owner, pending }))))
+        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render,
+          { owner, pending, closing: grouped }))))
     }
     if (item) rows.push(render(item))
     start = i + 1
@@ -96,7 +99,7 @@ const Message = memo(function Message({ turn, pending, task, shell, connected, r
     turn.input.localOnly && h('small', { className: 'ag-origin' }, '本轮回复仅在 Flowx 显示'),
     turn.input.to && h('small', { className: 'ag-origin' }, '直发' + turn.input.to),
     turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
-    userMessage(turn.input.text, turn.input.images, turn.input.files),
+    h(UserMessage, { message: turn.input, images: turn.input.images, edit: edit && (() => edit(turn.id)), editor }),
     grouped && button('查看工作过程', () => toggle(!expanded),
       [Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total, icon('down', 13)],
       { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded }),
@@ -135,11 +138,16 @@ const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
       attachmentError && h('small', null, attachmentError)))
 })
 
-export const Messages = memo(function Messages({ turns, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount }) {
+export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount }) {
   const list = useRef(null)
   const visited = useRef(null)
   const [following, follow] = useState(true)
-  const running = turns.at(-1)?.status === 'running'
+  const latest = turns.at(-1)
+  const running = ['running', 'queued'].includes(latest?.status)
+  const [editing, setEditing] = useState(null)
+  const beginEdit = useCallback(id => setEditing({ id, after: latest?.id }), [latest?.id])
+  const editingIndex = editing ? turns.findIndex(turn => turn.id === editing.id) : -1
+  const lastTask = turns.findLastIndex(turn => turn.task || turn.runId)
   const followTail = useCallback(() => {
     const el = list.current
     if (following === true && el && el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight
@@ -154,7 +162,7 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
         return
       }
     }
-    if (following === false) return
+    if (following === false || editingIndex >= 0) return
     // Recheck after a manual resize. The next streamed chunk must not pull an
     // expanded block out from under the reader, even if they were at the end.
     if (typeof following === 'object') {
@@ -175,7 +183,7 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
       return () => { active = false }
     }
     followTail()
-  }, [target, turns, workflowMessages, following, pending, attachmentCount, followTail])
+  }, [target, turns, workflowMessages, following, pending, attachmentCount, followTail, editingIndex])
   const rows = []
   let next = 0
   function appendMessages(afterTurn) {
@@ -185,8 +193,18 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
     }
   }
   appendMessages(null)
-  for (const turn of turns) {
+  for (const [index, turn] of turns.entries()) {
+    const editable = !running && index > lastTask && editMessage
+    const editor = editingIndex === index ? {
+      cancel: () => setEditing(null),
+      newer: editing.after !== latest.id,
+      send: editable && (async text => {
+        await editMessage({ turn: turn.id, after: latest.id, text })
+        setEditing(current => current === editing ? null : current)
+      }),
+    } : null
     rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView,
+      edit: editable && editingIndex < 0 ? beginEdit : undefined, editor,
       followTail: turn.status === 'running' ? followTail : undefined,
       task: tasks?.find(task => task.turn === turn.id) || turn.task }))
     appendMessages(turn.id)
@@ -199,5 +217,8 @@ export const Messages = memo(function Messages({ turns, workflowMessages, pendin
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
     } }, h('div', null, rows)),
-    following === false && button('回到最新消息', () => follow(true), icon(running ? 'more' : 'bottom', 19), { className: 'ag-latest' }))
+    following === false && button('回到最新消息', () => follow(true), running
+      ? h('svg', { width: 20, height: 12, fill: 'currentColor', 'aria-hidden': true },
+        [2, 10, 18].map(cx => h('circle', { key: cx, cx, cy: 6, r: 2 })))
+      : icon('bottom', 19), { className: 'ag-latest' }))
 })

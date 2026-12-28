@@ -17,7 +17,7 @@ const css = `
 }
 .fx-media-viewer::backdrop { background:rgba(10,11,14,.87) }
 .fx-media-viewer[open] { display:grid; grid-template-rows:minmax(0,1fr) auto; gap:14px }
-.fx-media-stage { display:flex; overflow:auto; overscroll-behavior:contain; min-width:0 }
+.fx-media-stage { display:flex; overscroll-behavior:contain; min-width:0 }
 .fx-media-stage img {
   margin:auto; flex:none; display:block; max-width:100%; max-height:100%; cursor:zoom-in;
   user-select:none; -webkit-user-select:none;
@@ -93,7 +93,7 @@ function Viewer({ images, position, select, trigger, close }) {
     onCancel: e => { e.preventDefault(); close() },
     onClick: e => { if (e.target === dialog.current || e.target === stage.current) close() },
   },
-  h('div', { ref: stage, className: 'fx-media-stage' + (actual ? ' actual' : '') },
+  h('div', { ref: stage, className: 'fx-media-stage fx-scroll' + (actual ? ' actual' : '') },
     h('img', { src: image.src, alt: image.alt, draggable: false, onClick: event => {
       const rect = event.currentTarget.getBoundingClientRect()
       point.current = { x: (event.clientX - rect.x) / rect.width, y: (event.clientY - rect.y) / rect.height }
@@ -107,47 +107,61 @@ function Viewer({ images, position, select, trigger, close }) {
     control('close', '关闭预览', close))), document.body)
 }
 
-// Each entry supplies either an existing src or a load(signal) returning a Blob.
-// The thumbnails and the dialog share the same temporary URLs.
-function MediaPreview({ images, renderThumbnail }) {
-  const [loaded, update] = useState([])
-  const [active, show] = useState(null)
+// Each slot owns its request and URL. Appending to a live gallery must not
+// reopen earlier files, which may already have disappeared from disk.
+function ImageLoader({ image, index, update }) {
+  const source = image.key ?? image
   useEffect(() => {
     const controller = new AbortController()
-    const urls = new Set()
     const { signal } = controller
-    function set(index, state) {
-      if (signal.aborted) return
+    let src
+    function set(state) {
       update(previous => {
+        if (!state && !previous[index]) return previous
         const next = previous.slice()
-        next[index] = state
+        next[index] = state && { source, ...state }
         return next
       })
     }
-    async function load(image, index) {
-      set(index, null)
+    function release() {
+      if (src) URL.revokeObjectURL(src)
+      src = null
+    }
+    function failed() {
+      if (signal.aborted) return
+      release()
+      set({ retry: load })
+    }
+    async function load() {
+      set(null)
       try {
         const blob = await image.load(signal)
         if (signal.aborted) return
-        const src = URL.createObjectURL(blob)
-        urls.add(src)
-        set(index, { src, failed: () => {
-          if (urls.delete(src)) URL.revokeObjectURL(src)
-          set(index, { retry: () => load(image, index) })
-        } })
-      } catch {
-        set(index, { retry: () => load(image, index) })
-      }
+        src = URL.createObjectURL(blob)
+        set({ src, failed })
+      } catch { failed() }
     }
-    images.forEach((image, index) => { if (image.load) load(image, index) })
+    load()
     return () => {
       controller.abort()
-      for (const url of urls) URL.revokeObjectURL(url)
+      release()
+      set(null)
     }
-  }, [images])
+  }, [source, index, update])
+  return null
+}
+
+// Each entry supplies either an existing src or a load(signal) returning a Blob.
+// The thumbnails and the dialog share the same temporary URLs.
+function MediaPreview({ images, renderThumbnail, onUnavailable }) {
+  const [loaded, update] = useState([])
+  const [active, show] = useState(null)
   const sources = images.map((image, i) => ({
-    position: i, alt: image.alt || '图片 ' + (i + 1), ...(image.src ? { src: image.src } : loaded[i]),
+    position: i, alt: image.alt || '图片 ' + (i + 1),
+    ...(image.src ? { src: image.src } : loaded[i]?.source === (image.key ?? image) && loaded[i]),
   }))
+  const unavailable = sources.length > 0 && sources.every(image => image.retry)
+  useEffect(() => { if (unavailable) onUnavailable?.() }, [unavailable, onUnavailable])
   const ready = sources.filter(image => image.src)
   const thumbnails = sources.map(({ src, alt, retry, failed }, index) => h('button', {
       type: 'button', key: index, className: 'fx-media-thumb' + (retry ? ' failed' : ''),
@@ -158,6 +172,7 @@ function MediaPreview({ images, renderThumbnail }) {
       failed?.()
     } }) : retry ? '图片加载失败，点击重试' : '正在加载图片…'))
   return h('div', { className: 'fx-media-grid' },
+    images.map((image, index) => image.load && h(ImageLoader, { key: index, image, index, update })),
     renderThumbnail ? thumbnails.map(renderThumbnail) : thumbnails,
     active && sources[active.index]?.src && h(Viewer, { images: ready, position: active.index,
       select: index => show({ ...active, index }), trigger: active.trigger, close: () => show(null) }))

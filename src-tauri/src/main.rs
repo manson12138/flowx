@@ -1,4 +1,6 @@
 mod decoration;
+#[cfg(target_os = "macos")]
+mod file_input;
 mod host;
 #[cfg(target_os = "macos")]
 mod tapd;
@@ -131,6 +133,8 @@ fn open(
         .on_navigation(move |url| url.origin() == origin && url.path() == "/")
         .build()
         .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    file_input::install(&window);
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(5));
         let _ = show_initial_frame(&window);

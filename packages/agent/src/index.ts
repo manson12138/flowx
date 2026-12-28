@@ -106,6 +106,10 @@ export function apply(ctx: Context, raw: unknown) {
     if (!entry) throw new HttpError(409, 'NO_AGENT', '请启用对应的 Agent 插件')
     return entry
   }
+  function messageText(entry: Chat) {
+    const current = providers.get(entry.provider)
+    return current?.owner === entry.owner ? current.provider.messageText : undefined
+  }
   function canResume(entry: Chat) {
     if (entry.channel) return false
     const current = providers.get(entry.provider)
@@ -433,7 +437,7 @@ export function apply(ctx: Context, raw: unknown) {
     settings: store.tasks.settings(),
     providers: Array.from(providers.values(), ({ provider }) => ({
       id: provider.id, name: provider.name, modes: provider.modes, defaultChatMode: defaultChatMode(provider),
-      projectSessions: provider.projectSessions,
+      projectSessions: provider.projectSessions, canEditMessages: provider.history === 'messages',
     })),
     sources: projectSources(ctx),
     projects: store.projects(),
@@ -502,7 +506,10 @@ export function apply(ctx: Context, raw: unknown) {
     if (!Object.hasOwn(bindings, app)) invalid('请先绑定项目')
     return source(app).issue(bindings[app], string(data.id))
   })
-  ctx.server.route('GET', '/api/agent/chats/:id/summary', req => store.chatSummary(chat(req.params.id).id))
+  ctx.server.route('GET', '/api/agent/chats/:id/summary', req => {
+    const entry = chat(req.params.id)
+    return store.chatSummary(entry.id, messageText(entry))
+  })
   function toolDetails(data: Record<string, unknown>, id: string) {
     const { id: chatId } = chat(id)
     const turn = string(data.turn)
@@ -560,10 +567,16 @@ export function apply(ctx: Context, raw: unknown) {
     return imageResponse(bytes, type)
   })
   ctx.server.route('GET', '/api/agent/chats/:id', req => {
-    const { id, channel } = chat(req.params.id)
+    const entry = chat(req.params.id)
+    const { id, channel } = entry
     const job = active.get(id)
     const tasks = new Map(store.tasks.forChat(id).map(task => [task.turn, summary(task)]))
-    const turns = store.history(id).map(t => ({ ...t, ...(job && t.id === job.turn.id ? job.turn : {}), task: tasks.get(t.id) }))
+    const turns = store.history(id, messageText(entry))
+      .map(t => ({ ...t, ...(job && t.id === job.turn.id ? job.turn : {}), task: tasks.get(t.id) }))
+    if (job?.replacing) {
+      const index = turns.findIndex(turn => turn.id === job.replacing)
+      if (index >= 0) turns.splice(index, turns.length - index - 1)
+    }
     return { turns, requests: requests(job), workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
@@ -718,7 +731,7 @@ export function apply(ctx: Context, raw: unknown) {
       const current = entry.project ? project(entry.project) : undefined
       if (current && origin?.issue) checkBinding(current, origin.issue)
       const bindings = Object.entries(current?.bindings ?? {}).map(([app, p]) => ({ app, key: p.key }))
-      if (agent.history === 'messages' && !input.session) input.history = store.messages(entry.id)
+      if (agent.history === 'messages' && !input.session) input.history = store.messages(entry.id, agent.messageText)
       let text = filePrompt(input.text, options.files)
       if (message?.loadImages) {
         try {
@@ -828,14 +841,33 @@ export function apply(ctx: Context, raw: unknown) {
     const cwd = value?.cwd ?? join(directory(dataDir), 'agent-workspaces', entry.id)
     if (!value) mkdirSync(cwd, { recursive: true })
     if (directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
-    if (existing?.mode !== mode) grants.delete(entry.id)
+    if (options.edit || existing?.mode !== mode) grants.delete(entry.id)
     return run(entry, agent, { ...options, origin }, {
       projectChat: projectChat || undefined,
-      session: projectChat || agent.history !== 'messages' ? existing?.session ?? undefined : undefined,
+      editSession: options.edit?.session,
+      session: (!options.edit || options.edit.session) && (projectChat || agent.history !== 'messages') ? existing?.session ?? undefined : undefined,
       cwd, text, images, mode, policy: permission.policy,
       model: entry.model, effort: entry.effort,
     })
   }
+
+  post('/chats/:id/edit-message', (data, id) => {
+    const entry = chat(id)
+    idle(id)
+    const agent = provider(entry.provider).provider
+    if (entry.channel || agent.history !== 'messages' || store.tasks.latest(id)?.worktree) {
+      invalid('此对话不支持编辑消息')
+    }
+    if (store.latestTurn(id) !== string(data.after)) throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查后重新发送')
+    const target = string(data.turn)
+    const { input: original, session } = store.editInput(id, target)
+    const edit = { turn: target, session: agent.projectEdits && entry.session && session || undefined }
+    return attachments.submit(original.files, files => {
+      const { turn } = start({ chat: id, project: entry.project, provider: entry.provider, mode: entry.mode,
+        model: entry.model, effort: entry.effort, text: data.text, images: original.images }, { edit, files })
+      return { chat: id, turn: turn.id }
+    })
+  })
 
   post('/turns', data => {
     if (data.after !== undefined && store.latestTurn(string(data.chat)) !== string(data.after)) {

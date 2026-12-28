@@ -20,13 +20,19 @@ function matches(thread: Payload, cwd: string) {
 
 // A native thread is also visible to other Codex clients. Never pick one by
 // directory, title or recency, or append to a thread that has changed owners.
-export async function projectThread(rpc: Connection, cwd: string, session?: string) {
+export async function projectThread(rpc: Connection, cwd: string, session?: string, editSession?: string) {
   const changed = 'Codex 线程已变化或不可用，请核对账号和项目，或新建聊天'
-  let saved: { threadId: string; turnId: string } | undefined
-  if (session) {
+  function position(session: string) {
+    let saved: { threadId: string; turnId: string }
     try { saved = JSON.parse(session) } catch { throw new Error(changed) }
     if (!saved || typeof saved.threadId !== 'string' || !saved.threadId ||
         typeof saved.turnId !== 'string' || !saved.turnId) throw new Error(changed)
+    return saved
+  }
+  const saved = session && position(session)
+  const edit = editSession && position(editSession)
+  if (edit && (!saved || edit.threadId !== saved.threadId)) throw new Error(changed)
+  if (saved) {
     const { threadId } = saved
     const { data } = await rpc.call('thread/list', {
       cwd, includedThreadIds: [threadId], currentAccountOnly: true, archived: false,
@@ -36,7 +42,13 @@ export async function projectThread(rpc: Connection, cwd: string, session?: stri
     if (!thread || !matches(thread, cwd)) throw new Error(changed)
   }
   return {
-    resume: saved?.threadId,
+    resume: saved && saved.threadId,
+    async revert() {
+      if (!edit) throw new Error(changed)
+      const { thread } = await rpc.call('thread/revert', { threadId: edit.threadId, beforeTurnId: edit.turnId })
+        .catch(() => { throw new Error('Codex 未确认消息回退，已停止发送，请检查原对话') })
+      if (thread?.id !== edit.threadId || !matches(thread, cwd)) throw new Error(changed)
+    },
     verify(result: Payload) {
       const thread = result.thread
       if (!matches(thread, cwd)) throw new Error('Codex 未确认项目的持久线程，已停止发送')

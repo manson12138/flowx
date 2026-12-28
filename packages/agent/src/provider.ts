@@ -52,6 +52,8 @@ export interface Prompt {
   /** Set by the host for both local and incoming turns on a communication channel. */
   channel?: ChannelBinding
   session?: string
+  /** Host-owned position before which to revert the current project thread. */
+  editSession?: string
   /** Completed messages from this Flowx chat only. Never accepted from HTTP or graph inputs. */
   history?: HistoryMessage[]
   model?: string
@@ -96,6 +98,8 @@ export interface FileChange {
 export interface Item {
   id: string
   type: 'message' | 'user' | 'activity' | 'plan' | 'card'
+  /** Host timestamp in milliseconds for a user follow-up. */
+  sentAt?: number
   /** Local file references on an acknowledged user follow-up. */
   files?: Attachment[]
   /** Non-blocking questions on an assistant message. Secret fields must use ask(). */
@@ -171,6 +175,8 @@ export interface TurnSink {
   /** Display-only changes for this turn. A new snapshot replaces the previous one. */
   changes?(files: FileChange[]): void
   session(id: string): void
+  /** Confirm the native revert before submitting the new user input. */
+  reverted?(): void
   item(item: Item, details?: ToolDetails): void
   ask(request: Approval, signal: AbortSignal): Promise<Answer>
 }
@@ -184,8 +190,12 @@ export interface AgentProvider {
   supportsTools?: boolean
   /** Restore context from Flowx messages instead of a provider session handle. */
   history?: 'messages'
+  /** Same display rules on replay as during streaming. May omit control-only messages. */
+  messageText?(text: string, phase?: Item['phase']): string
   /** Keep a native handle for project chats. Other turns still use message history. */
   projectSessions?: boolean
+  /** Supports editing a project turn by its saved native session. */
+  projectEdits?: boolean
   canResume?(session: string): boolean
   /** New project chats and linked private chats. Workflow calls default to the first mode. */
   defaultChatMode?: string

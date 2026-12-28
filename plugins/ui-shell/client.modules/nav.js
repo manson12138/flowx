@@ -79,7 +79,7 @@ export function installNavTabs(list, size, gap, select, onReorder) {
       panel.remove()
     } else {
       if (!panel.isConnected) list.append(more, panel)
-      panel.style.setProperty('--fx-overflow-columns', Math.min(order.length - visibleCount, 4))
+      panel.style.setProperty('--fx-overflow-columns', Math.min(order.length - visibleCount, columns, 4))
     }
     for (let i = 0; i < order.length; i++) {
       const parent = i < visibleCount ? list : panel

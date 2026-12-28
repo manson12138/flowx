@@ -24,7 +24,7 @@ const css = `
 }
 .fx-update progress { display:block; width:100%; accent-color:#2363d2; margin-top:12px }
 .fx-update p.fx-update-notes {
-  white-space:pre-wrap; overflow-wrap:anywhere; max-height:30vh; overflow:auto;
+  white-space:pre-wrap; overflow-wrap:anywhere; max-height:30vh;
   font-size:13px; padding:12px; margin-top:16px; border-radius:9px; background:var(--fx-panel-2);
 }
 .fx-update .fx-update-issue { color:var(--fx-red) }
@@ -143,7 +143,7 @@ function details() {
   const progress = el('progress')
   progress.max = 100
   progress.setAttribute('aria-label', '下载进度')
-  const notes = el('p', 'fx-update-notes')
+  const notes = el('p', 'fx-update-notes fx-scroll')
   return {
     title, message, progress, notes,
     update(state, info) {

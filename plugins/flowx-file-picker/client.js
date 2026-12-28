@@ -18,7 +18,7 @@ const css = `
 .fx-file-picker form button { padding:7px }
 .fx-file-picker input[type=text] { flex:1; min-width:0; background:var(--fx-input); border:1px solid var(--fx-border-strong);
   padding:8px; border-radius:9px; font:13px var(--fx-mono) }
-.fx-picker-list { overflow:auto; height:min(340px,48dvh); min-height:60px; border-block:1px solid var(--fx-border); padding:6px 0 }
+.fx-picker-list { height:min(340px,48dvh); min-height:60px; border-block:1px solid var(--fx-border); padding:6px 0 }
 .fx-picker-list button,.fx-picker-list .fx-picker-file { width:100%; text-align:left; gap:9px }
 .fx-picker-list .fx-picker-file { display:flex; align-items:center; padding:7px 10px; color:var(--fx-label) }
 .fx-picker-list button[aria-pressed=true] { background:var(--fx-tint) }
@@ -102,7 +102,7 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse 
     h('style', null, css),
     h('header', null, h('strong', null, title),
       h('button', { 'aria-label': '关闭选择器', onClick: cancel }, icon('close'))),
-    note && h('div', { style: { color: 'var(--fx-muted)', overflowWrap: 'anywhere', maxHeight: '16vh', overflow: 'auto' } }, note),
+    note && h('div', { className: 'fx-scroll', style: { color: 'var(--fx-muted)', overflowWrap: 'anywhere', maxHeight: '16vh' } }, note),
     h('form', { onSubmit: e => { e.preventDefault(); e.stopPropagation(); navigate(path) } },
       h('button', { type: 'button', title: '主目录', 'aria-label': '主目录', onClick: () => navigate() }, icon('home')),
       h('button', { type: 'button', title: '上一级', 'aria-label': '上一级', disabled: !list?.parent,

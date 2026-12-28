@@ -4,6 +4,10 @@ const SVG_NS = 'http://www.w3.org/2000/svg'
 // Sidebar rows supply label/value pairs lazily. The shell owns the single tooltip.
 export const titleDetails = new WeakMap()
 
+// Keep horizontal overflow automatic. The shell supplies the vertical fallback
+// for WebKit versions without scrollbar-gutter.
+export const scrollPane = 'overflow: auto var(--fx-overflow-y, auto); scrollbar-gutter: stable;'
+
 // Custom properties accept unknown functions, even when substituting them would
 // invalidate the whole declaration. Keep light-dark() behind a color feature test.
 export function themePalette(colors, scope = ':root') {

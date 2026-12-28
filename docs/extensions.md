@@ -117,6 +117,8 @@ export function apply(ctx) {
 
 焦点提示复用工作台样式。点击、触摸和弹窗自动聚焦时不要用 `:focus` 或 `:focus-within` 添加描边、高亮边框或阴影。复合控件需要自定义键盘提示时，结合 `:root[data-fx-keyboard]` 和 `:focus-visible`，保留键盘访问和原有焦点。
 
+给纵向滚动容器加 `fx-scroll` 类，再按需设置高度或最大高度。已有独立选择器的组件也可从 `@flowx/client-modules/ui` 导入 `scrollPane`，把它插入 CSS 声明块。两者都处理溢出和滚动条留位，无需再写 `overflow`。纯横向列表只设置自己的横向滚动规则。
+
 单文件与多文件入口均使用已经发布的模块快照。磁盘改动经刷新发布后才对客户端可见。多文件入口 `client.js` 可以相对导入 `./client.modules/` 下的普通 `.js` 文件。宿主将文件路径和内容一起计算版本，忽略隐藏项、符号链接和 `node_modules`。其他依赖应打包进插件。客户端清单通过 `/flowx/client-events` 推送，刷新和回退规则见[浏览器内核](kernel.md#浏览器内核与热更新)。
 
 ### 一级页面的缓存与生命周期
@@ -160,7 +162,9 @@ const images = [{ src: imageUrl, alt: '操作截图' }]
 return Preview ? createElement(Preview, { images }) : '请启用媒体预览插件'
 ```
 
-可传入 `renderThumbnail(button, index)`，用容器包住原缩略图按钮，添加并列的移除按钮等控件。组件挂载时加载图片，缩略图和预览窗口共用原图。替换数组或卸载组件时中止读取并释放组件创建的临时地址。调用方传入的 `src` 由调用方管理。缓存页面离开前可卸载预览，另挂一组只含 `alt` 的等高占位，便于返回时恢复滚动位置。可选依赖可监听 `modules-changed` 重新获取组件，参见 [Agent 页面](../plugins/flowx-agent/client.js)。
+可传入 `renderThumbnail(button, index)`，用容器包住原缩略图按钮，添加并列的移除按钮等控件。所有异步图片都加载失败时可用 `onUnavailable()` 收起空组。组件挂载时加载图片，缩略图和预览窗口共用原图。
+
+在原位置保留同一图片对象，或给异步图片指定稳定的 `key`，即可在追加图片时复用已加载的预览。来源改变时需更换 `key`。移除、更换图片或卸载组件时中止相应读取并释放组件创建的临时地址。调用方传入的 `src` 由调用方管理。缓存页面离开前可卸载预览，另挂一组只含 `alt` 的等高占位，便于返回时恢复滚动位置。可选依赖可监听 `modules-changed` 重新获取组件，参见 [Agent 页面](../plugins/flowx-agent/client.js)。
 
 ## 主机文件选择器
 
@@ -186,6 +190,7 @@ async function openSettings(ctx) {
 ```
 
 - `desktop.label` 是当前窗口标识，主窗口为 `main`。`open` 要求提供唯一的 `label`，同名窗口已存在时将其聚焦。`page` 是可选的已注册页面 ID，只能打开当前工作台内的页面。窗口标识和页面 ID 均以字母或数字开头，允许英文字母、数字、下划线和连字符，最长 80 个字符。页面 ID 还可包含点。
+- `desktop.filesForEvent(event)` 接收原生 `change`、`drop` 或 `paste` 事件，返回本次选择、拖入或粘贴的文件数组。每项包含 `name`、`size`，有本地路径时提供 `path`，有浏览器文件对象时提供 `file`。未收到原生文件信息时返回 `undefined`，页面可沿用 DOM 的文件列表。React 组件传入 `event.nativeEvent`。
 - `open` 的 `width` 和 `height` 用于首次打开。再次打开同名窗口时，桌面版优先恢复上次保存的尺寸和位置。需要主动调整已打开的窗口时，调用 `resize`。
 - `close('main')` 与主窗口关闭按钮均将主窗口最小化。`focus('main')` 可恢复窗口。其他工作台窗口的 `close` 会关闭对应窗口。
 - `restart()` 重启整个桌面应用及其托管的主机，影响所有窗口。只在用户明确点击重启后调用。

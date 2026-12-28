@@ -1,8 +1,10 @@
+import { scrollPane } from '@flowx/client-modules/ui'
+
 export const styles = `
 .fx-market:has(.fx-post:not([hidden])) > :not(style,header,.fx-market-tabs,.fx-post),
 .fx-market:has(.fx-post:not([hidden])) [data-action=update-all] { display: none; }
 .fx-post { overflow-wrap: anywhere; font-size: 14px; }
-.fx-post-message { position: sticky; top: 0; z-index: 1; background: var(--fx-bg); height: 2.7em; overflow: auto; color: var(--fx-green); overflow-anchor: none; font-size: 13px; }
+.fx-post-message { position: sticky; top: 0; z-index: 1; background: var(--fx-bg); height: 2.7em; ${scrollPane} color: var(--fx-green); overflow-anchor: none; font-size: 13px; }
 .fx-post-message.error { color: var(--fx-red); }
 .fx-post .fx-plugin-actions { flex-wrap: wrap; }
 .fx-post article {
@@ -11,7 +13,7 @@ export const styles = `
 }
 .fx-post article > div:first-child { flex: 1 1 170px; min-width: 0; }
 .fx-post p, .fx-post small { margin: 4px 0; color: var(--fx-muted); line-height: 1.55; }
-.fx-post-list small { display: block; height: 2.9em; overflow: auto; overflow-anchor: none; }
+.fx-post-list small { display: block; height: 2.9em; ${scrollPane} overflow-anchor: none; }
 .fx-post-list [data-status=published] p { color: var(--fx-green); }
 .fx-post-list :is([data-status=failed],[data-status=changes],[data-status=conflict]) p { color: var(--fx-red); }
 .fx-post-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
@@ -21,8 +23,8 @@ export const styles = `
 .fx-post .fx-plugin-input { display: block; width: 100%; box-sizing: border-box; min-height: 38px; }
 .fx-post textarea.fx-plugin-input { height: auto; resize: vertical; }
 .fx-post input[type=file] { display: block; max-width: 100%; margin: 16px 0; }
-.fx-post pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: var(--fx-panel-2); padding: 12px; border-radius: 10px; }
-.fx-review-files { max-height: 38vh; overflow: auto; overflow-anchor: none; padding-inline-start: 12px; }
+.fx-post pre { white-space: pre-wrap; max-height: 240px; ${scrollPane} background: var(--fx-panel-2); padding: 12px; border-radius: 10px; }
+.fx-review-files { max-height: 38vh; ${scrollPane} overflow-anchor: none; padding-inline-start: 12px; }
 .fx-review-files summary { padding-block: 5px; font-size: 13px; }
 .fx-post summary { cursor: pointer; }
 .fx-market [hidden], .fx-post input[hidden] { display: none !important; }
@@ -58,7 +60,7 @@ export const styles = `
 }
 .fx-market-clear svg { transform: rotate(45deg); border-radius: 50%; color: var(--fx-bg); background: var(--fx-muted); }
 .fx-market-clear:hover svg { background: var(--fx-ink); }
-.fx-market-types { flex: 1 1 auto; gap: 4px; max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+.fx-market-types { flex: 1 1 auto; gap: 4px; max-width: 100%; overflow-x: auto; }
 .fx-market-types button { flex: none; padding: 5px 10px; border-radius: 20px; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .fx-market-types button[aria-pressed=true] { background: var(--fx-ink); color: var(--fx-inverse); }
 .fx-market-types button:focus-visible { outline-offset: -2px; }
@@ -154,7 +156,7 @@ export const styles = `
 .fx-market-dot { width: 7px; height: 7px; flex: none; background: #0a84ff; border-radius: 50%; }
 .fx-market-version { color: var(--fx-muted); font-size: 11px; font-weight: 400; height: 17px; margin-top: 1px; }
 .fx-market-panel {
-  position: absolute; z-index: 2; top: 100%; overflow: auto; overscroll-behavior: contain; overflow-anchor: none;
+  position: absolute; z-index: 2; top: 100%; ${scrollPane} overscroll-behavior: contain; overflow-anchor: none;
   padding: 15px; background: var(--fx-card); border: 1px solid var(--fx-border); border-radius: 16px;
   box-shadow: 0 8px 32px var(--fx-shadow-deep);
 }

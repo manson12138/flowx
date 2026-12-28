@@ -34,7 +34,7 @@ const CSS = `
 .fx-explorer-more { margin: 14px auto; }
 .fx-explorer-pages { display: flex; align-items: center; justify-content: center; gap: 14px;
   margin: 16px 0; font-size: 12px; color: var(--fx-muted); }
-.fx-explorer .fx-explorer-detail { width: min(640px, 92vw); max-height: 82vh; overflow: auto; overflow-wrap: anywhere; }
+.fx-explorer .fx-explorer-detail { width: min(640px, 92vw); max-height: 82vh; overflow-wrap: anywhere; }
 .fx-explorer-detail .fx-explorer-head { margin-bottom: 16px; }
 .fx-explorer-description { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--fx-border);
   white-space: pre-wrap; line-height: 1.7; }
@@ -196,7 +196,7 @@ export function explorer({ app, space, el, button, icon, post, authorize, issue,
     load('local')
   }
   function showTasks(row) {
-    const pane = el('dialog', 'fx-explorer-detail')
+    const pane = el('dialog', 'fx-explorer-detail fx-scroll')
     disposeTasks?.()
     detail?.remove()
     detail = pane
@@ -214,7 +214,7 @@ export function explorer({ app, space, el, button, icon, post, authorize, issue,
     pane.showModal()
   }
   async function showIssue(row) {
-    const pane = el('dialog', 'fx-explorer-detail')
+    const pane = el('dialog', 'fx-explorer-detail fx-scroll')
     disposeTasks?.()
     disposeTasks = undefined
     detail?.remove()

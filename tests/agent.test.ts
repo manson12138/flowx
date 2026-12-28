@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, globSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, globSync, mkdirSync, readFileSync, realpathSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -54,6 +54,23 @@ async function waitForExit(binary: string, pid: number) {
 }
 
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
+
+test('Agent accepts an original video above the upload limit without creating a copy', async t => {
+  const h = await startExampleHost(options())
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const path = join(makeTempDir(), '演示.mov')
+  writeFileSync(path, '')
+  truncateSync(path, 2 * 1024 ** 3)
+  const body = { ...prompt, project, files: [{ path }], text: '' }
+  const { chat } = await json(h, '/turns', body)
+  const { turns: [first] } = await until(h, chat, s => s.turns[0].status === 'completed')
+  assert.deepEqual(first.input.files, [{ name: '演示.mov', size: 2 * 1024 ** 3, path }])
+  assert.ok(first.items.at(-1).text.includes('## 演示.mov: ' + path))
+  unlinkSync(path)
+  assert.equal((await api(h, '/turns', body)).status, 400)
+  assert.ok(!existsSync(join(h.dataDir, 'agent-attachments')))
+})
 
 test('Agent streams files to the host and sends Codex only their paths on start and steer', async t => {
   const config = options()
@@ -154,6 +171,82 @@ test('Codex uses native names or isolated structured titles without changing the
     assert.deepEqual(turns[0].items.map((i: Item) => i.text), ['new ' + text])
     assert.equal(db.prepare('SELECT title FROM agent_chats WHERE id=?').get(chat)!.title, text.includes('无效') ? '' : title)
   }
+})
+
+test('Editing a project message replaces only its suffix and resumes from the retained context after restart', async t => {
+  const config = options()
+  let h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const { chat, turn: first } = await json(h, '/turns', { ...prompt, project, text: 'first' })
+  const path = '/chats/' + chat
+  const completed = (id: string) => until(h, chat, s => s.turns.at(-1).id === id && s.turns.at(-1).status === 'completed')
+  const sentAt = (await completed(first)).turns[0].input.sentAt
+  assert.ok(Number.isFinite(sentAt))
+  const native = () => JSON.parse(String(openFlowxDatabase(h.dataDir)
+    .prepare('SELECT session FROM agent_chats WHERE id=?').get(chat)!.session)).threadId
+  const thread = native()
+  const send = async (text: string) => (await json(h, '/turns', { ...prompt, project, chat, text })).turn
+  const second = await send('old')
+  await completed(second)
+  const latest = await send('wait')
+  const edit = (turn: string, after: string, text = 'show-history') => api(h, path + '/edit-message', { turn, after, text })
+  assert.equal((await edit(second, latest)).status, 409)
+  await until(h, chat, s => s.turns.at(-1).steerable)
+  await json(h, path + '/steer', { turn: latest, text: '继续' })
+  await completed(latest)
+  assert.equal((await edit(second, second)).status, 409)
+  assert.equal((await edit('missing', latest)).status, 409)
+  assert.equal((await edit(second, latest, '  ')).status, 400)
+  assert.equal((await json(h, path)).turns.length, 3)
+  const result = await edit(second, latest)
+  assert.equal(result.status, 200)
+  const { turn } = await result.json()
+  const { turns } = await completed(turn)
+  assert.equal(native(), thread)
+  assert.deepEqual(turns.map((t: any) => t.id), [first, turn])
+  assert.deepEqual(JSON.parse(turns[1].items.at(-1).text), [['user', 'first'], ['assistant', 'new first']])
+  assert.equal((await edit(second, turn)).status, 409)
+  assert.equal((await json(h, path + '/summary')).messageCount, 4)
+  await h.host.stop()
+  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  const saved = await completed(await send('show-history'))
+  assert.equal(saved.turns[0].input.sentAt, sentAt)
+  assert.equal(saved.turns.length, 3)
+  assert.deepEqual(JSON.parse(saved.turns[2].items.at(-1).text).map(([role, text]: string[]) => role === 'user' && text)
+    .filter(Boolean), ['first', 'show-history'])
+  const reset = await edit(first, saved.turns[2].id)
+  const replaced = await completed((await reset.json()).turn)
+  assert.equal(replaced.turns.length, 1)
+  assert.equal(replaced.turns[0].items.at(-1).text, '[]')
+  assert.equal(native(), thread)
+})
+
+test('Agent message edits keep original attachments and preserve history when the native revert fails', async t => {
+  const config = options()
+  const h = await hostFor(t, config)
+  const project = (await json(h)).projects[0].id
+  const file = join(h.dir, 'test.md')
+  writeFileSync(file, 'unchanged')
+  const images = ['data:image/png;base64,' + png]
+  const { chat, turn } = await json(h, '/turns', { ...prompt, project, text: 'before', files: [{ path: file }], images })
+  const path = '/chats/' + chat
+  const original = (await until(h, chat, s => s.turns[0].status === 'completed')).turns[0]
+  const flag = config.plugins['flowx-agent-codex'].binary + '.revert-failed'
+  writeFileSync(flag, '')
+  const edit = (after: string) => json(h, path + '/edit-message', { turn, after, text: 'after', images: [], files: [] })
+  const failed = await edit(turn)
+  const snapshot = await until(h, chat, s => s.turns.at(-1).status === 'failed')
+  assert.equal(snapshot.turns[0].id, turn)
+  assert.match(snapshot.turns[1].error, /未确认消息回退/)
+  unlinkSync(flag)
+  const replacement = await edit(failed.turn)
+  const saved = await until(h, chat, s => s.turns[0].id === replacement.turn && s.turns[0].status === 'completed')
+  assert.equal(saved.turns.length, 1)
+  assert.equal(saved.turns[0].input.text, 'after')
+  assert.deepEqual(saved.turns[0].input.images, images)
+  assert.deepEqual(saved.turns[0].input.files, original.input.files)
+  assert.equal(readFileSync(file, 'utf8'), 'unchanged')
 })
 
 test('Codex async questions accept text in the same turn and preserve user roles without echoing or replaying requests', async t => {
@@ -275,6 +368,7 @@ test('Codex accepts text, images or both in the active turn and records only ack
   assert.equal((await send({ images: [url] })).status, 200)
   const live = await until(h, chat, s => s.turns[0].items.length === 6)
   const [, , a, answer, b, second] = live.turns[0].items
+  assert.ok(live.turns[0].input.sentAt <= a.sentAt && a.sentAt <= b.sentAt)
   assert.deepEqual([a.type, a.text, b.type, b.text], ['user', '看这个', 'user', ''])
   assert.deepEqual(JSON.parse(answer.text), [{ type: 'text', text: '看这个', text_elements: [] },
     ...images.map(url => ({ type: 'image', url }))])
@@ -290,6 +384,7 @@ test('Codex accepts text, images or both in the active turn and records only ack
   const saved = await json(h, path)
   assert.equal(saved.turns.length, 1)
   assert.deepEqual(saved.turns[0].input.followupImages, live.turns[0].input.followupImages)
+  assert.equal(saved.turns[0].items[2].sentAt, a.sentAt)
   writeFileSync(config.plugins['flowx-agent-codex'].binary + '.text-only', '')
   const next = await json(h, '/turns', { ...prompt, project, chat, text: 'wait' })
   await until(h, chat, s => s.turns[1]?.steerable)

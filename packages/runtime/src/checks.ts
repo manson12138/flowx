@@ -144,7 +144,7 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
       if (dependency) issues.push({ nodeId, kind: 'local', message: dependency })
       const errors = checkInput(node, config, dynamic, locale)
       for (const [field, message] of errors) issues.push({ nodeId, kind: 'input', field, message })
-      const message = node.checkConfig?.(structuredClone(config), dynamic)
+      const message = node.checkConfig?.(structuredClone(config), dynamic, { definitionId: definition.id, nodeId })
       if (message !== undefined && typeof message !== 'string') throw new TypeError()
       if (message) issues.push({ nodeId, kind: 'local', message })
     } catch {

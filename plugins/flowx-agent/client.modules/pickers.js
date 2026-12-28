@@ -105,7 +105,7 @@ const accessScopes = [
   ['web', '网络和应用', '访问网络、发送数据、调用应用和插件'],
 ]
 
-function ModeConfirmation({ option, channel, running, trigger, close, change }) {
+export function ModeConfirmation({ option, channel, workflow, running, trigger, close, change }) {
   const full = option.policy === 'full-access'
   const [accepted, accept] = useState(false)
   const ref = useRef(null)
@@ -121,7 +121,6 @@ function ModeConfirmation({ option, channel, running, trigger, close, change }) 
   function enable() {
     if (full && !accepted) return
     change({ mode: option.id, confirmed: true })
-    close()
   }
   const scope = channel && h('p', null, '授权也适用于从' + channel + '私聊发来的任务。请确认只有你能使用该账号。')
   const props = { ref, className: 'ag-dialog', 'aria-labelledby': id, onCancel: close }
@@ -135,6 +134,8 @@ function ModeConfirmation({ option, channel, running, trigger, close, change }) 
       h('p', { id: id + '-intro' }, '启用后，Flowx 可以在这台电脑上直接执行以下操作，无需逐次确认。'),
       running && h('p', { className: 'ag-access-next' }, '当前任务的权限保持不变，完全访问从下一轮生效。'),
       scope,
+      workflow && h('p', { className: 'ag-access-next' },
+        '「' + workflow.title + '」中的「' + workflow.node + '」以后每次运行都将免审批，包括自动触发。仍会拦截已知的极高风险命令。'),
       h('ul', null, accessScopes.map(([symbol, title, description]) =>
         h('li', { key: symbol }, icon(symbol, 22), h('div', null, h('strong', null, title), h('span', null, description))))),
       h('p', { className: 'ag-access-risk' }, '这些操作可能导致数据丢失或泄露。请仅在信任任务内容时启用。'),
@@ -162,5 +163,5 @@ export function ModePicker({ mode, provider, change, channel, running, runningMo
         h('span', null, m.name, m.hint && h('small', null, m.hint)), m.id === mode.id && icon('check', 15)],
       { key: m.id, 'aria-pressed': m.id === mode.id }))),
     pending && h(ModeConfirmation, { option: pending, channel, running: running || !!current,
-      trigger, change, close: () => confirm(null) }))
+      trigger, change: value => { change(value); confirm(null) }, close: () => confirm(null) }))
 }

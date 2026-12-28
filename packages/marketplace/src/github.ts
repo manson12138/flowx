@@ -167,7 +167,7 @@ export async function publish(gh: GitHubSession, row: Submission, proposal: Prop
   const current = (await gh.request(git + '/ref' + ref, undefined, undefined, true))?.object.sha
   if (current && current === row.pendingHead) row.head = current
   if (current !== row.head || (existing && existing.head.sha !== current)) stale('投稿分支已被其他人修改，请在 GitHub 核对，Flowx 不会强制覆盖')
-  mark(row.delist ? '正在提交下架申请' : '正在提交插件文件和独立条目')
+  mark(row.delist ? '正在提交下架申请' : '正在上架插件文件和独立条目')
   const tree: object[] = [{ path: listingPath(row.name), type: 'blob', mode: '100644',
     ...('archive' in proposal ? { sha: null } : { content: JSON.stringify(proposal.entry) + '\n' }) }]
   if ('archive' in proposal) {

@@ -3,7 +3,8 @@ import type { AgentChannel, Answer, Approval, ChannelMessage } from './provider.
 
 export type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: string; async?: boolean }
 
-interface Prompt {
+export interface ChannelPrompt {
+  workflow?: string
   turn: string
   request: Request
   reply?(answer: Answer): void | Promise<void>
@@ -11,10 +12,11 @@ interface Prompt {
 }
 
 const once = '允许此次'
+const reject = '拒绝此次'
 const session = '允许此次对话'
 const auto = '帮我审批'
 
-function describe({ request, autoReview }: Prompt, index: number) {
+function describe({ request, autoReview, workflow }: ChannelPrompt, index: number) {
   const { questions, title, reason, summary, detail, sessionHint } = request
   if (questions?.length) {
     if (questions.some(q => q.secret)) return '此提问含私密输入，请在 Flowx 中回答。请勿在聊天中发送凭据。'
@@ -26,21 +28,25 @@ function describe({ request, autoReview }: Prompt, index: number) {
   }
   const actions = [
     request.once !== false && '「' + once + '」',
+    '「' + reject + '」',
     sessionHint && '「' + session + '」' + sessionHint,
-    autoReview && '「' + auto + '」交由当前 Agent 审核。当前请求仍需单独允许',
+    autoReview && '「' + auto + '」' + (workflow ? '仅本次节点调用的后续操作' : '') + '交由当前 Agent 审核。当前请求仍需单独允许或拒绝',
   ].filter(Boolean)
   // Unstructured tool payloads stay local. Prefer the provider's readable permission summary.
   const command = request.kind === 'command' || request.kind === 'network'
   const info = safeText(request.channelDetail ?? summary ?? (command ? detail : ''))
-  return ['需要确认 · ' + title, reason, info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
-    actions.length ? '请单独回复\n' + actions.join('\n') : '请在 Flowx 中处理。'].filter(Boolean).join('\n')
+  return [workflow, '需要确认 · ' + title, reason, info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
+    '请单独回复\n' + actions.join('\n')].filter(Boolean).join('\n')
 }
 
 // A private chat has no request IDs in plain-text replies. Expose only the
 // front request and bind each answer to the prompt actually sent to this peer.
 export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
   record: (message: string, turn?: string, request?: string) => void, followup: (message: ChannelMessage) => void) {
-  let current: Prompt | undefined
+  // Keep the private conversation and every workflow turn in separate slots.
+  // Only the front slot can receive unquoted replies.
+  const queue = new Map<string, ChannelPrompt>()
+  let current: ChannelPrompt | undefined
   let answers: string[] = []
   let shownAt = 0
   let messageIds: string[] = []
@@ -50,7 +56,7 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
   function hint(text: string) {
     void send(text, signal).catch(() => {})
   }
-  function show(prompt: Prompt) {
+  function show(prompt: ChannelPrompt) {
     const controller = delivery = new AbortController()
     shownAt = 0
     messageIds = []
@@ -58,9 +64,17 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
       if (controller.signal.aborted) return
       messageIds = ids || []
       shownAt = performance.timeOrigin + performance.now()
-    }).catch(() => {}) // The same request remains available on the local page.
+    }).catch(() => {
+      // A failed delivery stays actionable locally and must not block other turns.
+      if (controller.signal.aborted || signal.aborted) return
+      update(undefined, prompt.workflow ? prompt.turn : 'private')
+    })
   }
-  function update(prompt?: Prompt) {
+  function update(next?: ChannelPrompt, slot = 'private') {
+    if (signal.aborted) return
+    if (next) queue.set(slot, next)
+    else queue.delete(slot)
+    const prompt = queue.values().next().value
     const same = current?.turn === prompt?.turn && current?.request.id === prompt?.request.id
     current = prompt
     if (same) return
@@ -72,11 +86,12 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
     if (prompt) show(prompt)
   }
 
-  function respond(message: ChannelMessage, queued = false) {
+  function respond(message: ChannelMessage, { queued, approvalOnly }: { queued?: boolean; approvalOnly?: boolean } = {}) {
     const prompt = queued || message.loadImages ? undefined : current
     const text = message.text.trim()
     if (!text || signal.aborted) return false
-    const command = text === once || text === session || text === auto
+    const command = text === once || text === session || text === auto || text === reject
+    if (approvalOnly && (!command || !prompt || prompt.request.questions?.length)) return false
     if (!command && !prompt?.request.questions?.length) return false
     // Only an explicit quote binds a second-precision Telegram timestamp
     // to this exact prompt. A delayed, unquoted reply must not grant it.
@@ -136,11 +151,13 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
       return true
     }
     save()
-    if (text === auto && autoReview) {
+    if (text === reject) {
+      reply!({ accept: false, answers: {} })
+    } else if (text === auto && autoReview) {
       if (switching) return true
       switching = true
       void autoReview().then(() => {
-        hint('已切换到「帮我审批」。' + (current?.request.id === request.id ? '当前请求仍需单独允许。' : ''))
+        hint((prompt.workflow ? '本次节点调用已切换到「帮我审批」。' : '已切换到「帮我审批」。') + (current?.request.id === request.id ? '当前请求仍需单独允许或拒绝。' : ''))
       }, () => hint('未能确认切换，当前请求仍需单独处理。')).finally(() => {
         if (current?.request.id === request.id) switching = false
       })

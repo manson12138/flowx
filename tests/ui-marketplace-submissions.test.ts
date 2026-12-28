@@ -66,8 +66,8 @@ test('market submissions retain draft edits, require public confirmation and pre
   assert.equal(find('[data-action=submit-plugin]'), null)
   assert.doesNotMatch(document.body.textContent, /提交到默认市场/)
   find('[data-action=show-marketplace]').click()
-  await waitFor(() => button('提交插件'))
-  button('提交插件').click()
+  await waitFor(() => button('上架插件'))
+  button('上架插件').click()
   await waitFor(() => button('下一步'))
   await ready()
   const picker = find('select[aria-label=投稿来源]') as HTMLSelectElement

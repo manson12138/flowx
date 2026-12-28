@@ -1,4 +1,5 @@
 import type { DiscoveryCard, DiscoverySession } from '@flowx/discovery'
+import type { NodeLocation } from '@flowx/sdk'
 import type { Disposer } from '@flowx/kernel'
 
 export interface Model {
@@ -208,9 +209,14 @@ export interface AgentCall {
   model?: string
   effort?: string
   mode?: string
+  /** Reference to the full-access confirmation for this exact graph node. */
+  accessGrant?: string
+  /** Optional private channel for decisions only. Never the execution chat. */
+  approvalChat?: string
 }
 
 export interface WorkflowOrigin {
+  nodeId?: string
   definitionId?: string
   workflowTitle?: string
   attempt?: number
@@ -259,7 +265,7 @@ export interface ChannelWorkflowMessage {
 export interface AgentsService {
   register(provider: AgentProvider): Disposer
   requiredApp(provider: string): string | undefined
-  checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
+  checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>, location?: NodeLocation): string | undefined
   channelProjects(): { id: string; name: string; cwd: string; self: boolean }[]
   /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
   prepareChannel(input: { name: string; title: string; project: string; provider: string }): () => string
@@ -267,8 +273,8 @@ export interface AgentsService {
     received(messageId: string): boolean
     refresh(): void
     recordWorkflowMessage(message: ChannelWorkflowMessage): void
-    /** Route a live private reply before queueing ordinary messages. Never replay a queued message as a decision. */
-    respond(message: ChannelMessage): boolean
+    /** With approvalOnly, reserve exact commands for the active approval before matching workflow waits. */
+    respond(message: ChannelMessage, options?: { approvalOnly: boolean }): boolean
     receive(message: ChannelMessage, options?: { queued: boolean }): Promise<void>
   }
   sessions(query: SessionQuery): { chat: string; title: string; running: boolean; updated: number }[]

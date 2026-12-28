@@ -171,7 +171,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     turnId = turn.id
     if (!turnId) throw new Error('Codex 未返回轮次 ID')
     const expectedTurnId = turnId
-    if (input.channel && !full && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
+    if (!full && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
       const result = await rpc.call('turn/settings/update', { threadId, turnId: expectedTurnId, approvalsReviewer: 'auto_review' })
       if (result.status !== 'applied') throw new Error('Codex 未切换审核者')
     })

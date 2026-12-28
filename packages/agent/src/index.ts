@@ -8,7 +8,7 @@ import { agentStore, directory, inputTitle, type Chat, type Turn } from './store
 import { withRuntimeMcp } from './mcp.ts'
 import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
-import { channelDialog } from './channel-dialog.ts'
+import { channelDialog, type ChannelPrompt } from './channel-dialog.ts'
 import { channelProgress } from './channel-progress.ts'
 import { rasterType } from './tool-images.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
@@ -49,6 +49,22 @@ export function apply(ctx: Context, raw: unknown) {
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
   const { active, enqueue, dispatchQueued, stopTurns, grants } = turnQueue(store, send, () => ctx.blobs)
   const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
+  // Keep waiting workflow requests independent of the connector's lifetime.
+  const approvals = new Map<string, Map<string, ChannelPrompt>>()
+  function routeApproval(chat: string, turn: string, prompt?: ChannelPrompt) {
+    const pending = approvals.get(chat) ?? new Map<string, ChannelPrompt>()
+    if (prompt) pending.set(turn, prompt)
+    else pending.delete(turn)
+    if (pending.size) approvals.set(chat, pending)
+    else approvals.delete(chat)
+    const linked = channels.get(chat)
+    if (!linked) return
+    // A connector failure must not interrupt the local agent turn.
+    if (prompt) {
+      try { if (linked.sendBlocked?.()) prompt = undefined } catch { prompt = undefined }
+    }
+    linked.dialog.update(prompt, turn)
+  }
   const verifying = new Map<string, symbol>()
   function source(id: string) {
     const service = ctx.get<ProjectService>('projects:' + id)
@@ -90,10 +106,21 @@ export function apply(ctx: Context, raw: unknown) {
     const { owner, provider: agent } = provider(query.provider)
     return store.sessions(query, owner, agent.history === 'messages').map(item => ({ ...item, running: active.has(item.chat) }))
   }
+  // An exported graph contains a reference, never the authority to grant another
+  // node, project, provider or installation access. Check again at execution.
+  function accessKey(definitionId: string, nodeId: string, owner: string, providerId: string, projectId: string, mode: string) {
+    return 'workflow-access:' + JSON.stringify([definitionId, nodeId, owner, providerId, projectId, mode])
+  }
+  function authorized(location: { definitionId?: string; nodeId?: string } | undefined, owner: string,
+    providerId: string, projectId: string, mode: string, grant: unknown) {
+    return location?.definitionId && location.nodeId && typeof grant === 'string' && grant &&
+      ctx.storage.get(accessKey(location.definitionId, location.nodeId, owner, providerId, projectId, mode)) === grant
+  }
+  const needsApproval = '请在此节点的权限模式中重新选择「完全访问」并手动确认'
   ctx.provide<AgentsService>('agents', {
     sessions,
     requiredApp: id => providers.get(id)?.provider.requiresApp,
-    checkWorkflow(config, dynamic) {
+    checkWorkflow(config, dynamic, location) {
       const field = (name: string) => typeof config[name] === 'string' ? config[name].trim() : ''
       const projectId = field('project')
       if (!dynamic.has('project')) {
@@ -122,7 +149,13 @@ export function apply(ctx: Context, raw: unknown) {
       if (agent && !dynamic.has('mode')) {
         const mode = field('mode')
         const permission = mode ? agent.provider.modes.find(m => m.id === mode) : agent.provider.modes[0]
-        if (!permission || permission.confirmation) return '该 Agent 不支持此工作流权限模式，请重新选择'
+        if (!permission || (permission.confirmation && permission.policy !== 'full-access')) return '该 Agent 不支持此工作流权限模式，请重新选择'
+        if (permission.policy === 'full-access' && (dynamic.has('project') ||
+            !authorized(location, agent.owner, agent.provider.id, projectId, mode, config.accessGrant))) return needsApproval
+      }
+      if (config.accessGrant && ['accessGrant', 'provider', 'mode', 'project'].some(key => dynamic.has(key))) return needsApproval
+      if (dynamic.has('approvalChat') || (field('approvalChat') && !store.chat(field('approvalChat'))?.channel)) {
+        return '请选择本机绑定的审批私聊，或清除该选项以便在 Flowx 中审批'
       }
       if (dynamic.has('strategy')) return
       if (config.strategy === 'reuse' && !field('taskKey')) return '按任务复用需要填写任务键'
@@ -171,12 +204,14 @@ export function apply(ctx: Context, raw: unknown) {
         const text = !message.text && message.loadImages ? '[图片]' : message.text
         return start({ chat: id, project, provider, mode, model, effort, text }, { message })
       }
-      const dialog = channelDialog((text, signal) => channel.send(text, signal), signal,
+      const dialog = channelDialog((text, signal) => {
+        try { return channel.send(text, signal) } catch (error) { return Promise.reject(error) }
+      }, signal,
         (message, turn, request) => store.recordReply(id, message, turn, request), launch)
-      function respond(message: ChannelMessage, queued = false) {
+      function respond(message: ChannelMessage, options?: { queued?: boolean; approvalOnly?: boolean }) {
         signal.throwIfAborted()
         if (!message.id || store.received(id, message.id)) return true
-        return dialog.respond(message, queued)
+        return dialog.respond(message, options)
       }
       channels.set(id, {
         dialog,
@@ -185,7 +220,11 @@ export function apply(ctx: Context, raw: unknown) {
         sendBlocked: () => channel.sendBlocked?.(),
         send: (text, turn) => channel.send(text, AbortSignal.any([signal, turn])),
       })
-      send('refresh')
+      function refresh() {
+        for (const [turn, prompt] of approvals.get(id) ?? []) routeApproval(id, turn, prompt)
+        send('refresh')
+      }
+      refresh()
       signal.addEventListener('abort', () => {
         channels.delete(id)
         grants.delete(id)
@@ -194,7 +233,7 @@ export function apply(ctx: Context, raw: unknown) {
       }, { once: true })
       return {
         received: messageId => store.received(id, messageId),
-        refresh: () => send('refresh'),
+        refresh,
         recordWorkflowMessage(input) {
           if (signal.aborted) return
           try {
@@ -207,7 +246,7 @@ export function apply(ctx: Context, raw: unknown) {
         },
         respond,
         async receive(message, options) {
-          if (respond(message, options?.queued)) return
+          if (respond(message, options)) return
           // Ordinary messages stay FIFO. Never reinterpret a backlog as an answer.
           while (active.has(id)) {
             signal.throwIfAborted()
@@ -234,8 +273,8 @@ export function apply(ctx: Context, raw: unknown) {
       }
       // Lookup and reservation are synchronous on this single host.
       const { turn, done } = start({ ...input, chat: id }, {
-        signal, origin: {
-          runId: origin.runId, callIndex: origin.callIndex, attempt: origin.attempt,
+        signal, approvalChat: input.approvalChat, origin: {
+          nodeId: origin.nodeId, runId: origin.runId, callIndex: origin.callIndex, attempt: origin.attempt,
           definitionId: origin.definitionId, workflowTitle: origin.workflowTitle,
           taskKey: input.taskKey, issue: input.issue, worktree: input.worktree,
         },
@@ -279,6 +318,18 @@ export function apply(ctx: Context, raw: unknown) {
   function post(path: string, handler: (data: Record<string, unknown>, id: string) => unknown) {
     ctx.server.route('POST', '/api/agent' + path, req => handler(body(req), req.params.id))
   }
+  post('/workflow-access', data => {
+    const definitionId = string(data.definitionId)
+    const nodeId = string(data.nodeId)
+    const { owner, provider: agent } = provider(string(data.provider))
+    const mode = agent.modes.find(m => m.id === data.mode)
+    if (data.confirmed !== true || mode?.policy !== 'full-access') invalid(needsApproval)
+    const projectId = data.project ? project(string(data.project)).id : ''
+    const key = accessKey(definitionId, nodeId, owner, agent.id, projectId, mode.id)
+    const accessGrant = ctx.storage.get(key) ?? randomUUID()
+    ctx.storage.set(key, accessGrant)
+    return { accessGrant }
+  })
   ctx.server.route('GET', '/api/agent/settings', () => store.tasks.settings())
   post('/settings', data => {
     const { archiveDays, concurrency } = data
@@ -343,7 +394,7 @@ export function apply(ctx: Context, raw: unknown) {
   })
   function activity(id: string) {
     const job = active.get(id)
-    return { running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size || !!job?.question }
+    return { running: !!job, runningMode: job?.entry.mode, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size || !!job?.question }
   }
   ctx.server.route('GET', '/api/agent/mascot.webp', () =>
     new HttpResult(readFileSync(new URL('./mascot.webp', import.meta.url)), {
@@ -361,7 +412,7 @@ export function apply(ctx: Context, raw: unknown) {
     channels: store.channels().map(row => {
       const channel = channels.get(row.id)
       return { ...row, ...activity(row.id), connected: !!channel, space: channel?.binding.space,
-        runningMode: active.get(row.id)?.entry.mode, sendBlocked: channel?.sendBlocked?.(), resumable: false }
+        sendBlocked: channel?.sendBlocked?.(), resumable: false }
     }),
   }))
   ctx.server.route('GET', '/api/agent/models/:provider', async req => {
@@ -554,7 +605,11 @@ export function apply(ctx: Context, raw: unknown) {
     const dialog = deliver && !direct ? channel?.dialog : undefined
     const progress = deliver && !direct ? channelProgress(deliver) : undefined
     const autoMode = agent.modes.find(m => m.policy === 'auto' && !m.confirmation)?.id
-    return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode }, execute)
+    const remote = origin && input.policy !== 'full-access' && options.approvalChat
+    return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
+      workflowApproval: remote ? (turn, prompt) => routeApproval(remote, turn, prompt) : undefined,
+      // A node grant must never elevate a manual follow-up in the same chat.
+      manualMode: origin && input.policy === 'full-access' ? agent.modes[0].id : undefined }, execute)
 
     async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
@@ -691,7 +746,11 @@ export function apply(ctx: Context, raw: unknown) {
     if (existing?.channel && mode !== existing.mode) invalid('请先在通讯会话的权限菜单中切换模式')
     const permission = agent.modes.find(m => m.id === mode)
     if (!permission) invalid('无效的权限模式')
-    if (permission.confirmation && (origin || (mode !== existing?.mode && data.confirmed !== true))) {
+    if (origin && permission.confirmation) {
+      if (permission.policy !== 'full-access' || !authorized(origin, owner, agent.id, projectId, mode, data.accessGrant)) {
+        invalid(needsApproval)
+      }
+    } else if (permission.confirmation && mode !== existing?.mode && data.confirmed !== true) {
       invalid('此权限模式需要在 Agent 页面手动确认')
     }
     const entry: Chat = {

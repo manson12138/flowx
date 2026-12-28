@@ -63,6 +63,13 @@ export function createWorkbench(ctx) {
     refreshRunsInFlight: false,
     refreshRunsQueued: false,
   }
+  app.state.confirmWorkflowAccess = async (...args) => {
+    try {
+      const confirm = app.get('agent.confirmWorkflowAccess')
+      if (!confirm) throw new Error('请启用 Agent 插件')
+      return await confirm(...args)
+    } catch (error) { showToast(app, error.message, 'error') }
+  }
   app.state.openAgent = (runId, callIndex, attempt) => {
     const open = app.get('agent.openStep')
     if (!open) return showToast(app, '请启用 Agent 插件', 'error')

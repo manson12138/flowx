@@ -4,7 +4,7 @@ import type { BlobStore } from '@flowx/blobs'
 import { HttpError, type eventStream } from '@flowx/server'
 import type { agentStore, Chat, Turn, TurnInput } from './store.ts'
 import type { AgentPolicy, FileChange, ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
-import type { channelDialog, Request } from './channel-dialog.ts'
+import type { channelDialog, ChannelPrompt, Request } from './channel-dialog.ts'
 import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
@@ -29,6 +29,8 @@ export interface TurnOptions {
   origin?: TaskOrigin
   message?: ChannelMessage
   direct?: boolean
+  approvalChat?: string
+  workflowApproval?(turn: string, prompt?: ChannelPrompt): void
   dialog?: ReturnType<typeof channelDialog>
   progress?: ReturnType<typeof channelProgress>
 }
@@ -42,7 +44,8 @@ export function requests(job?: Active) {
 export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType<typeof eventStream>, blobs: () => BlobStore | undefined) {
   const active = new Map<string, Active>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
-  const grants = new Map<string, { provider: string; project: string; keys: Set<string> }>()
+  type Grants = Map<string, { provider: string; project: string; keys: Set<string> }>
+  const grants: Grants = new Map()
 
   function stopTurns(providerId?: string) {
     for (const [id, grant] of grants) if (!providerId || grant.provider === providerId) grants.delete(id)
@@ -75,7 +78,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     for (const project of projects) dispatch(project, limit)
   }
 
-  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string },
+  function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; manualMode?: string },
     execute: (turn: Turn, sink: TurnSink) => Promise<void>) {
     const { origin } = options
     const done = Promise.withResolvers<void>()
@@ -90,16 +93,26 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const controller = new AbortController()
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     const running = () => turn.status === 'running' && !signal.aborted
-    store.start(entry, turn, input, origin, options.message?.id)
+    store.start(options.manualMode ? { ...entry, mode: options.manualMode } : entry, turn, input, origin, options.message?.id)
     let timer: NodeJS.Timeout | undefined
     let sending = false
     let messageAt: number | undefined
     let autoReview: (() => Promise<void>) | undefined
     let permissionsChanged = false
+    // Session grants from an unattended job cannot authorize another run or a personal chat.
+    const sessionGrants: Grants = origin ? new Map() : grants
     function syncDialog() {
+      const first = job.pending.values().next().value
+      if (origin && options.workflowApproval) {
+        // Never forward model questions, conversation content, or the final reply.
+        const workflow = (origin.workflowTitle || origin.definitionId || '工作流').replace(/[\r\n]/g, ' ').slice(0, 100)
+        options.workflowApproval(turn.id, running() && first && !first.request.questions ? {
+          turn: turn.id, ...first, autoReview,
+          workflow: '工作流 · ' + workflow + ' · ' + (origin.nodeId || '步骤 ' + origin.callIndex) + ' · ' + origin.runId.slice(0, 8),
+        } : undefined)
+      }
       if (!options.dialog) return
       options.progress?.waiting(!!job.pending.size || !!job.question)
-      const first = job.pending.values().next().value
       if (first && running()) {
         options.dialog.update({ turn: turn.id, ...first, autoReview: first.request.questions ? undefined : autoReview })
         return
@@ -161,21 +174,22 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     signal.addEventListener('abort', () => {
       options.progress?.stop()
       options.dialog?.update()
+      options.workflowApproval?.(turn.id)
       if (turn.status === 'queued') job.finish()
     }, { once: true })
     const sink: TurnSink = {
       signal,
       setAutoReview(enable) {
         const { autoMode } = options
-        if (!options.dialog || !running() || permissionsChanged || !autoMode ||
+        if ((!options.dialog && !options.workflowApproval) || !running() || permissionsChanged || !autoMode ||
             options.policy === 'auto' || options.policy === 'full-access') return
         autoReview = async () => {
           if (permissionsChanged || !running()) throw new Error('权限已变化')
           await enable()
           if (!running() || permissionsChanged) throw new Error('轮次或权限已变化')
           // The reviewer changed live. Keep this turn's original sandbox and discovery scope.
-          store.channelMode(entry.id, autoMode)
-          grants.delete(entry.id)
+          if (!origin) store.channelMode(entry.id, autoMode)
+          sessionGrants.delete(entry.id)
           job.revokeChannelPermissions()
         }
       },
@@ -255,20 +269,20 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
             cancelled.removeEventListener('abort', decline)
             if (job.pending.delete(id) && turn.status === 'running') {
               if (grant && !permissionsChanged && answer.accept && answer.scope === 'session') {
-                const saved = grants.get(entry.id) ?? { provider: entry.provider, project: entry.project, keys: new Set<string>() }
+                const saved = sessionGrants.get(entry.id) ?? { provider: entry.provider, project: entry.project, keys: new Set<string>() }
                 saved.keys.add(grant.key)
-                grants.set(entry.id, saved)
+                sessionGrants.set(entry.id, saved)
               }
               flush(true)
             }
             resolve(answer)
           }
           if (cancelled.aborted || !running()) return decline()
-          if (grant && grants.get(entry.id)?.keys.has(grant.key)) {
+          if (grant && sessionGrants.get(entry.id)?.keys.has(grant.key)) {
             return resolve({ accept: true, scope: 'session', answers: {} })
           }
           cancelled.addEventListener('abort', decline, { once: true })
-          job.pending.set(id, { request: { ...value, id, sessionHint: grant?.hint }, reply })
+          job.pending.set(id, { request: { ...value, id, sessionHint: origin && grant ? '仅本次节点调用，' + grant.hint : grant?.hint }, reply })
           flush(true)
         })
       },

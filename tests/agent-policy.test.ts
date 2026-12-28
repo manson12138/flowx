@@ -73,8 +73,8 @@ test('a different provider can use its own mode IDs for host policy and in-proce
         { id: 'owner', name: 'Owner', policy: 'full-access', confirmation: 'Confirm owner access' }],
       async models() { return [] },
       async run(input, sink) {
-        if (input.text === 'workflow follow-up') {
-          assert.equal(input.policy, 'ask')
+        if (input.text === 'workflow follow-up' || input.text === 'workflow owner') {
+          assert.equal(input.policy, input.text === 'workflow owner' ? 'full-access' : 'ask')
           assert.deepEqual(input.tools!.tools.map(t => t.name), ['flowx_read'])
           return
         }
@@ -125,6 +125,16 @@ test('a different provider can use its own mode IDs for host policy and in-proce
   }
   await assert.rejects(ctx.agents.call({ provider, project, strategy: 'new', mode: 'owner', text: 'no' },
     { runId: 'workflow', callIndex: 1 }, new AbortController().signal), /手动确认/)
+  const location = { definitionId: 'demo', nodeId: 'step' }
+  const mode = 'owner'
+  const { accessGrant } = await post('/workflow-access', { ...location, provider, project, mode, confirmed: true })
+  const config = { provider, project, mode, accessGrant }
+  assert.equal(ctx.agents.checkWorkflow(config, new Set(), location), undefined)
+  for (const key of ['provider', 'project', 'mode', 'accessGrant']) {
+    assert.match(ctx.agents.checkWorkflow(config, new Set([key]), location)!, /手动确认/)
+  }
+  await ctx.agents.call({ ...config, strategy: 'new', text: 'workflow owner' },
+    { ...location, runId: 'workflow', callIndex: 1 }, AbortSignal.timeout(5000))
 })
 
 test('full-access guards literal and interpolated Bash commands, including child workflows and resumed runs', async t => {

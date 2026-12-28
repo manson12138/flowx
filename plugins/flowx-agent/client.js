@@ -1,6 +1,7 @@
 import { createElement as h, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, PreviewContext } from './client.modules/ui.js'
+import { ModeConfirmation } from './client.modules/pickers.js'
 import { AgentSettings } from './client.modules/settings.js'
 import { mountIssueTasks } from './client.modules/tasks.js'
 import { Agent } from './client.modules/agent.js'
@@ -19,6 +20,35 @@ export function apply(ctx) {
     subscribe: listener => ctx.on('festivals/change', listener),
     snapshot: () => ctx.get('festivals')?.current(),
   }
+  ctx.provide('agent.confirmWorkflowAccess', async (owner, workflow, option) => {
+    if (!owner.isConnected) return
+    if (workflow.project.includes('{{')) throw new Error('完全访问需要固定项目。请先选择本地项目或将项目留空。')
+    const doc = owner.ownerDocument
+    const mount = doc.createElement('div')
+    mount.className = 'fx-agent'
+    mount.style.display = 'contents'
+    doc.body.append(mount)
+    const root = createRoot(mount)
+    const accepted = await new Promise(resolve => {
+      const observer = new doc.defaultView.MutationObserver(() => {
+        if (!owner.isConnected) finish(false)
+      })
+      function finish(result) {
+        observer.disconnect()
+        resolve(result)
+      }
+      observer.observe(doc.body, { childList: true, subtree: true })
+      root.render(h('div', null, h('style', null, css), h(ModeConfirmation, {
+        option, workflow, trigger: { current: owner }, close: () => finish(false), change: () => finish(true),
+      })))
+    })
+    root.unmount()
+    mount.remove()
+    if (!accepted || !owner.isConnected) return
+    const { definitionId, nodeId, provider, project } = workflow
+    const result = await api('/workflow-access', { definitionId, nodeId, provider, project, mode: option.id, confirmed: true })
+    return result.accessGrant
+  })
   ctx.provide('agent.openStep', async step => {
     const target = await api('/tasks/step', step)
     if (ctx.shell.activeView() === 'main') ctx.shell.navigate('agent', target)

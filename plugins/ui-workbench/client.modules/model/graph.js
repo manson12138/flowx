@@ -88,6 +88,12 @@ export function configSummary(node) {
   if (node.type === 'flow.loop') {
     return `循环 ${String(config.count ?? 1)} 次`
   }
+  if (node.type === 'agent.call') {
+    const label = key => node.fieldLabels?.[key]?.value === config[key] && node.fieldLabels?.[key]?.label
+    const mode = label('mode') || config.mode || (config.provider && config.provider !== 'codex' ? '默认权限' : '由我批准')
+    const route = config.approvalChat && (label('approvalChat') || '同步到私聊')
+    return truncate([mode, route].filter(Boolean).join(' · '), 50)
+  }
   if (node.type === 'weixin.receive') {
     const kind = { text: '文字', image: '图片' }[config.messageType] || '新消息'
     return truncate('等待' + kind + (config.filter ? ' · ' + config.filter : ''), 50)

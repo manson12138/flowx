@@ -1,0 +1,180 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
+
+const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent']
+const signal = () => AbortSignal.timeout(6000)
+function request(h: TestHost, path: string, body?: unknown) {
+  return h.url('/api/agent' + path, body === undefined ? {} : {
+    method: 'POST', headers: { 'x-flowx-agent': '1' }, body,
+  })
+}
+async function read(h: TestHost, path = '', body?: unknown) {
+  const res = await request(h, path, body)
+  const result = await res.json()
+  assert.equal(res.status, 200, JSON.stringify(result))
+  return result
+}
+
+test('one workflow grant survives repeated runs and restart, with Codex guards and no elevation of follow-ups', async t => {
+  const workflowDir = makeTempDir()
+  const binary = join(makeTempDir(), 'codex.mjs')
+  writeFileSync(binary, readFileSync('tests/fixtures/agent-server.mjs'), { mode: 0o700 })
+  const options = { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], workflowDir, plugins: { 'flowx-agent-codex': { binary } } }
+  const call = { mode: 'full-access', text: '{{input.text}}', model: 'test', effort: 'high', strategy: 'reuse', taskKey: 'daily' }
+  writeSteps(workflowDir, 'daily', ['agent.call', call])
+  let h = await startExampleHost(options)
+  t.after(() => h.host.stop())
+  const workflow = async () => (await (await h.url('/api/workflows/daily')).json()).workflow
+  assert.match((await workflow()).check.issues[0].message, /手动确认/)
+  const permission = { definitionId: 'daily', nodeId: 'step1', provider: 'codex', mode: call.mode }
+  assert.equal((await request(h, '/workflow-access', permission)).status, 400)
+  assert.equal((await request(h, '/workflow-access', { ...permission, confirmed: 'true' })).status, 400)
+  const { accessGrant } = await read(h, '/workflow-access', { ...permission, confirmed: true })
+  const config = { ...call, accessGrant }
+  const graph = { nodes: [{ id: 'step1', type: 'agent.call', config }], edges: [] }
+  const saved = await h.url('/api/workflows/daily/graph', { method: 'PUT', body: graph })
+  assert.equal(saved.status, 200)
+  assert.deepEqual((await workflow()).check.issues, [])
+  const clone = await h.url('/api/workflows/daily/clone', { method: 'POST', body: {} })
+  assert.match((await clone.json()).workflow.check.issues[0].message, /手动确认/)
+  const project = (await read(h)).projects[0].id
+  const origin = { ...permission, runId: 'bad', callIndex: 1 }
+  for (const changed of [{ accessGrant: 'fake' }, { project }, { accessGrant: undefined }]) {
+    await assert.rejects(h.host.ctx.agents.call({ ...config, provider: 'codex', strategy: 'new', ...changed }, origin, signal()), /手动确认/)
+  }
+  await assert.rejects(h.host.ctx.agents.call({ ...config, provider: 'codex', strategy: 'new' },
+    { ...origin, nodeId: 'step2' }, signal()), /手动确认/)
+  const execute = async (text: string) => {
+    const { workflows } = h.host.ctx
+    const { runId } = await workflows.start('daily', { text })
+    const run = await waitFor(async () => {
+      const run = await workflows.get(runId)
+      return run?.status !== 'running' && run
+    })
+    assert.equal(run.status, 'completed', JSON.stringify(run.error))
+    return run.output as { chat: string }
+  }
+  const { chat } = await execute('full')
+  assert.equal((await execute('full')).chat, chat)
+  assert.equal((await read(h)).chats[0].mode, 'ask')
+  await h.host.stop()
+  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  assert.equal((await execute('full')).chat, chat)
+  const { runId } = await h.host.ctx.workflows.start('daily', { text: 'full approvals' })
+  // The fixture asserts acceptance of ordinary calls, denial of rm -fr and no reusable grants.
+  const prompt = await waitFor(async () => (await read(h, '/chats/' + chat)).requests[0])
+  assert.equal(prompt.questions[0].id, 'q')
+  await read(h, '/chats/' + chat + '/reply', { request: prompt.id, accept: true, answers: { q: 'yes' } })
+  await h.host.ctx.workflows.waitForIdle()
+  assert.equal((await h.host.ctx.workflows.get(runId))!.status, 'completed')
+})
+
+test('a linked private chat serializes workflow and native prompts, rejects stale decisions and recovers after reconnect', async t => {
+  const h = await hostFor(t, { enabledPlugins })
+  const { agents } = h.host.ctx
+  const reviewed: string[] = []
+  h.host.ctx.plugin({ name: 'worker', inject: ['agents'], apply(ctx) {
+    ctx.agents.register({ id: 'worker', name: 'Worker', history: 'messages',
+      modes: [{ id: 'human', name: 'Human', policy: 'ask' }, { id: 'reviewer', name: 'Review', policy: 'auto' }],
+      async models() { return [] },
+      async run(input, sink) {
+        sink.setAutoReview?.(async () => { reviewed.push(input.text) })
+        const decision = await sink.ask({ title: '读取文件', detail: 'hidden payload',
+          channelDetail: 'token=private-secret', session: { key: 'file', hint: '同一目录' } }, sink.signal)
+        sink.item({ id: 'answer', type: 'message', text: decision.accept ? 'approved' : 'rejected' })
+      },
+    })
+  } })
+  const { projects: [project] } = await read(h)
+  const id = agents.prepareChannel({ provider: 'worker', name: 'Telegram', title: '测试', project: project.id })()
+  const sent: string[] = []
+  const attach = (controller: AbortController) => agents.attachChannel(id, controller.signal, {
+    async send(text) { sent.push(text); return [String(sent.length)] },
+  })
+  const connection = new AbortController()
+  const channel = attach(connection)
+  const input = { provider: 'worker', strategy: 'reuse' as const, text: 'workflow prompt', taskKey: 'key', approvalChat: id }
+  const run = (runId: string, abort = signal()) =>
+    agents.call(input, { runId, definitionId: 'morning', workflowTitle: '早报', nodeId: 'weather', callIndex: 1 }, abort)
+  const ordinary = channel.receive({ id: 'private', text: 'native' })
+  await waitFor(() => sent[0])
+  const first = run('run1')
+  await waitFor(async () => (await read(h)).tasks.some((task: any) => task.waiting))
+  assert.equal(sent.length, 1)
+  await channel.receive({ id: 'no', text: '拒绝此次', replyTo: '1' })
+  await ordinary
+  assert.ok(sent.includes('rejected'))
+  const workflow = sent.findIndex(text => text.includes('早报'))
+  assert.match(sent[workflow], /工作流.*早报.*weather.*run1.*允许此次.*拒绝此次.*帮我审批/s)
+  assert.doesNotMatch(sent.join('\n'), /private-secret|hidden payload|workflow prompt/)
+  await channel.receive({ id: 'stale', text: '允许此次', replyTo: '1' })
+  assert.match(sent.at(-1)!, /没有可匹配/)
+  await channel.receive({ id: 'switch', text: '帮我审批', replyTo: String(workflow + 1) })
+  await waitFor(() => sent.at(-1)?.includes('已切换'))
+  assert.deepEqual(reviewed, ['workflow prompt'])
+  assert.equal((await read(h)).channels[0].mode, 'human')
+  await channel.receive({ id: 'ok', text: '允许此次', replyTo: String(workflow + 1) })
+  const { chat, text } = await first
+  assert.equal(text, 'approved')
+  assert.ok(!sent.includes('approved'))
+  const local = '/chats/' + chat
+  const second = run('run2')
+  await waitFor(() => sent.at(-1)?.includes('run2'))
+  const [request2] = (await read(h, local)).requests
+  connection.abort()
+  const next = attach(new AbortController())
+  await waitFor(() => sent.filter(text => text.includes('run2')).length === 2)
+  // Reattachment sends synchronously. Let the connector acknowledge delivery.
+  await new Promise(resolve => setImmediate(resolve))
+  await next.receive({ id: 'session', text: '允许此次对话' })
+  assert.equal((await second).text, 'approved')
+  assert.equal((await request(h, local + '/reply', { request: request2.id, accept: true })).status, 409)
+  const third = run('run3')
+  await waitFor(() => sent.at(-1)?.includes('run3'))
+  await next.receive({ id: 'session', text: '允许此次对话' })
+  const [current] = (await read(h, local)).requests
+  await read(h, local + '/reply', { request: current.id, accept: false })
+  assert.equal((await third).text, 'rejected')
+  const controller = new AbortController()
+  const fourth = run('run4', controller.signal)
+  await waitFor(() => sent.at(-1)?.includes('run4'))
+  controller.abort()
+  await assert.rejects(fourth, /abort/i)
+  await next.receive({ id: 'late', text: '允许此次' })
+  assert.match(sent.at(-1)!, /没有可匹配/)
+  assert.equal((await read(h, '/chats/' + id)).turns.length, 1)
+})
+
+test('the Codex reviewer can be switched for one workflow invocation without changing private chat permissions', async t => {
+  const binary = join(makeTempDir(), 'codex.mjs')
+  writeFileSync(binary, readFileSync('tests/fixtures/agent-server.mjs'), { mode: 0o700 })
+  const h = await hostFor(t, { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], plugins: { 'flowx-agent-codex': { binary } } })
+  const { agents, definitions, workflows } = h.host.ctx
+  const project = agents.channelProjects()[0].id
+  const id = agents.prepareChannel({ provider: 'codex', name: 'Telegram', title: '手机', project })()
+  const sent: string[] = []
+  const channel = agents.attachChannel(id, new AbortController().signal, { async send(text) { sent.push(text) } })
+  await read(h, '/chats/' + id + '/mode', { previous: 'auto', mode: 'ask' })
+  definitions.saveGraph({ id: 'weather', nodes: [{ id: 'step', type: 'agent.call', config: {
+    text: 'weather-approval', model: 'test', effort: 'high', approvalChat: id,
+  } }], edges: [] })
+  for (const round of ['first', 'second']) {
+    const start = sent.length
+    const { runId } = await workflows.start('weather')
+    await waitFor(() => sent[start])
+    assert.match(sent[start], /工作流.*weather.*curl.*帮我审批/s)
+    if (round === 'first') {
+      await channel.receive({ id: 'switch', text: '帮我审批' })
+      await waitFor(() => sent.at(-1)?.includes('已切换'))
+      assert.equal((await read(h)).channels[0].mode, 'ask')
+      assert.equal((await workflows.get(runId))!.status, 'running')
+    }
+    await channel.receive({ id: round, text: '允许此次' })
+    await workflows.waitForIdle()
+    assert.equal((await workflows.get(runId))!.status, 'completed')
+  }
+})

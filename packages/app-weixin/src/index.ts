@@ -150,7 +150,10 @@ export function apply(ctx: Context, config: unknown) {
     const queue: Input[] = JSON.parse(fields.pending || '[]')
     let draining = false
     function accept(input: Input) {
-      if (input.context && input.context !== fields.context) save({ context: input.context })
+      if (!input.context || input.context === fields.context) return
+      const blocked = api.sendBlocked()
+      save({ context: input.context })
+      if (blocked && !api.sendBlocked()) channel.refresh()
     }
     async function drain() {
       if (draining || !session) return
@@ -191,6 +194,11 @@ export function apply(ctx: Context, config: unknown) {
             const input = incoming(msg, fields)
             if (!input || channel.received(input.id) || queue.some(item => item.id === input.id)) continue
             const previous = receipt.get(fields.chat, input.id)?.wait_id as string | undefined
+            const reply = !input.images.length && { id: input.id, text: input.text,
+              receivedAt, createdAt: msg.create_time_ms, onAccept: () => accept(input) }
+            // An unfiltered receive node must not consume a live approval command.
+            // Existing workflow receipts still belong to the original wait.
+            if (!previous && receiver && reply && channel.respond(reply, { approvalOnly: true })) continue
             if (receiver && await receiver({
               messageId: input.id, text: input.text, hasImages: !!input.images.length,
               createdAt: msg.create_time_ms || Date.now(), waitId: previous,
@@ -198,14 +206,11 @@ export function apply(ctx: Context, config: unknown) {
               claim(waitId) {
                 signal.throwIfAborted()
                 if (!previous) reserve.run(fields.chat, input.id, waitId)
-                const blocked = api.sendBlocked()
                 accept(input)
-                if (blocked && !api.sendBlocked()) channel.refresh()
               },
             })) continue
             if (previous) continue
-            if (!input.images.length && channel.respond({ id: input.id, text: input.text,
-              receivedAt, createdAt: msg.create_time_ms, onAccept: () => accept(input) })) continue
+            if (reply && channel.respond(reply)) continue
             queue.push(input)
           }
           signal.throwIfAborted()

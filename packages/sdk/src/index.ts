@@ -63,7 +63,14 @@ export function deserializeError(serialized: SerializedError): Error {
 
 export type NodeEffect = 'pure' | 'idempotent' | 'external'
 
+export interface NodeLocation {
+  readonly definitionId: string
+  readonly nodeId: string
+}
+
 export interface NodeExecutionContext {
+  /** Stable graph node identity, independent of call index and iteration. */
+  readonly nodeId?: string
   readonly workflow?: { definitionId: string; workflowTitle?: string }
   /** Enforce the shared command denylist before dispatching commands for this run. */
   readonly guardCommands?: boolean
@@ -114,7 +121,7 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   /** Apps connector needed by this step. Return undefined for a runtime-only selection. */
   requiresApp?: string | ((config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>) => string | undefined)
   /** Synchronous, read-only local checks on raw config. Defer dynamic fields to execution. */
-  checkConfig?(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
+  checkConfig?(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>, location: NodeLocation): string | undefined
   /**
    * Return the node output, or call `exec.suspend(payload)` (which never
    * returns).  `void` is allowed so a suspending execute can look natural.

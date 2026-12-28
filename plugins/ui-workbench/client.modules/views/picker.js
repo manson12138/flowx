@@ -96,7 +96,13 @@ async function agentOptions(key, values) {
     const model = values.model ? models.find(m => m.id === values.model) : models.find(m => m.default)
     return { items: (model?.efforts || []).map(value => ({ value, label: value })) }
   }
-  const { projects, providers, chats } = await apiRequest('/agent')
+  const { projects, providers, chats, channels } = await apiRequest('/agent')
+  if (key === 'approvalChat') {
+    const items = channels.filter(c => c.connected).map(c => ({
+      value: c.id, label: c.channel + ' · ' + c.projectName, description: c.sendBlocked || c.title,
+    }))
+    return { items, warning: items.length ? undefined : '可在「Apps」绑定微信或 Telegram 本人私聊。' }
+  }
   if (key === 'project') return { items: [
     { value: '', label: '不绑定项目' },
     ...projects.map(p => ({ value: p.id, label: p.name, description: p.cwd })),
@@ -104,7 +110,9 @@ async function agentOptions(key, values) {
   if (key === 'provider') return { items: providers.map(p => ({ value: p.id, label: p.name })) }
   if (key === 'mode') {
     const modes = providers.find(p => p.id === provider)?.modes || []
-    return { items: modes.filter(m => !m.confirmation).map(m => ({ value: m.id, label: m.name, description: m.hint })) }
+    return { items: modes.filter(m => !m.confirmation || m.policy === 'full-access').map(m => ({
+      value: m.id, label: m.name, description: m.hint, access: m.policy === 'full-access' ? m : undefined,
+    })) }
   }
   return { items: chats.filter(c => c.project === values.project && c.provider === provider && c.resumable && !c.running)
     .map(c => ({ value: c.id, label: c.title, description: c.id })) }
@@ -130,7 +138,18 @@ export function choiceField(node, key, property, input, field, state) {
           method: 'POST', headers: { 'x-flowx-apps': '1' },
           body: { ...values, field: key, catalog, cursor, search: remoteSearch ? search : '' },
         })
-      }, item => {
+      }, async item => {
+        if (property.agentOptions && key === 'mode' && item.access) {
+          const { workflow } = state
+          const provider = node.config?.provider || 'codex'
+          const project = node.config?.project || ''
+          const grant = await state.confirmWorkflowAccess(open, {
+            definitionId: workflow.id, title: workflow.title || workflow.id, nodeId: node.id,
+            node: node.title || node.id, provider, project,
+          }, item.access)
+          if (!grant || !open.isConnected || state.workflow !== workflow || !state.draft.nodes.includes(node)) return
+          input.dataset.accessGrant = grant
+        } else delete input.dataset.accessGrant
         input.value = item.value
         display(item.value === '' ? null : item)
         changed(input)
@@ -140,6 +159,7 @@ export function choiceField(node, key, property, input, field, state) {
   const clear = h('button', { type: 'button', class: 'fx-mini', text: '清除', onclick() {
     field.querySelector('[data-close-picker]')?.click()
     input.value = ''
+    delete input.dataset.accessGrant
     display(null)
     changed(input)
     if (selectOnly) open.focus()
@@ -154,7 +174,7 @@ export function choiceField(node, key, property, input, field, state) {
     input.dataset.selectedValue = item?.value || ''
     if (!selectOnly) open.textContent = item ? '更换' : '选择'
   }
-  if (property.agentOptions && key === 'project') input.dataset.configKind = 'optional-string'
+  if (property.agentOptions && (key === 'project' || key === 'mode')) input.dataset.configKind = 'optional-string'
   if (selectOnly) {
     input.type = 'hidden'
     input.dataset.configKind = 'enum'
@@ -165,9 +185,21 @@ export function choiceField(node, key, property, input, field, state) {
     field.querySelector('[data-close-picker]')?.click()
     if (input.value.includes('{{')) return
     input.value = ''
+    delete input.dataset.accessGrant
     display(null)
   })
+  if (property.agentOptions && key === 'mode' && node.config?.accessGrant) input.dataset.accessGrant = node.config.accessGrant
+  if (property.agentOptions && key === 'approvalChat') {
+    function syncPermission() {
+      open.disabled = !!node.config?.accessGrant
+      if (open.disabled) open.textContent = open.title = '完全访问无需审批'
+      else if (!input.value) display(null)
+    }
+    field.addEventListener('permission-change', syncPermission)
+    syncPermission()
+  }
   input.addEventListener('input', () => {
+    if (input.dataset.selectedValue !== input.value) delete input.dataset.accessGrant
     if (!selected.hidden && input.dataset.selectedValue !== input.value) display(null)
   })
   const row = h('div', { class: 'fx-field-row' }, input, !selectOnly && selected, open, clear)

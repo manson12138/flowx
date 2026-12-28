@@ -694,6 +694,82 @@ test('Weixin workflow receipts during an approval leave the same request active 
   assert.equal((await history(f.host, chat)).turns.length, 2)
 })
 
+test('a pending workflow approval reaches the bound Weixin owner after the first message and stays out of chat history', async t => {
+  const f = await fixture(t, makeTempDir(), ['flowx-node-agent'])
+  const { chat } = await f.bind()
+  const { definitions, workflows } = f.host.host.ctx
+  definitions.saveGraph({ id: 'daily', nodes: [{ id: 'step', type: 'agent.call',
+    config: { mode: 'ask', text: 'approve', approvalChat: chat } }], edges: [] })
+  const { runId } = await workflows.start('daily')
+  await until(() => f.prompts.length === 1)
+  assert.equal(f.sent.length, 0)
+  let index = 0
+  const update = async (...msgs: object[]) => {
+    await until(() => f.polls.length > index)
+    f.polls[index++].answer({ msgs, get_updates_buf: String(index) })
+    await until(() => f.polls.length > index)
+  }
+  const texts = () => f.sent.map(m => m.item_list[0].text_item.text).join('\n')
+  await update(message('1', '连接'))
+  await until(() => f.sent.length >= 2)
+  assert.match(texts(), /工作流.*daily.*step.*允许此次/s)
+  assert.equal(f.prompts[0].channel, undefined)
+  definitions.saveGraph({ id: 'inbox', nodes: [{ id: 'any', type: 'weixin.receive', config: {} }], edges: [] })
+  const inbox = await workflows.start('inbox')
+  await until(async () => (await workflows.get(inbox.runId))?.status === 'waiting')
+  const once = message('2', '允许此次')
+  await update({ ...once, from_user_id: 'stranger' }, { ...once, group_id: 'group' })
+  assert.equal(f.answers.length, 0)
+  await update(once, once)
+  await until(() => f.answers.length === 1)
+  await workflows.waitForIdle()
+  assert.equal(f.answers[0].scope, 'once')
+  assert.equal((await workflows.get(runId))?.status, 'completed')
+  assert.equal((await workflows.get(inbox.runId))?.status, 'waiting')
+  await update(message('3', '继续'))
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(inbox.runId))?.status, 'completed')
+  assert.doesNotMatch(texts(), /private-tool|答复 approve/)
+  assert.equal((await history(f.host, chat)).turns.length, 1)
+})
+
+test('Weixin reserves exact live approval commands and leaves other text to a matching workflow', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'inbox', ['weixin.receive', {}])
+  const f = await fixture(t, dir)
+  await f.bind()
+  const { workflows } = f.host.host.ctx
+  let index = 0
+  const update = async (msg: object) => {
+    await until(() => f.polls.length > index)
+    f.polls[index++].answer({ msgs: [msg], get_updates_buf: String(index) })
+    await until(() => f.polls.length > index)
+  }
+  const wait = async () => {
+    const { runId } = await workflows.start('inbox')
+    await until(async () => (await workflows.get(runId))?.status === 'waiting')
+    return runId
+  }
+  await update(message('1', 'approve'))
+  await until(() => f.sent.length === 1)
+  const first = await wait()
+  await update(message('2', '允许此次之后'))
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(first))?.status, 'completed')
+  const second = await wait()
+  await update({ ...message('3', '允许此次'), create_time_ms: 1 })
+  assert.equal(f.answers.length, 0)
+  assert.equal((await workflows.get(second))?.status, 'waiting')
+  await update(message('4', '拒绝此次'))
+  await until(() => f.answers.length === 1)
+  assert.equal(f.answers[0].accept, false)
+  assert.equal((await workflows.get(second))?.status, 'waiting')
+  await update(message('5', '允许此次'))
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(second))?.status, 'completed')
+  assert.equal(f.prompts.length, 1)
+})
+
 test('Weixin polls during approvals, consumes only owner replies once and queues ordinary messages separately', async t => {
   const f = await fixture(t)
   const { chat } = await f.bind()

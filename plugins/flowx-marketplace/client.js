@@ -248,7 +248,7 @@ export function apply(ctx) {
       posts.delete(changed)
       document.removeEventListener('visibilitychange', visible)
     }, { once: true })
-    const upload = h('button', { class: 'fx-btn fx-btn-primary', onClick: () => openPosts(true) }, icon('add'), '提交插件')
+    const upload = h('button', { class: 'fx-btn fx-btn-primary', onClick: () => openPosts(true) }, icon('add'), '上架插件')
     function openPosts(start, reviewing = false) {
       if (busy || (reviewing && !review.parentNode)) return
       mine.setAttribute('aria-pressed', String(!reviewing))

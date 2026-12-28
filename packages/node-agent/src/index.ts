@@ -29,8 +29,8 @@ export function apply(ctx: Context) {
       const id = typeof provider === 'string' ? provider.trim() : ''
       return ctx.agents.requiredApp(id || 'codex')
     },
-    checkConfig: (config, dynamic) => ctx.agents.checkWorkflow(config, dynamic),
-    help: '本地项目留空时使用会话独立目录。关联事项和独立 worktree 需要选择项目。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，变更需在 Agent 页确认后才合并。审批或提问请到 Agent 页面处理。中断后请核对执行结果再重试。',
+    checkConfig: (config, dynamic, location) => ctx.agents.checkWorkflow(config, dynamic, location),
+    help: '本地项目留空时使用会话独立目录。关联事项和独立 worktree 需要选择项目。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，完全访问会自动合并通过检查的变更。由我批准时，在运行详情点「Agent 会话」或到 Agent 队列处理。可选已绑定的本人私聊同步审批。完全访问只在选择时确认，后续运行免审批，仍拦截极高风险命令。中断后请核对执行结果再重试。',
     input: z.object({
       ...scope,
       strategy: z.enum(['new', 'resume', 'reuse']).optional().meta({ title: '会话策略', default: 'new',
@@ -43,7 +43,12 @@ export function apply(ctx: Context) {
       worktree: z.boolean().optional().meta({ title: '使用独立 Git worktree' }),
       chat: z.string().trim().optional().meta({ ...choice('会话', 'project', 'provider'), description: '仅指定会话续聊时填写' }),
       text: z.string().trim().min(1).max(200000).meta({ title: '消息', editor: 'multiline' }),
-      mode: z.string().trim().optional().meta(choice('权限模式', 'provider')),
+      mode: z.string().trim().optional().meta({ ...choice('权限模式', 'provider'),
+        description: '默认由我批准。在运行详情的「Agent 会话」中处理请求。' }),
+      accessGrant: z.string().optional().meta({ editor: 'hidden' }),
+      approvalChat: z.string().trim().optional().meta({ title: '同步审批到私聊', literal: true,
+        description: '留空仅在 Flowx 审批。私聊不可用时仍可在本机处理。',
+        agentOptions: { depends: [], selectOnly: true } }),
       model: z.string().trim().optional().meta(choice('模型', 'provider')),
       effort: z.string().trim().optional().meta(choice('推理强度', 'provider', 'model')),
     }),
@@ -53,7 +58,7 @@ export function apply(ctx: Context) {
     }),
     execute(input, exec) {
       return ctx.agents.call({ ...input, provider: input.provider || 'codex', strategy: input.strategy ?? 'new' },
-        { ...exec.workflow, runId: exec.runId, callIndex: exec.callIndex, attempt: exec.attempt }, exec.signal)
+        { ...exec.workflow, nodeId: exec.nodeId, runId: exec.runId, callIndex: exec.callIndex, attempt: exec.attempt }, exec.signal)
     },
   }))
 

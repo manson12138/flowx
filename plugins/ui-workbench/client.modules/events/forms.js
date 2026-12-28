@@ -61,7 +61,8 @@ function parseConfigInput(app, target, node) {
   }
   const label = target.dataset.optionLabel
   const renamed = label && node.fieldLabels?.[key]?.label !== label
-  const changed = !sameValue(previous, value)
+  const changed = !sameValue(previous, value) || (node.type === 'agent.call' && key === 'mode' &&
+    node.config?.accessGrant !== target.dataset.accessGrant)
   if (!changed && !renamed) return
   const apply = () => updateConfig(app, target, node, { key, value, previous, label, kind, changed })
   if (!changed) return apply()
@@ -88,6 +89,25 @@ function updateConfig(app, target, node, { key, value, previous, label, kind, ch
   }
   const meta = nodeMetaFor(app.state, node.type)
   let refresh = false
+  if (node.type === 'agent.call') {
+    const field = name => target.closest('.fx-fields')?.querySelector('[data-config-key="' + name + '"]')?.closest('.fx-field')
+    function reset(name) {
+      clear(name)
+      field(name)?.dispatchEvent(new target.ownerDocument.defaultView.Event('reset-option'))
+    }
+    if (key === 'mode') {
+      if (target.dataset.accessGrant) {
+        config.accessGrant = target.dataset.accessGrant
+        reset('approvalChat')
+      } else clear('accessGrant')
+    } else if (changed && (key === 'provider' || key === 'project') && config.accessGrant) {
+      clear('accessGrant')
+      reset('mode')
+    }
+    if (key === 'mode' || key === 'project' || key === 'provider') {
+      field('approvalChat')?.dispatchEvent(new target.ownerDocument.defaultView.Event('permission-change'))
+    }
+  }
   for (const [name, rule] of Object.entries(meta?.fieldRules || {})) {
     if (rule.selector !== key && !rule.resetOn?.includes(key)) continue
     if (rule.resetOn?.includes(key) || fieldMode(meta, config, name) === 'hidden') clear(name)

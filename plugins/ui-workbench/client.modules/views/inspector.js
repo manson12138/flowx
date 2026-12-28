@@ -59,7 +59,7 @@ function renderNodeInspector(state, node) {
   const warnings = nodeWarnings(state, node)
   for (const [key, property] of Object.entries(properties || {})) {
     const mode = fieldMode(meta, node.config, key)
-    if (mode === 'hidden') continue
+    if (mode === 'hidden' || property?.editor === 'hidden') continue
     fields.push(fieldElement(node, key, property || {}, mode === 'required' || required.has(key), node.config ? node.config[key] : undefined, state))
   }
   if (!properties) {

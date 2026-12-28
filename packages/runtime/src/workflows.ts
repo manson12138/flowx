@@ -573,6 +573,7 @@ export class RuntimeService implements WorkflowsService {
         append(event)
       }
       const exec: NodeExecutionContext = {
+        nodeId: graph.nodeId,
         workflow: { definitionId: record.id, workflowTitle: initialFold.workflowTitle },
         ...initialFold.guardCommands && { guardCommands: true },
         graphContext: context,

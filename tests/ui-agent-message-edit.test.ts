@@ -101,3 +101,59 @@ test('Agent lets readers copy during a run and edit a turn inline without overwr
   assert.equal(find('.ag-messages'), thread)
   assert.equal(find(input), null)
 })
+
+test('Reply actions follow the latest turn and chat times apply only to the opening prompt and final reply', async t => {
+  const restore = installDom()
+  const project = { id: 'p', name: 'project', bindings: {} }
+  const chat = { id: 'c', project: project.id, provider: 'test', title: '消息', mode: 'ask' }
+  const provider = { id: 'test', name: 'Test', modes: [{ id: 'ask', name: '由我批准' }] }
+  const startedAt = new Date().setHours(14, 14, 0, 0)
+  const lastMessageAt = startedAt + 5 * 60000
+  const turns = ['a', 'b', 'c'].map(id => ({
+    id, chat: chat.id, status: 'completed', input: { text: '提问 ' + id, images: [] },
+    items: [{ id, type: 'message', phase: 'final_answer', text: '答复 **' + id + '**',
+      sentAt: id === 'a' ? startedAt + 60000 : undefined }],
+  }))
+  let stream!: Stream
+  class Stream extends window.EventTarget {
+    constructor() { super(); stream = this }
+    close() {}
+  }
+  Object.assign(window, { EventSource: Stream })
+  let copied = ''
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (s: string) => { copied = s } }, configurable: true })
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [provider], channels: [], tasks: [] })
+    if (url === '/api/agent/models/test') return Response.json([{ id: 'model', name: 'Model', efforts: [] }])
+    if (url === '/api/agent/chats/c') return Response.json({ turns, requests: [] })
+    if (url === '/api/agent/chats/c/summary') return Response.json({ startedAt, lastMessageAt })
+    throw Error(url)
+  })
+  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
+  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)
+  await waitFor(() => find('.ag-reply-actions.latest time'))
+  const rows = [...document.querySelectorAll<HTMLElement>('.ag-reply-actions')]
+  assert.deepEqual(rows.map(row => row.classList.contains('latest')), [false, false, true])
+  assert.deepEqual(rows.map(row => row.querySelector('time')?.textContent), ['14:15', undefined, '14:19'])
+  assert.equal(rows[2].querySelector('button')!.nextElementSibling?.tagName, 'TIME')
+  assert.deepEqual([...document.querySelectorAll('.ag-user-actions time')].map(time => time.textContent), ['14:14'])
+  rows[0].querySelector('button')!.click()
+  assert.equal(copied, '答复 **a**')
+  const feed = find('.ag-messages')!
+  feed.scrollTop = 92
+  turns.push({ ...turns[2], id: 'd', status: 'running', items: [] })
+  stream.dispatchEvent(new window.MessageEvent('refresh', { data: JSON.stringify({ started: chat.id }) }))
+  await waitFor(() => find('.ag-working'))
+  assert.equal(find('.ag-reply-actions.latest'), null)
+  assert.equal(document.querySelectorAll('.ag-reply-actions')[2], rows[2])
+  const reply = { id: 'last', type: 'message', text: '新回复', sentAt: lastMessageAt + 60000 }
+  stream.dispatchEvent(new window.MessageEvent('turn', { data: JSON.stringify({
+    turn: { id: 'd', chat: 'c', status: 'completed', items: [reply] }, requests: [],
+  }) }))
+  assert.equal((await waitFor(() => find('.ag-reply-actions.latest time'))).textContent, '14:20')
+  assert.equal(document.querySelectorAll('.ag-reply-actions').length, 4)
+  assert.equal(rows[2].querySelector('time')?.textContent, '14:19')
+  assert.equal(feed.scrollTop, 92)
+})

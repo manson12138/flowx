@@ -1,7 +1,7 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
-import { createContext, createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, createElement as h, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 export const PreviewContext = createContext(null)
 
@@ -57,6 +57,14 @@ const paths = {
   integration: 'M10 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM21 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM14 7a3.5 3.5 0 1 1 7 0 3.5 3.5 0 1 1-7 0ZM10 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM9.2 14.6l5.6-5.2',
   terminal: 'M7 3.5h10q3.5 0 3.5 3.5v10q0 3.5-3.5 3.5H7q-3.5 0-3.5-3.5V7Q3.5 3.5 7 3.5ZM8 9.5l2.5 2.5L8 14.5m5 0h3.5',
   laptop: 'M4 16V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10M4 16h16l2 3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z',
+  desktop: 'M6 4h12q3.5 0 3.5 3.5v6Q21.5 17 18 17H6q-3.5 0-3.5-3.5v-6Q2.5 4 6 4ZM12 17v3M8.5 20h7',
+  browser: 'M11 19.5H6q-3 0-3-3v-9q0-3 3-3h12q3 0 3 3V12M3 9h18M13 12.5l2.7 8.3 1.7-3.4 3.5-1.6Z',
+  knowledge: 'M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM9 16a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm12 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM5 11l2-4m10 0 2 4m-9 8h4',
+  agents: 'M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2.5 20a6.5 5.5 0 0 1 13 0M16 5a3.5 3.5 0 0 1 0 7m1 3q4.5.5 4.5 5',
+  compact: 'M4 12h16M12 2v6m-3-3 3 3 3-3m-3 17v-6m-3 3 3-3 3 3',
+  signal: 'M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0M12 19h.1',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+  settings: 'M4 7h3m5 0h8M4 17h8m5 0h3M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Zm5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
   book: 'M6 6H4.5Q3 6 3 7.5v10Q3 19 4.5 19c3 0 5.5.5 7.5 2 2-1.5 4.5-2 7.5-2Q21 19 21 17.5v-10Q21 6 19.5 6C16 6 14 7 12 9v12c-1-2.6-3.3-4.3-6-5V3c2.6.6 5 2.7 6 6',
   web: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-18 0h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
   tool: 'm14 6 3 3 4-4a6 6 0 0 1-7 8l-7 7a2 2 0 0 1-3-3l7-7a6 6 0 0 1 8-7Z',
@@ -80,10 +88,10 @@ const paths = {
   copy: 'M9 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM3 16V5a2 2 0 0 1 2-2h11',
 }
 
-export function icon(name, size = 17) {
+export function icon(name, size = 17, motion) {
   return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: name === 'stop' ? 'currentColor' : 'none',
     stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round',
-    'aria-hidden': true }, h('path', { d: paths[name] }))
+    'aria-hidden': true, className: motion ? 'ag-motion' : undefined }, h('path', { d: paths[name] }), motion)
 }
 
 export function button(title, onClick, content, props = {}) {
@@ -118,6 +126,21 @@ export function Menu({ title, trigger, triggerRef, children, className = '', clo
     open && h('div', { className: 'ag-popup', onClick: e => { if (closeOnSelect && e.target.closest('button')) toggle(false) } }, children))
 }
 
+const clock = { hour: '2-digit', minute: '2-digit' }
+const today = new Intl.DateTimeFormat('zh-CN', clock)
+const week = new Intl.DateTimeFormat('zh-CN', { ...clock, weekday: 'long' })
+const date = new Intl.DateTimeFormat('zh-CN', { ...clock, month: 'short', day: 'numeric' })
+const full = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeStyle: 'long' })
+
+export function sentTime(sentAt) {
+  if (!Number.isFinite(sentAt)) return null
+  const sent = new Date(sentAt)
+  const now = new Date()
+  const recent = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)
+  const format = sent.toDateString() === now.toDateString() ? today : sent < now && sent >= recent ? week : date
+  return h('time', { dateTime: sent.toISOString(), title: full.format(sent) }, format.format(sent))
+}
+
 export function Copy({ text, label = '复制' }) {
   const [ok, set] = useState(false)
   return button(ok ? '已复制' : label, async event => {
@@ -125,6 +148,17 @@ export function Copy({ text, label = '复制' }) {
     try { await window.navigator.clipboard.writeText(text); set(true) }
     catch { await copyModal(owner, text) }
   }, icon(ok ? 'check' : 'copy', 15), { onBlur: () => set(false) })
+}
+
+const ParentOpen = createContext(true)
+
+// A closing Reveal retains its children for the animation. Reset their toggles
+// now so reversing the fold also opens just one level.
+export function useDisclosure(initial = false) {
+  const parentOpen = useContext(ParentOpen)
+  const [open, setOpen] = useState(initial)
+  if (!parentOpen && open) setOpen(false)
+  return [open, setOpen]
 }
 
 // Mount expensive tool output only on demand. Keep it through the closing
@@ -171,5 +205,5 @@ export function Reveal({ open, inline, preview, live, children }) {
   if (!present) return null
   return h(tag, {
     ref: host, className: 'ag-reveal' + (preview ? ' preview' : live ? ' expanded' : ''), inert: !preview && !open,
-  }, h(tag, null, content))
+  }, h(tag, null, h(ParentOpen.Provider, { value: open }, content)))
 }

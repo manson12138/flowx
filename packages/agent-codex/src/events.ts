@@ -12,16 +12,17 @@ function tail(text?: string) {
   return notice + text.slice(notice.length - 32000)
 }
 
-function commandAction(actions: Payload[]): Item['action'] {
+function commandAction(actions: Payload[], cwd?: string): Item['action'] {
   const first = actions[0]
   if (first && actions.every(a => a.type === 'read')) {
-    return { type: 'read', target: actions.map(a => a.name || a.path).join('、'), path: actions.map(a => a.path).join('\n') }
+    return { type: 'read', target: actions.map(a => a.name || a.path).join('、'),
+      path: actions.map(a => a.path || a.name).join('\n'), cwd }
   }
   if (actions.length === 1) {
     if (first.type === 'search') return { type: 'search', target: first.query ?? undefined, path: first.path ?? undefined }
     if (first.type === 'listFiles') return { type: 'list', path: first.path ?? undefined }
   }
-  return { type: 'command' }
+  return { type: 'command', cwd }
 }
 
 function label(value: unknown) {
@@ -51,20 +52,58 @@ function catalogResult(tool: string, text: unknown) {
   } catch { return }
 }
 
+// Keep the source name when Codex resends a call without its result. Only
+// the two REPLs use toolSurface. Other servers cannot supply this override.
+function toolSource(item: Payload, previous?: Item['tool']) {
+  if (item.type !== 'mcpToolCall') return
+  const { server, appContext } = item
+  const repl = server === 'cua_repl' || server === 'node_repl'
+  const surface = repl && item.result?._meta?.['codex/toolSurface']
+  if (surface?.kind === 'browserUse') {
+    const family = surface.backend === 'chrome' ? label(surface.browserFamily) || 'chrome' : undefined
+    return { surface: 'browser' as const, integration: family ? family[0].toUpperCase() + family.slice(1) : '浏览器' }
+  }
+  if (surface?.kind === 'computerUse') {
+    const app = surface.app
+    const name = app?.kind === 'displayName' ? label(app.displayName) : label(app?.appId)
+    return { surface: 'computer' as const, integration: name === 'com.google.Chrome' ? 'Chrome' : name }
+  }
+  if (previous?.surface) return { surface: previous.surface, integration: previous.integration }
+  if (server === 'computer-use') {
+    const args = item.arguments
+    const app = args?.app
+    const name = label(app?.displayName) ?? label(app?.name) ?? label(app) ?? label(args?.appName) ?? label(args?.app_name)
+    return { surface: 'computer' as const, integration: name ?? previous?.integration }
+  }
+  const integration = label(appContext?.appName) ?? previous?.integration ?? (!repl
+    ? label(server?.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase())) : undefined)
+  return integration ? { integration } : undefined
+}
+
+// A few Codex actions use the same method for several distinct operations.
+// Resolve the variant here so the summary never needs the arguments.
+function codexAction(item: Payload, previous?: Item) {
+  const { tool, arguments: args } = item
+  if (!args && previous?.action?.type === 'dynamic') return previous.action.target
+  if (tool === 'automation_update' && ['create', 'view', 'delete', 'update', 'suggested_create'].includes(args?.mode)) {
+    return 'automation_' + args.mode
+  }
+  if (tool === 'open_in_codex' && ['browser', 'review', 'terminal'].includes(args?.target?.type)) {
+    return 'open_' + args.target.type
+  }
+  if (tool === 'set_thread_archived' && args?.archived === false) return 'restore_chat'
+  if (tool === 'set_thread_pinned' && args?.pinned === false) return 'unpin_chat'
+  return tool
+}
+
 function toolCall(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item {
   const { id, status, durationMs, tool, arguments: args } = item
   const server = item.server ?? item.namespace
   const name = server ? server + ' · ' + tool : tool
   const runtime = item.type === 'mcpToolCall' && mcp && server === mcp.name && Object.hasOwn(mcp.labels, tool)
-  const title = server === 'cua_repl' ? label(args?.title) : label(item.appContext?.actionName)
+  const title = server === 'cua_repl' || server === 'node_repl' ? label(args?.title) : label(item.appContext?.actionName)
   const content = item.result?.content ?? item.contentItems
   const prior = previous?.tool?.name === name ? previous : undefined
-  // Codex can resend the same item at turn completion without its original
-  // arguments or result.
-  const integration = item.type === 'mcpToolCall' && server !== 'cua_repl' && server !== 'computer-use'
-    ? label(item.appContext?.appName) ?? prior?.tool?.integration ??
-      label(server?.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase()))
-    : undefined
   const input = runtime && args ? runtimeInput(tool, args) : undefined
   let result = runtime && status !== 'failed' ? catalogResult(tool, content?.[0]?.text) : undefined
   if (!result && Array.isArray(content) && content.length && status !== 'failed') {
@@ -73,9 +112,10 @@ function toolCall(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item {
   }
   const failure = status === 'failed' && (item.error?.message ?? (runtime && content?.[0]?.text))
   return {
-    id, type: 'activity', status, text: (runtime && mcp.labels[tool]) || title || prior?.text || name,
+    id, type: 'activity', status: item.success === false ? 'failed' : status,
+    text: (runtime && mcp.labels[tool]) || title || prior?.text || name,
     detail: typeof failure === 'string' ? safeText(failure).slice(0, 2048) : prior?.detail,
-    tool: { name, integration, input: input ?? prior?.tool?.input, result: result ?? prior?.tool?.result,
+    tool: { name, ...toolSource(item, prior?.tool), input: input ?? prior?.tool?.input, result: result ?? prior?.tool?.result,
       durationMs: Number.isSafeInteger(durationMs) && durationMs >= 0 ? durationMs : prior?.tool?.durationMs },
   }
 }
@@ -86,24 +126,40 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
     ({ id, type: 'activity', status, text, detail: tail(detail), action })
   switch (item.type) {
     case 'commandExecution':
-      return { ...tool(item.command, item.aggregatedOutput, commandAction(item.commandActions ?? [])),
+      return { ...tool(item.command, item.aggregatedOutput, commandAction(item.commandActions ?? [], item.cwd ?? previous?.action?.cwd)),
         exitCode: item.exitCode ?? undefined }
     case 'fileChange': {
       const paths = item.changes.map((c: Payload) => c.kind?.move_path ? c.path + ' → ' + c.kind.move_path : c.path)
       const diff = item.changes.map((c: Payload, i: number) =>
         (paths.length > 1 ? paths[i] + '\n' : '') + editDetail(typeof c.diff === 'string' ? c.diff : '', c.kind?.type)).join('\n')
-      return tool(paths.join('、'), diff, { type: 'edit' })
+      const change = item.changes[0]?.kind?.type
+      return tool(paths.join('、'), diff, { type: 'edit', path: item.changes.map((c: Payload) => c.path).join('\n'),
+        change: ['add', 'delete'].includes(change) && item.changes.every((c: Payload) => c.kind?.type === change) ? change : undefined })
     }
     case 'webSearch': {
       const a = item.action
-      const target = a?.queries?.join('、') || a?.query || item.query || a?.url || ''
-      return tool(target, a?.url && a.url !== target ? a.url : undefined, { type: 'web' })
+      const target = a?.type === 'findInPage' && a.pattern ? "'" + a.pattern + "'" + (a.url ? ' in ' + a.url : '')
+        : a?.url || a?.query || a?.queries?.find((q: string) => q.trim()) || item.query || previous?.text || ''
+      const queries = a?.queries?.length > 1 ? a.queries.join('\n') : undefined
+      return tool(target, queries || previous?.detail, { type: 'web' })
     }
     case 'mcpToolCall':
-    case 'dynamicToolCall':
-    case 'collabAgentToolCall': return toolCall(item, mcp, previous)
+    case 'dynamicToolCall': {
+      const entry = toolCall(item, mcp, previous)
+      const server = item.server ?? item.namespace
+      if (server === 'codex_app' || (server == null && item.type === 'dynamicToolCall')) {
+        entry.action = { type: 'dynamic', target: codexAction(item, previous) }
+      } else if (item.type === 'dynamicToolCall') entry.action = { type: 'dynamic' }
+      return entry
+    }
+    case 'collabAgentToolCall': return { ...toolCall(item, mcp, previous),
+      action: { type: 'agent', target: item.tool, count: item.receiverThreadIds?.length || undefined } }
+    case 'subAgentActivity': return tool(label(item.agentPath) || '子智能体', undefined, { type: 'agent', target: item.kind })
     case 'imageView': return tool(item.path, undefined, { type: 'image' })
-    case 'contextCompaction': return tool('压缩上下文')
+    case 'imageGeneration': return { ...tool('生成图像', undefined, { type: 'generate' }),
+      status: status === 'in_progress' ? 'inProgress' : status }
+    case 'contextCompaction': return tool('压缩上下文', undefined, { type: 'compact' })
+    case 'sleep': return tool('等待', undefined, { type: 'wait', target: Math.ceil(item.durationMs / 1000) + ' 秒' })
     case 'agentMessage': case 'plan': {
       const message: Item = { id, type: item.type === 'plan' ? 'plan' : 'message', text: item.text, phase: item.phase ?? undefined }
       if (item.type === 'agentMessage' && Array.isArray(item.questions) && item.questions.length) {
@@ -194,7 +250,7 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
       const text = p.plan.map((step: Payload) => (step.status === 'completed' ? '✓ ' : '· ') + step.step).join('\n')
       put({ id: 'plan', type: 'plan', text })
     } else if (method === 'error' && p.willRetry) {
-      put({ id: 'retry', type: 'activity', text: '正在重新连接', detail: p.error?.message })
+      put({ id: 'retry', type: 'activity', text: '正在重新连接', detail: p.error?.message, action: { type: 'retry' } })
     }
   }
   return { record, items, labels, changes: (cwd: string) => fileChanges(cwd, diff, edits.values()) }

@@ -11,55 +11,189 @@ function displayCommand(text) {
   return body
 }
 
-// A conditional chain can skip some of the reported reads. Keep it as a
-// single shell operation when it has alternatives, fails or mixes sequences.
+// A conditional chain can skip some of the reported reads. Keep it as one
+// shell operation when it has alternatives or mixes && with other sequences.
 function conditionalCommand(command) {
   if (!/&&|\|\|/.test(command)) return false
   const operators = command.trim().replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gu, '_').replace(/&&\s+/g, '&& ')
   return operators.includes('||') || (operators.includes('&&') && /[;\n]./s.test(operators))
 }
 
+const integrations = new Intl.ListFormat('zh-CN')
 const runtime = {
   flowx_read: 'Flowx read',
   flowx_call: 'Flowx call',
   flowx_search: 'Flowx search',
 }
 
+// Codex's own named actions are summary segments, not an integration
+// named "Codex App". Other namespaces may define identically named tools.
+const codexActions = {
+  create_side_chat: ['chat', '打开旁侧聊天'], create_thread: ['new', '创建聊天'], fork_thread: ['workflow', '创建聊天分支'],
+  list_threads: ['chat', '列出聊天'], list_archived_threads: ['archive', '列出已归档聊天'], read_thread: ['chat', '读取聊天'],
+  send_message_to_thread: ['chat', '发送消息'], set_thread_speed: ['chat', '调整聊天速度'], wait_threads: ['clock', '等待聊天'],
+  handoff_thread: ['agents', '移交聊天'], get_handoff_status: ['agents', '检查移交状态'],
+  set_thread_archived: ['archive', '归档聊天'], restore_chat: ['archive', '恢复聊天'], set_thread_title: ['rename', '修改聊天标题'],
+  set_thread_pinned: ['pin', '置顶聊天'], unpin_chat: ['unpin', '取消置顶聊天'], share_thread: ['send', '分享聊天'],
+  list_projects: ['folder', '列出项目'], create_project: ['folder', '创建项目'], move_thread_to_project: ['folder', '移动聊天'],
+  create_worktree: ['workflow', '创建工作树'], get_worktree_creation_status: ['workflow', '检查工作树状态'],
+  create_sidebar_section: ['folder', '创建分区'], rename_sidebar_section: ['rename', '重命名分区'],
+  delete_sidebar_section: ['close', '删除分区'], move_thread_to_sidebar_section: ['folder', '移动聊天'],
+  move_project_to_sidebar_section: ['folder', '移动项目'], reorder_section: ['menu', '调整顺序'],
+  reorder_sidebar_projects: ['menu', '调整项目顺序'], reorder_sidebar_sections: ['menu', '调整分区顺序'],
+  automation_create: ['clock', '创建自动化'], automation_update: ['clock', '更新自动化'], automation_view: ['clock', '查看自动化'],
+  automation_delete: ['clock', '删除自动化'], automation_suggested_create: ['clock', '建议创建自动化'],
+  navigate_to_codex_page: ['chat', '打开页面'], open_in_codex: ['document', '打开文件'], open_browser: ['web', '打开浏览器'],
+  open_terminal: ['terminal', '打开终端'], open_review: ['changes', '打开审查'], read_thread_terminal: ['terminal', '读取终端'],
+  list_attachments: ['document', '列出附件'], remove_attachment: ['clip', '移除附件'], create_attachment: ['clip', '添加附件'],
+  attach_pull_request: ['clip', '附加拉取请求'], attach_worktree: ['clip', '附加工作树'],
+  read_settings: ['settings', '读取设置'], write_settings: ['settings', '更新设置'], get_usage_limits: ['clock', '检查用量限制'],
+  uninstall_plugin: ['integration', '卸载插件'], capture_screen_context: ['desktop', '获取屏幕内容'],
+  list_hosts: ['desktop', '列出主机'], request_option_picker: ['menu', '请求选择'], load_workspace_dependencies: ['tool', '加载工作区依赖'],
+}
+
+function dynamicSummary(item, active, status) {
+  const { target } = item.action
+  if (Object.hasOwn(codexActions, target)) {
+    const [glyph, verb] = codexActions[target]
+    const prefix = active ? '正在' : status === '已停止' ? '已停止' : status === '失败' ? '未能' : '已'
+    return { glyph, label: prefix + verb }
+  }
+  return { glyph: 'tool', label: humanize(item.tool.name.split(' · ').at(-1)) }
+}
+
+function humanize(name) {
+  return name.replace(/[_-]+/g, ' ').replace(/^./, c => c.toUpperCase())
+}
+
 function toolSummary({ tool, text }) {
   const name = tool?.name ?? text
-  if (name === 'cua_repl · js' || name === 'cua_repl · js_reset') {
-    const fallback = name.endsWith('js_reset') ? '重置电脑操作环境' : '操作电脑'
-    return { glyph: 'laptop', label: text === name ? fallback : text }
+  const [server, method] = name.split(' · ')
+  const { surface, integration } = tool ?? {}
+  if (surface || ['cua_repl', 'computer-use', 'node_repl'].includes(server)) {
+    const glyph = surface === 'browser' ? 'browser' : surface || server !== 'node_repl' ? 'desktop' : 'terminal'
+    const fallback = glyph === 'terminal' ? '运行 JavaScript' : glyph === 'browser' ? '操作浏览器'
+      : method === 'js_reset' ? '重置电脑操作环境' : '操作电脑'
+    return { glyph, label: text === name ? fallback : text, source: integration, category: tool ? 'command' : 'tool' }
   }
-  const [server, method] = tool?.name.split(' · ') ?? []
   if (server === 'flowx_runtime' && Object.hasOwn(runtime, method)) {
-    return { glyph: 'integration', label: runtime[method], source: tool.integration || 'Flowx Runtime' }
+    return { glyph: 'integration', label: runtime[method], source: integration || 'Flowx Runtime' }
   }
-  if (tool?.integration) return { glyph: 'integration', label: text, source: tool.integration }
+  if (integration) return { glyph: 'integration', label: name === text ? humanize(method || name) : text, source: integration }
   return { glyph: text.startsWith('搜索 ') ? 'search' : 'tool', label: text, target: tool?.input && ' · ' + tool.input }
 }
 
-function summary(item, type, active, failed, command) {
+function webCommand(command) {
+  if (!/^\s*curl\s/.test(command) || /\s(?:-X\s*|--request(?:=|\s+))(POST|PUT|PATCH|DELETE)\b/i.test(command) ||
+      /\s(?:--data(?:-[^\s=]+)?|--json|--form|--upload-file|-[dFT])(?:=|\s|$)/.test(command)) return false
+  return command.match(/\bhttps?:\/\/[^\s'"<>]+/gi)?.some(value => {
+    try {
+      const { hostname } = new URL(value)
+      return hostname !== 'localhost' && !hostname.startsWith('127.')
+    } catch { return false }
+  })
+}
+
+function webQuery(text) {
+  const sites = new Set()
+  const rest = text.replace(/\bsite:([^\s]+)/giu, (match, site) => {
+    try { sites.add(new URL('https://' + site).hostname.replace(/^www\./, '')) } catch { return match }
+    return ''
+  }).replace(/\bOR\b/g, ' ').replace(/\s+/g, ' ').trim()
+  return sites.size && rest ? rest + ' | ' + [...sites].join(' · ') : text
+}
+
+// Resolve relative skill reads against the actual working directory, not
+// against the project root. A project's ordinary SKILL.md is still a file.
+function readPath(path, cwd) {
+  if (!cwd || path.startsWith('/')) return path
+  const parts = cwd.split('/')
+  for (const segment of path.split('/')) {
+    if (segment === '..') parts.pop()
+    else if (segment && segment !== '.') parts.push(segment)
+  }
+  return parts.join('/')
+}
+
+function skillName(path) {
+  if (!/\/skill\.md$/i.test(path)) return
+  const match = /(?:^|\/)(?:\.codex|\.agents)\/skills\/(?:[^/]+\/)*([^/]+)\/skill\.md$/i.exec(path)
+    ?? /(?:^|\/)plugins\/(?:cache\/[^/]+\/[^/]+\/[^/]+\/)?(?:.*\/skills\/)?([^/]+)\/skill\.md$/i.exec(path)
+    ?? /(?:^|\/)plugins\/cache\/[^/]+\/([^/]+)\/[^/]+\/skill\.md$/i.exec(path)
+  return match && humanize(match[1]).replace(/\b[a-z]/g, c => c.toUpperCase())
+}
+
+const agentVerbs = {
+  spawnAgent: '启动', sendInput: '发送输入给', resumeAgent: '恢复', wait: '等待', closeAgent: '关闭',
+  sendMessage: '发送消息给', followupTask: '分配后续任务给', interruptAgent: '中断', listAgents: '列出',
+}
+
+function agentSummary({ action, tool, text }, active, status) {
+  if (!tool) {
+    const result = { started: '已启动', interacted: '已交互', interrupted: '已中断', completed: '已完成' }
+    return { glyph: 'agents', label: text + ' ' + (result[action.target] || '活动') }
+  }
+  const verb = agentVerbs[action.target] || '调用'
+  const agents = (action.count ? ' ' + action.count + ' 个' : '') + '子智能体'
+  const label = status === '已停止' ? '已中断' : status === '失败' ? verb + agents + '失败'
+    : active ? '正在' + verb + agents : action.target === 'wait' ? '已结束等待' + agents : '已' + verb + agents
+  return { glyph: 'agents', label }
+}
+
+function summary(item, type, active, status, command, paths) {
   const { text, action } = item
-  const { path, target } = action ?? {}
+  const { path, target, change } = action ?? {}
+  const folder = path && path !== '.' ? path.replace(/\/+$/, '').split('/').at(-1) : ''
+  const stopped = status === '已停止'
   switch (type) {
-    case 'read': return { glyph: 'book', label: active ? '正在读取 ' : '已读取 ', target: target || path, file: true }
-    case 'list': return { glyph: 'folder', label: (active ? '正在列出' : '已列出') + (path ? ' ' + path + ' 中的文件' : '文件') }
+    case 'read': {
+      const skill = paths.length === 1 && skillName(paths[0])
+      if (skill) {
+        const internal = /\/\.system\/internal-knowledge\/SKILL\.md$/i.test(paths[0])
+        return { glyph: internal ? 'knowledge' : 'tool', category: 'skill', label: active ? '正在读取 ' : '已读取 ',
+          target: internal ? '内部知识' : skill + ' 技能', file: true }
+      }
+      return { glyph: 'book', label: active ? '正在读取 ' : '已读取 ', target: target || path, file: true }
+    }
+    case 'list': return { glyph: 'folder', heading: folder ? '正在列出 ' + folder + ' 文件夹中的文件' : '正在列出文件',
+      label: (active ? '正在列出' : '已列出') + (path && path !== '.' ? ' ' + path + ' 中的文件' : '文件') }
     case 'search': {
-      const where = path && path !== '.' ? '在 ' + path + ' 中' : ''
-      const what = target ? '对“' + target + '”进行搜索' : '搜索文件'
-      return { glyph: 'search', label: (active ? '正在' : '已') + where + what }
+      const heading = folder ? '正在搜索 ' + folder + ' 文件夹中的文件' : target ? '正在搜索 ' + target : '正在搜索文件'
+      const query = target ? '“' + target + '”' : '文件'
+      const label = folder ? (active ? '正在' : '已在') + ' ' + path + ' 中搜索' + query
+        : active ? '正在搜索' + query : target ? '已对' + query + '进行搜索' : '已搜索文件'
+      return { glyph: 'search', label, heading }
     }
     case 'command': {
+      if (stopped) return { glyph: 'stop', label: '已停止 ' + text, inlineStatus: true }
       if (item.status === 'declined') return { glyph: 'terminal', label: '已拒绝执行 ' + text, inlineStatus: true }
       if (item.status === 'failed' || item.exitCode) {
         return { glyph: 'terminal', label: '命令执行失败（' + text + '）', inlineStatus: true }
       }
-      return { glyph: 'terminal', label: failed ? '' : active ? '正在运行 ' : '已运行 ', target: command }
+      const web = (active || item.exitCode === 0) && webCommand(command)
+      return { glyph: web ? 'web' : 'terminal', category: web ? 'web' : 'command',
+        heading: web ? '正在搜索网页' : '正在运行命令',
+        label: status === '等待批准' ? '' : active ? '正在运行 ' : '已运行 ', target: command }
     }
-    case 'web': return { glyph: 'web', label: active ? '正在搜索网页 ' : '已搜索网页 ', target: text }
-    case 'edit': return { glyph: 'new', label: failed ? '编辑 ' : active ? '正在编辑 ' : '已编辑 ', target: text, file: true }
+    case 'web': return { glyph: 'search', label: active ? '正在搜索网页' : '已搜索网页',
+      target: text && '：' + webQuery(text) + (item.detail?.includes('\n') ? ' ...' : '') }
+    case 'edit': {
+      const verb = change === 'add' ? '创建' : change === 'delete' ? '删除' : '编辑'
+      const cancelled = stopped || item.status === 'declined'
+      const prefix = cancelled ? '已停止' : active ? '正在' : status === '成功' ? '已' : ''
+      return { glyph: 'rename', heading: '正在编辑文件', label: prefix + verb + ' ', file: true,
+        category: cancelled && change === 'add' ? 'stoppedCreate' : 'edit',
+        target: text.split('、').map(p => p.split('/').at(-1)).join('、') || '文件' }
+    }
     case 'image': return { glyph: 'image', label: active ? '正在查看图片 ' : '已查看图片 ', target: text }
+    case 'generate': return { glyph: 'image', label: active ? '正在生成图像' : stopped ? '图像生成已中断'
+      : status === '失败' ? '图像生成失败' : '已生成图像' }
+    case 'compact': return { glyph: 'compact', label: active ? '正在压缩上下文' : stopped ? '压缩已中断'
+      : status === '失败' ? '上下文压缩失败' : '上下文已压缩' }
+    case 'wait': return { glyph: 'clock', label: stopped ? '已停止等待' : (active ? '正在等待 ' : '已等待 ') + target }
+    case 'retry': return { glyph: 'signal', label: text }
+    case 'agent': return agentSummary(item, active, status)
+    case 'dynamic': return dynamicSummary(item, active, status)
     default: return toolSummary(item)
   }
 }
@@ -70,7 +204,7 @@ export function describeActivity(item, running, waiting) {
     : ['stopped', 'interrupted', 'inProgress'].includes(item.status) ? '已停止'
     : item.exitCode ? '退出代码 ' + item.exitCode : item.status === 'failed' ? '失败' : '成功'
   const failed = !active && !waiting && status !== '成功'
-  let type = item.tool ? 'tool' : item.action?.type ?? (shell.test(item.text) ? 'command' : 'tool')
+  let type = item.action?.type ?? (!item.tool && shell.test(item.text) ? 'command' : 'tool')
   let command
   if (['read', 'list', 'search', 'command'].includes(type)) {
     command = displayCommand(item.text)
@@ -79,12 +213,19 @@ export function describeActivity(item, running, waiting) {
       command = item.text
     }
   }
-  return { item, type, command, active, status, failed, waiting, ...summary(item, type, active, failed, command) }
+  const paths = type === 'read' || type === 'edit'
+    ? (item.action.path || item.action.target || item.id).split('\n').map(p => readPath(p, item.action.cwd)) : []
+  return { item, type, category: type, command, paths, active, status, failed, waiting,
+    ...summary(item, type, active, status, command, paths) }
 }
 
+// The header uses the first segment's icon, independent of arrival order.
+// For example a later integration takes priority over an earlier file read.
 const counts = {
+  skill: n => '已加载' + (n === 1 ? '一个' : n + ' 个') + '工具',
   tool: n => n === 1 ? '已调用一个工具' : '已进行 ' + n + ' 次工具调用',
   edit: n => '已编辑' + (n === 1 ? '一个' : n + ' 个') + '文件',
+  stoppedCreate: n => '已停止创建' + (n === 1 ? '一个' : n + ' 个') + '文件',
   read: n => '已读取' + (n === 1 ? '一个' : n + ' 个') + '文件',
   search: n => '已搜索文件 ' + n + ' 次',
   list: n => '已列出文件 ' + n + ' 次',
@@ -94,45 +235,56 @@ const counts = {
 }
 
 export function groupSummary(rows) {
-  const sources = new Set()
-  const files = new Set()
+  const sources = new Map()
   const totals = new Map()
+  const actions = new Map()
   let failed = 0
   for (const row of rows) {
-    const { type, item, source } = row
+    const { category, source } = row
     if (row.failed) failed++
     if (source) {
-      sources.add(source)
-      continue
-    }
-    if (type === 'read') {
-      for (const path of item.action.path?.split('\n') ?? [item.action.target || item.id]) files.add(path)
-    }
-    if (!totals.has(type)) totals.set(type, { count: 0, glyph: row.glyph })
-    totals.get(type).count++
+      if (!sources.has(source)) sources.set(source, row.glyph)
+    } else if (Object.hasOwn(counts, category)) {
+      if (!totals.has(category)) totals.set(category, { count: 0, files: new Set(), glyph: row.glyph })
+      const total = totals.get(category)
+      for (const path of row.paths) total.files.add(path)
+      total.count++
+    } else actions.set(JSON.stringify([row.item.tool?.name || row.item.id, row.label]), row)
   }
   const parts = []
+  let glyph
   if (sources.size) {
-    parts.push('已使用 ' + new Intl.ListFormat('zh-CN').format(sources) + ' 集成')
+    glyph = sources.values().next().value
+    parts.push('已使用 ' + integrations.format(sources.keys()) + (sources.get('浏览器') === 'browser' ? '' : ' 集成'))
   }
-  let glyph = sources.size ? 'integration' : undefined
   for (const [type, format] of Object.entries(counts)) {
     const total = totals.get(type)
     if (!total) continue
     glyph ??= total.glyph
-    parts.push(format(type === 'read' ? files.size : total.count))
+    parts.push(format(total.files.size || total.count))
+  }
+  for (const row of actions.values()) {
+    glyph ??= row.glyph
+    parts.push(row.label)
   }
   return { glyph, text: parts.join(''), failed }
 }
 
-// Only neighboring, successful calls with the same identity and visible label
-// can share a row. A call being inspected must keep its panel mounted.
+// A call being inspected must keep its panel mounted. Compare original
+// commands (including the shell) and cwd, never their shortened labels.
+function repeatKey({ item, failed, waiting, type, glyph, source, label }) {
+  if (item.status !== 'completed' || failed || waiting) return
+  if (type === 'command' && item.action?.type === 'command' && item.exitCode === 0) {
+    return JSON.stringify(['command', item.action.cwd, item.text])
+  }
+  if (source && glyph === 'integration') return JSON.stringify(['tool', item.tool.name, source, label])
+}
+
 export function activityRuns(rows, separate) {
   const runs = []
   for (const row of rows) {
     const last = runs.at(-1)
-    const key = row.source && row.item.status === 'completed' && !row.failed && !row.waiting && !separate.has(row.item.id)
-      ? JSON.stringify([row.item.tool.name, row.source, row.label]) : null
+    const key = !separate.has(row.item.id) && repeatKey(row)
     if (key && last?.key === key) last.rows.push(row)
     else runs.push({ key, rows: [row] })
   }

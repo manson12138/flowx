@@ -1,19 +1,20 @@
-import { createElement as h, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { button, Copy, Reveal, icon, PreviewContext, previewImages } from './ui.js'
+import { createElement as h, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { api, button, Copy, Reveal, icon, PreviewContext, previewImages, sentTime } from './ui.js'
 import { openRun, Origin } from './tasks.js'
-import { ActivityGroup, ImageGroup } from './activity.js'
+import { ActivityGroup, ImageGroup, StandaloneActivity } from './activity.js'
 import { FileChanges } from './changes.js'
 import { RichText } from './markdown.js'
 import { UserMessage } from './user-message.js'
 
 function activityGroup(item) {
   if (item?.type !== 'activity') return null
+  if (['agent', 'compact', 'generate', 'retry', 'wait'].includes(item.action?.type)) return StandaloneActivity
   return !item.tool && item.action?.type === 'image' && item.status === 'completed' && !item.exitCode
     ? ImageGroup : ActivityGroup
 }
 
 // Keep each run of tools or inspected images anchored to its first item as the stream grows.
-function groupActivities(turn, items, render, { owner, pending, history, closing }) {
+function groupActivities(turn, items, render, { owner, pending, history }) {
   const rows = []
   for (let i = 0; i < items.length;) {
     const item = items[i++]
@@ -23,9 +24,10 @@ function groupActivities(turn, items, render, { owner, pending, history, closing
       continue
     }
     const group = [item]
-    while (activityGroup(items[i]) === Group) group.push(items[i++])
-    rows.push(h(Group, { key: item.id, items: group, turn, pending, history, closing,
-      owner: group.includes(owner) ? owner : null }))
+    while (Group !== StandaloneActivity && activityGroup(items[i]) === Group) group.push(items[i++])
+    const current = group.includes(owner) ? owner : null
+    rows.push(h(Group, { key: item.id, items: group, turn, pending, history,
+      owner: current && !pending ? group.findLast(entry => entry.status === 'inProgress') ?? current : current }))
   }
   return rows
 }
@@ -38,7 +40,8 @@ function elapsed(ms) {
     .filter(Boolean).join(' ')
 }
 
-const Message = memo(function Message({ turn, edit, editor, pending, task, shell, connected, restoreText, cardView, followTail }) {
+const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, edit, editor, pending, task, shell,
+  connected, restoreText, cardView, followTail }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const [startedLive] = useState(running || turn.status === 'queued')
@@ -50,8 +53,8 @@ const Message = memo(function Message({ turn, edit, editor, pending, task, shell
   const total = '已执行 ' + count + ' 项操作'
   // The last tool group owns the status even between calls. Never append a
   // second row just because the next command hasn't arrived yet.
-  const owner = running && (turn.items.findLast(item => item.type === 'activity' &&
-    (pending ? item.id === pending.itemId : item.status === 'inProgress')) ?? (last?.type === 'activity' && last))
+  const owner = running && (pending && turn.items.find(item => item.type === 'activity' && item.id === pending.itemId)
+    || (last?.type === 'activity' && last))
   const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
     : last?.phase === 'final_answer' ? '正在回复' : turn.activityTitle || '正在思考'
   function render(item) {
@@ -66,7 +69,8 @@ const Message = memo(function Message({ turn, edit, editor, pending, task, shell
     const live = running && turn.live && item === last && !pending && !item.questions?.length
     return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text, onFrame: live ? followTail : undefined }),
       final && item === last && changes,
-      final && item === last && h(Copy, { text: item.text }))
+      final && item === last && h('div', { className: latest ? 'ag-reply-actions latest' : 'ag-reply-actions' },
+        h(Copy, { text: item.text }), sentTime(item.sentAt ?? lastMessageAt)))
   }
   // Keep the same grid around live work until it finishes closing. User
   // messages, cards and the reply stay in place outside those grids.
@@ -84,11 +88,9 @@ const Message = memo(function Message({ turn, edit, editor, pending, task, shell
       // its current height by the size of the new content in one frame.
       const id = items[first].id
       if (grouped) rows.push(h(Reveal, { key: 'history-' + id, open: expanded }, () =>
-        h('div', { className: 'ag-process' }, groupActivities(turn, items.slice(first, i), render,
-          { history: true, closing: !expanded }))))
+        h('div', { className: 'ag-process' }, groupActivities(turn, items.slice(first, i), render, { history: true }))))
       if (!grouped || startedLive) rows.push(h(Reveal, { key: 'work-' + id, live: !grouped, open: !grouped }, () =>
-        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render,
-          { owner, pending, closing: grouped }))))
+        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render, { owner, pending }))))
     }
     if (item) rows.push(render(item))
     start = i + 1
@@ -99,7 +101,8 @@ const Message = memo(function Message({ turn, edit, editor, pending, task, shell
     turn.input.localOnly && h('small', { className: 'ag-origin' }, '本轮回复仅在 Flowx 显示'),
     turn.input.to && h('small', { className: 'ag-origin' }, '直发' + turn.input.to),
     turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
-    h(UserMessage, { message: turn.input, images: turn.input.images, edit: edit && (() => edit(turn.id)), editor }),
+    h(UserMessage, { message: turn.input, images: turn.input.images,
+      sentAt: turn.input.sentAt ?? task?.created ?? startedAt, edit: edit && (() => edit(turn.id)), editor }),
     grouped && button('查看工作过程', () => toggle(!expanded),
       [Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total, icon('down', 13)],
       { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded }),
@@ -138,11 +141,38 @@ const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
       attachmentError && h('small', null, attachmentError)))
 })
 
+// A project chat starts with its first prompt and ends with its last message.
+// Never reuse those times for intermediate turns or channel traffic.
+function useChatTimes(first, latest, connected) {
+  const [times, setTimes] = useState(() => new Map())
+  const chat = first?.chat
+  const opening = first && first.input.sentAt == null && !first.task && !times.has('input-' + first.id) ? first.id : null
+  const reply = latest?.items.at(-1)
+  const closing = latest?.status === 'completed' && reply?.type === 'message' && reply.sentAt == null &&
+    !times.has('reply-' + latest.id) ? latest.id : null
+  useEffect(() => {
+    if (!chat || connected != null || (!opening && !closing)) return
+    let active = true
+    api('/chats/' + encodeURIComponent(chat) + '/summary').then(({ startedAt, lastMessageAt }) => {
+      // The current reply can become a historical one while the chat stays open.
+      if (active) setTimes(previous => {
+        const next = new Map(previous)
+        if (opening) next.set('input-' + opening, startedAt)
+        if (closing) next.set('reply-' + closing, lastMessageAt)
+        return next
+      })
+    }).catch(() => {}) // Timing metadata must not block the transcript.
+    return () => { active = false }
+  }, [chat, connected, opening, closing])
+  return times
+}
+
 export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount }) {
   const list = useRef(null)
   const visited = useRef(null)
   const [following, follow] = useState(true)
   const latest = turns.at(-1)
+  const times = useChatTimes(turns[0], latest, connected)
   const running = ['running', 'queued'].includes(latest?.status)
   const [editing, setEditing] = useState(null)
   const beginEdit = useCallback(id => setEditing({ id, after: latest?.id }), [latest?.id])
@@ -203,7 +233,9 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
         setEditing(current => current === editing ? null : current)
       }),
     } : null
-    rows.push(h(Message, { key: turn.id, turn, pending: turn === turns.at(-1) ? pending : null, shell, connected, restoreText, cardView,
+    rows.push(h(Message, { key: turn.id, turn, latest: turn === latest, pending: turn === latest ? pending : null,
+      shell, connected, restoreText, cardView,
+      startedAt: times.get('input-' + turn.id), lastMessageAt: times.get('reply-' + turn.id),
       edit: editable && editingIndex < 0 ? beginEdit : undefined, editor,
       followTail: turn.status === 'running' ? followTail : undefined,
       task: tasks?.find(task => task.turn === turn.id) || turn.task }))

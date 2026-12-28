@@ -20,8 +20,11 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   // Synthetic pointer events have no active hardware pointer in jsdom.
   t.mock.method(window.HTMLInputElement.prototype, 'setPointerCapture', () => {})
   Object.assign(globalThis, { window, document, Node, Element: window.Element })
-  let drags = 0
-  Object.assign(window, { __FLOWX_DESKTOP__: { async startDragging() { drags++ } } })
+  const windowActions: string[] = []
+  Object.assign(window, { __FLOWX_DESKTOP__: {
+    async startDragging() { windowActions.push('drag') },
+    async toggleMaximize() { windowActions.push('maximize') },
+  } })
   class Stream extends window.EventTarget {
     closed = false
     constructor() {
@@ -68,7 +71,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
       return Response.json({ id: 'demo' })
     }
     if (url === '/api/agent') return Response.json({ providers, sources: [{ id: 'jira', name: 'Jira' }], projects: available,
-      channels: [], chats: sent ? [{ id: 'c', title: chatTitle, running: true, ...sent }] : [] })
+      settings: { archiveDays: 3, concurrency: 1 }, channels: [], chats: sent ? [{ id: 'c', title: chatTitle, running: true, ...sent }] : [] })
     if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
     if (url === '/api/agent/models/second') return Response.json([{ id: 'other', name: 'Other', efforts: [] }])
     if (url === '/api/agent/models/codex?project=p' || url === '/api/agent/models/codex?project=demo') return Response.json([
@@ -398,13 +401,13 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(calls.filter(url => url === '/api/agent/chats/c').length, snapshots)
   assert.equal(find('.ag-head [title]'), null)
   assert.equal(find('.ag-head [aria-label="新建聊天"]'), null)
-  const press = (selector: string) => find(selector)!.dispatchEvent(new window.MouseEvent('mousedown', {
-    bubbles: true, cancelable: true, clientY: 20,
+  const press = (selector: string, clientY = 20, detail = 1) => find(selector)!.dispatchEvent(new window.MouseEvent('mousedown', {
+    bubbles: true, cancelable: true, clientY, detail,
   }))
   assert.equal(press('.ag-head > span'), false)
   assert.equal(press('.ag-head .ag-spacer'), false)
   assert.equal(press('.ag-side [aria-label="新聊天"] svg'), true)
-  assert.equal(drags, 2)
+  assert.deepEqual(windowActions, ['drag', 'drag'])
   assert.equal(window.getComputedStyle(find('.ag-head')!).userSelect, 'none')
   const selected = () => document.querySelectorAll('.ag-side .selected').length
   assert.equal(selected(), 1)
@@ -543,7 +546,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-activity:last-child pre[aria-label="返回结果"]'), null)
   const done = { ...cua, status: 'completed', tool: { ...cua.tool, durationMs: 1234, detailsVersion: 2 } }
   stream.send('turn', { turn: { ...turn, items: [searchTool, done] }, requests: [] })
-  await wait('.ag-group-toggle[aria-label="已使用 Flowx Runtime 集成已调用一个工具"]')
+  await wait('.ag-group-toggle[aria-label="已使用 Flowx Runtime 集成已运行一条命令"]')
   await wait('.ag-activity:last-child .ag-tool-payload [role=status]')
   const toolOutput = '插件市场\n<img src="test"> <script>unsafe()</script>'
   toolResult.resolve(Response.json({ arguments: computerArgs, result: toolOutput, imageCount: 2 }))
@@ -658,7 +661,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-activity-row.active .ag-shimmer')!.textContent, '正在运行 pnpm test')
   assert.deepEqual(Array.from(document.querySelectorAll('.ag-summary'), el => el.textContent),
     ['已读取 package.json', '已对“dialog”进行搜索', '正在运行 pnpm test'])
-  assert.equal(find('.ag-message > button'), null)
+  assert.equal(find('.ag-reply-actions > button'), null)
   assert.equal(find('.ag-messages summary'), null)
   find('.ag-activity-row.active')!.click()
   assert.equal((await wait('.ag-panel header')).textContent, 'Shell')
@@ -764,6 +767,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.notEqual(reopening, liveTrack)
   assert.ok(find('.ag-live-work') === work)
   assert.ok(reopening.querySelector('.ag-history-group'))
+  assert.equal(reopening.querySelector('.ag-activity-row'), null)
   closing.resolve()
   await waitFor(() => !liveTrack.isConnected)
   assert.ok(find('.ag-steps + .ag-reveal') === reopening)
@@ -774,9 +778,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-activity'), null)
   assert.equal(find('.ag-message table'), table)
   assert.equal(scroller.scrollLeft, 60)
-  assert.match(find('.ag-message')!.textContent!, /已完成$/)
-  assert.equal(document.querySelectorAll('.ag-message > button').length, 1)
-  find('.ag-message > button')!.click()
+  assert.match(find('.ag-message .ag-md')!.textContent!, /已完成$/)
+  assert.equal(document.querySelectorAll('.ag-reply-actions > button').length, 1)
+  find('.ag-reply-actions > button')!.click()
   assert.equal((await wait('dialog.fx-modal textarea[readonly]') as HTMLTextAreaElement).value, text)
   find('dialog.fx-modal button')!.click()
   const changes = ['one', 'two', 'three', 'four', 'five'].map((name, i) =>
@@ -829,6 +833,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const arrow = steps.querySelector('svg')!
   const path = arrow.querySelector('path')!.getAttribute('d')
   steps.click()
+  const historyGroup = await wait('.ag-process .ag-group-toggle[aria-expanded=false]')
+  assert.equal(find('.ag-process .ag-activity'), null)
+  historyGroup.click()
   await wait('.ag-process .ag-activity')
   assert.equal(steps.querySelector('svg'), arrow)
   assert.equal(arrow.querySelector('path')!.getAttribute('d'), path)
@@ -837,14 +844,16 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   Object.assign(reveal, { getAnimations: () => [{ transitionProperty: 'grid-template-rows', finished: transition.promise }] })
   steps.click()
   await wait('.ag-steps[aria-expanded=false] + .ag-reveal[inert]')
-  assert.ok(reveal.querySelector('.ag-activity'))
+  assert.ok(reveal.contains(historyGroup))
   steps.click()
   await wait('.ag-steps[aria-expanded=true] + .ag-reveal.expanded')
   transition.resolve()
   await sleep(10)
   assert.equal(find('.ag-steps + .ag-reveal'), reveal)
   assert.equal(reveal.hasAttribute('inert'), false)
-  assert.equal(document.querySelectorAll('.ag-message > button').length, 1)
+  assert.equal(historyGroup.getAttribute('aria-expanded'), 'false')
+  assert.equal(reveal.querySelector('.ag-activity'), null)
+  assert.equal(document.querySelectorAll('.ag-reply-actions > button').length, 1)
   stream.send('turn', { turn: { ...turn, status: 'completed', items: [done, { ...answer, text }] }, requests: [] })
   await click('.ag-activity-row[aria-label="检查插件市场"]')
   assert.match((await wait('.ag-tool-details')).textContent!, /cua_repl · js/)
@@ -861,6 +870,14 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await click('[data-nav="settings"]')
   await click('[data-section="agent"]')
   await wait('.fx-settings section .fx-pref-row')
+  windowActions.length = 0
+  assert.equal(press('.fx-settings'), false)
+  assert.equal(press('.fx-settings', 49, 2), false)
+  assert.equal(press('.fx-settings', 50), true)
+  assert.equal(press('.fx-settings h1', 80), false)
+  assert.equal(press('.fx-settings input'), true)
+  assert.equal(press('.fx-settings button'), true)
+  assert.deepEqual(windowActions, ['drag', 'maximize', 'drag'])
   const rows = document.querySelectorAll('.fx-settings section .fx-pref-row')
   assert.equal(rows[0]!.querySelector('p')!.textContent, '/tmp/flowx')
   assert.equal(rows[0]!.querySelector('button'), null)

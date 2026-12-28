@@ -94,7 +94,7 @@ export function activityLabels(generate: GenerateLabel, parent: AbortSignal, app
   }
   return {
     observe(item: Item, previous?: Item) {
-      if (item.type !== 'activity') {
+      if (item.type !== 'activity' || ['agent', 'image', 'compact', 'wait', 'generate', 'retry'].includes(item.action?.type ?? '')) {
         reset()
         if (item.phase === 'commentary' && item.status === 'completed' && !item.questions?.length) {
           context = toUSVString(safeText(item.text).trim().slice(-320))

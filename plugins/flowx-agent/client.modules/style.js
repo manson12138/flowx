@@ -205,17 +205,24 @@ ${themePalette({
 .ag-prompt { position:relative; margin-bottom:46px }
 .ag-prompt.ag-steer { margin-block:20px 36px }
 .ag-user-actions {
-  position:absolute; right:3px; top:100%; padding-top:3px; display:flex; align-items:center; justify-content:flex-end;
-  color:var(--ag-subtle); font-size:12px; font-weight:400; user-select:none; white-space:nowrap;
+  position:absolute; right:3px; top:100%; padding-top:3px; justify-content:flex-end;
 }
-.ag-user-actions time { margin-right:7px; font-variant-numeric:tabular-nums }
-.ag-user-actions button { padding:0; width:28px; height:28px }
-.ag-user-actions button:hover { color:var(--ag-ink) }
+.ag-user-actions,.ag-reply-actions {
+  display:flex; align-items:center; color:var(--ag-subtle); font-size:12px; font-weight:400; user-select:none; white-space:nowrap;
+}
+.ag-user-actions time { margin-right:7px }
+.ag-user-actions time,.ag-reply-actions time { font-variant-numeric:tabular-nums }
+:is(.ag-user-actions,.ag-reply-actions) button { padding:0; width:28px; height:28px }
+:is(.ag-user-actions,.ag-reply-actions) button:hover { color:var(--ag-ink) }
+/* Keep the same height as the streaming status. Padding joins the reply and button hover areas. */
+.ag-reply-actions { height:37px; padding-top:9px; margin-left:-6px; gap:6px }
 @media (hover:hover) and (pointer:fine) {
-  .ag-prompt:not(:hover,:has(:focus-visible)) .ag-user-actions { opacity:0; pointer-events:none }
+  .ag-prompt:not(:hover,:has(:focus-visible)) .ag-user-actions,
+  .ag-message:not(:hover,:has(:focus-visible)) > .ag-reply-actions:not(.latest) button,
+  .ag-message:not(:hover,:has(:focus-visible)) > .ag-reply-actions time { opacity:0 }
 }
 @media (prefers-reduced-motion:no-preference) {
-  .ag-user-actions { transition:opacity 120ms ease }
+  .ag-user-actions,.ag-reply-actions button,.ag-reply-actions time { transition:opacity 120ms ease }
 }
 .ag-edit-message { margin-top:6px; padding:12px; border-radius:18px }
 .ag-edit-message small { display:block; padding:4px 5px 0; line-height:1.5 }
@@ -270,8 +277,6 @@ ${themePalette({
 .ag-diff-line mark { background:color-mix(in srgb,var(--change) 14%,transparent); color:inherit; border-radius:2px }
 .ag-message { margin:14px 0 }
 .ag-message:last-child { margin-bottom:0 }
-/* Reserve the space used by the streaming status when the reply finishes. */
-.ag-message > button { color:var(--fx-faint); padding:4px; margin:12px 0 0 -4px }
 .ag-message section,.ag-plan { background:var(--fx-panel-2); border-radius:10px }
 .ag-message section header { display:flex; align-items:center; gap:4px; padding:6px 10px; color:var(--fx-label); font-size:12px }
 .ag-message section header > span:first-child { min-inline-size:0; margin-inline-end:auto; overflow-wrap:anywhere }
@@ -359,6 +364,49 @@ ${themePalette({
 .ag-process { margin:12px 0 20px }
 .ag-activity-list { margin:10px 0 0 7px; padding-left:16px; border-left:1px solid var(--ag-line) }
 .fx-agent .ag-group-toggle { display:flex; max-width:100%; gap:8px; padding:0; font:inherit; color:var(--ag-subtle) }
+.ag-group-toggle > svg:first-child,.ag-activity-row > svg:first-child { stroke-width:1.5 }
+.ag-motion > g { display:none }
+@media(prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .ag-motion > path { opacity:0; animation:ag-icon-out .15s ease-out }
+  .ag-motion > g { display:inline; animation:ag-icon-in .15s ease-out }
+  @keyframes ag-icon-out { from { opacity:1 } }
+  @keyframes ag-icon-in { from { opacity:0 } }
+  .ag-page { transform-origin:12px 12px; animation:ag-page .6s -.243s ease-in-out infinite }
+  @keyframes ag-page {
+    from { transform:scaleX(1); opacity:0 }
+    15%,85% { opacity:1 }
+    to { transform:scaleX(-1); opacity:0 }
+  }
+  .ag-lens { transform-origin:10.5px 10.5px; animation:ag-lens .4s steps(5) infinite }
+  @keyframes ag-lens {
+    0%,8%,92%,100% { transform:scaleY(1) }
+    50% { transform:scaleY(.035) }
+  }
+  .ag-code-lines { animation:ag-code-lines 1.2s linear infinite }
+  @keyframes ag-code-lines { to { transform:translateY(-16px) } }
+  .ag-terminal-lines { animation:ag-terminal-lines 1.66667s ease-in-out infinite }
+  @keyframes ag-terminal-lines {
+    0%,28% { transform:translateY(0) }
+    39%,43% { transform:translateY(-12px) }
+    53%,58% { transform:translateY(-24px) }
+    68%,100% { transform:translateY(-36px) }
+  }
+  .ag-terminal-caret { animation:ag-terminal-caret 1.66667s steps(1) infinite }
+  @keyframes ag-terminal-caret { 12% { opacity:0 } 23% { opacity:1 } }
+  .ag-meridian { transform-origin:12px 12px; animation:ag-meridian 1.66667s linear infinite }
+  @keyframes ag-meridian { to { transform:rotateY(360deg) } }
+  .ag-orbit { transform-origin:12px 12px; animation:ag-orbit 1.2s linear infinite }
+  @keyframes ag-orbit { to { transform:rotate(360deg) } }
+  .ag-pointer { transform-origin:8px 7px; animation:ag-pointer 3s ease-in-out infinite }
+  @keyframes ag-pointer {
+    0%,5%,84%,100% { transform:translate(3px,1px) }
+    22% { transform:translate(-4px,-3px) }
+    45%,57% { transform:translate(0,3px) }
+    49% { transform:translate(0,3px) scale(.82) }
+  }
+  .ag-click { animation:ag-click 3s ease-out infinite }
+  @keyframes ag-click { 0%,47%,56%,100% { opacity:0 } 50% { opacity:1 } }
+}
 .fx-agent button.ag-group-toggle:not(:disabled):hover { color:var(--ag-label); background:none }
 .ag-group-label,.ag-working > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ag-history-group + .ag-history-group { margin-top:10px }
@@ -385,7 +433,8 @@ ${themePalette({
 .ag-file { text-decoration:underline dotted; text-underline-offset:2px; text-decoration-thickness:1px }
 .ag-chevron { display:flex }
 @media(hover:hover) and (forced-colors:none) {
-  .ag-group-toggle:not(:hover,:focus-visible):is([aria-expanded=false],.ag-viewed *) > svg:last-child,
+  .ag-group-toggle[aria-expanded=false]:not(:hover,:focus-visible) > svg:last-child,
+  .ag-viewed .ag-group-toggle:not(:hover,:focus-visible) > svg:last-child,
   .ag-activity-row:not(:hover,:focus-visible) .ag-chevron { opacity:0 }
 }
 :is(.ag-steps,.ag-group-toggle)[aria-expanded=false] > svg:last-child,
@@ -399,22 +448,17 @@ ${themePalette({
 .ag-reveal.preview > * { min-height:auto; overflow:clip }
 .ag-reveal.preview.measured > * { min-height:0; overflow:visible; margin-top:calc(-1 * var(--ag-preview)) }
 @media(prefers-reduced-motion:no-preference) {
-  .ag-messages { --ag-motion:230ms cubic-bezier(.32,0,.25,1); --ag-fold:310ms cubic-bezier(.36,0,.26,1) }
-  .ag-reveal { transition:grid-template-rows var(--ag-motion), opacity var(--ag-motion) }
-  /* Start long tracks at zero velocity. The incoming summary takes over
-     one line at the same rate as the live work recedes. */
-  .ag-messages article > .ag-reveal,.ag-group-toggle + .ag-reveal {
-    transition:grid-template-rows var(--ag-fold), opacity 220ms ease-in-out
-  }
+  .ag-messages { --ag-fold:180ms cubic-bezier(.36,0,.26,1); --ag-fade:150ms ease-in-out }
+  .ag-reveal { transition:grid-template-rows var(--ag-fold), opacity var(--ag-fade) }
+  /* The summary grows at the same rate as the live work recedes. */
   .ag-steps.ag-settle { animation:ag-settle var(--ag-fold) }
   @keyframes ag-settle {
     from { height:0; opacity:0 }
     to { height:23px; opacity:1 }
   }
   :is(.ag-steps,.ag-group-toggle,.ag-code-toggle,.ag-change-more) > svg:last-child,.ag-chevron {
-    transition:transform var(--ag-motion), opacity var(--ag-motion)
+    transition:transform var(--ag-fold), opacity var(--ag-fade)
   }
-  :is(.ag-steps,.ag-group-toggle) > svg:last-child { transition:transform var(--ag-fold), opacity var(--ag-fold) }
 }
 .ag-result { color:var(--fx-muted); font-size:13px; flex:none }
 @media(prefers-reduced-motion:no-preference) {

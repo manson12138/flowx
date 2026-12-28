@@ -1490,17 +1490,17 @@ function canDragWindow(shell, event) {
       event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false
   const bar = event.target.closest(TITLE_BAR)
   if (!bar && event.clientY >= WINDOW_DRAG_HEIGHT) return false
-  let aboveBar = false
+  let aboveRegion = false
   for (const node of event.composedPath()) {
     if (node === shell) break
     if (!(node instanceof Element)) continue
     if (node.matches(NO_WINDOW_DRAG) || node.isContentEditable) return false
-    // React installs an onclick on its root even for non-interactive pages.
-    if (aboveBar) continue
+    // React adds an onclick to the mount above the title bar or settings pane.
+    if (aboveRegion) continue
     if (node.onclick || node.onmousedown || node.onpointerdown || node.ondblclick) return false
     const cursor = window.getComputedStyle(node).cursor
     if (cursor && cursor !== 'auto' && cursor !== 'default') return false
-    if (node === bar) aboveBar = true
+    if (node === bar || node.classList.contains('fx-settings')) aboveRegion = true
   }
   return true
 }

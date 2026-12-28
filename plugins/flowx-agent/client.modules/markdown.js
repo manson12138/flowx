@@ -1,6 +1,6 @@
 import { createElement as h, memo, useId, useMemo, useState } from 'react'
 import { Lexer, Tokenizer, common, createLowlight, decodeHTMLStrict as decode } from './markdown-vendor.js'
-import { Copy, Reveal, icon } from './ui.js'
+import { Copy, Reveal, icon, useDisclosure } from './ui.js'
 import { useReveal } from './reply.js'
 
 class MessageTokenizer extends Tokenizer {
@@ -33,7 +33,7 @@ class MessageTokenizer extends Tokenizer {
 }
 
 function ImagePreview({ href, alt }) {
-  const [open, toggle] = useState(false)
+  const [open, toggle] = useDisclosure()
   const [failed, fail] = useState(false)
   return h('span', { className: 'ag-md-image' },
     h('button', { type: 'button', title: href, 'aria-expanded': open, onClick: () => toggle(!open) },
@@ -147,7 +147,7 @@ function codePreview(text) {
 // Appending the rest of a reply should not re-tokenize earlier code blocks.
 const CodeBlock = memo(function CodeBlock({ text, lang }) {
   const id = useId()
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useDisclosure()
   // Once the prefix is complete, streaming more lines only needs one grammar.
   const sample = lang ? '' : text.slice(0, 2048)
   const language = useMemo(() => lang || detectLanguage(sample), [lang, sample])

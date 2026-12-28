@@ -54,13 +54,16 @@ test('Agent groups viewed images, preserves live previews and releases them on c
   }
   assert.equal(window.getComputedStyle(find('.ag-shimmer')!).animationDuration, '2s')
   const arrow = group.lastElementChild!
+  const track = group.nextElementSibling!
+  const opening = window.getComputedStyle(track).transitionDuration
+  assert.equal(opening, '0.18s, 0.15s')
+  assert.equal(window.getComputedStyle(arrow).transitionDuration, opening)
   assert.equal(window.getComputedStyle(arrow).opacity, '0')
   group.focus()
   assert.equal(window.getComputedStyle(arrow).opacity, '1')
   const thumb = await get('.fx-media-thumb:enabled')
   thumb.focus()
   assert.equal(window.getComputedStyle(arrow).opacity, '0')
-  desktop.remove()
   assert.equal(group.textContent, '已查看 1 张图像')
   assert.equal(group.getAttribute('aria-expanded'), 'true')
   assert.equal(group.title, image.text)
@@ -89,6 +92,10 @@ test('Agent groups viewed images, preserves live previews and releases them on c
   assert.equal(feed.scrollTop, 75)
   group.click()
   await waitFor(() => !resolveObjectURL(src))
+  assert.equal(group.getAttribute('aria-expanded'), 'false')
+  assert.equal(window.getComputedStyle(track).transitionDuration, opening)
+  assert.equal(window.getComputedStyle(arrow).transitionDuration, opening)
+  desktop.remove()
   assert.equal(thumb.isConnected, false)
   assert.equal(requests[0].signal!.aborted, true)
 
@@ -160,12 +167,18 @@ test('Agent groups viewed images, preserves live previews and releases them on c
   assert.ok(!find('.ag-viewed'))
   deleted = true
   steps.click()
+  const galleryButton = await get('.ag-viewed .ag-group-toggle[aria-label="已查看 3 张图像"]')
+  assert.equal(galleryButton.getAttribute('aria-expanded'), 'false')
+  assert.equal(find('.ag-viewed .fx-media-thumb'), null)
+  assert.equal(requests.length, 6)
+  galleryButton.click()
   const unavailable = await get('.ag-viewed button[title^="无法预览"]')
   await waitFor(() => !find('.ag-viewed .fx-media-thumb'))
   assert.equal(document.querySelectorAll('.ag-viewed').length, 2)
   assert.equal(unavailable.getAttribute('aria-expanded'), 'false')
   assert.equal(find('.ag-result')?.textContent, '失败')
-  assert.equal(requests.length, 10)
+  assert.equal(requests.length, 9)
+  assert.equal(find('.ag-viewed [aria-label="已查看 1 张图像"]')?.getAttribute('aria-expanded'), 'false')
   deleted = false
   unavailable.click()
   const restored = (await get('.fx-media-thumb img') as HTMLImageElement).src

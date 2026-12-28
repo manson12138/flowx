@@ -266,7 +266,12 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (signal.aborted && (item.type !== 'activity' || previous?.status !== 'inProgress')) return
         // SSE clients merge turn fields. Clear the live heading explicitly at a message boundary.
         if (turn.activityTitle && item.type !== 'activity') turn.activityTitle = null
-        if ((item.type === 'message' && item.text || item.type === 'user') && item.text !== previous?.text) messageAt = Date.now()
+        if (item.type === 'message' && item.text || item.type === 'user') {
+          const changed = item.text !== previous?.text
+          if (changed) messageAt = Date.now()
+          // Completion can repeat the final delta. Keep the time of the last text change.
+          if (item.type === 'message') item = { ...item, sentAt: changed ? messageAt : previous?.sentAt }
+        }
         if (item.tool) {
           let detailsVersion = previous?.tool?.detailsVersion
           if (details) {

@@ -1,21 +1,6 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
-import { button, Copy, icon } from './ui.js'
+import { button, Copy, icon, sentTime } from './ui.js'
 import { FileCard } from './files.js'
-
-const clock = { hour: '2-digit', minute: '2-digit' }
-const today = new Intl.DateTimeFormat('zh-CN', clock)
-const week = new Intl.DateTimeFormat('zh-CN', { ...clock, weekday: 'long' })
-const date = new Intl.DateTimeFormat('zh-CN', { ...clock, month: 'short', day: 'numeric' })
-const full = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeStyle: 'long' })
-
-function sentTime(sentAt) {
-  if (!Number.isFinite(sentAt)) return null
-  const sent = new Date(sentAt)
-  const now = new Date()
-  const recent = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)
-  const format = sent.toDateString() === now.toDateString() ? today : sent < now && sent >= recent ? week : date
-  return h('time', { dateTime: sent.toISOString(), title: full.format(sent) }, format.format(sent))
-}
 
 function Editor({ message, editor }) {
   const [text, change] = useState(message.text)
@@ -55,8 +40,8 @@ function Editor({ message, editor }) {
       button(editor.newer ? '发送并移除后续消息' : '发送', submit, undefined, { disabled, className: 'ag-primary' })))
 }
 
-export function UserMessage({ message, images, edit, editor }) {
-  const { text, files, sentAt } = message
+export function UserMessage({ message, images, edit, editor, sentAt = message.sentAt }) {
+  const { text, files } = message
   const editing = !!editor
   const restore = useRef(null)
   const pencil = useRef(null)

@@ -1,16 +1,29 @@
 import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { api, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages } from './ui.js'
+import { api, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages, useDisclosure } from './ui.js'
 import { activityRuns, describeActivity, groupSummary } from './activity-summary.js'
+import { ActivityIcon } from './activity-icon.js'
+
+export function StandaloneActivity({ items: [item], turn, owner, history }) {
+  const row = describeActivity(item, turn.status === 'running', false)
+  const active = !!owner && (row.active || row.type === 'retry')
+  return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group' },
+    item.tool || item.detail ? h(Activity, { row, turn, active })
+      : h('div', { className: 'ag-activity-row', role: active ? 'status' : undefined },
+          icon(row.glyph, 16), h('span', { className: active ? 'ag-shimmer' : undefined }, row.label)))
+}
 
 export function ActivityGroup({ items, owner, pending, turn, history }) {
-  const [open, toggle] = useState(!!history)
+  const [open, toggle] = useDisclosure()
   const running = turn.status === 'running'
   const rows = items.map(item => describeActivity(item, running, running && pending?.itemId === item.id))
+  const heading = items[0].activityLabel
+  if (history && !heading && rows.length === 1) {
+    return h('div', { className: 'ag-history-group' }, h(Activity, { row: rows[0], turn }))
+  }
   const current = owner && rows.find(row => row.item === owner)
-  const active = !!owner && !pending
+  const active = !!current && !pending
   const executing = active && current.active
   const { glyph, text: totals, failed } = groupSummary(rows)
-  const heading = items[0].activityLabel
   const description = [failed && heading?.summary, totals, failed && failed + ' 项未成功'].filter(Boolean).join(' · ')
   let text
   if (!current) text = !failed && heading ? heading.past : totals
@@ -18,19 +31,20 @@ export function ActivityGroup({ items, owner, pending, turn, history }) {
   else if (failed && !executing) text = totals
   else if (turn.activityTitle || heading) text = turn.activityTitle || heading.summary
   else if (!executing) text = totals
-  else if (current.glyph === 'terminal') text = '正在运行命令'
-  else text = current.label + (current.target || '')
+  else text = current.heading || current.label + (current.target || '')
   return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group' },
     button(text, () => toggle(!open), [
-      icon(executing ? current.glyph : glyph, 16),
+      h(ActivityIcon, { glyph: executing || (pending && current) ? current.glyph : glyph,
+        between: active && !executing && !failed && !turn.activityTitle,
+        executing: executing && !history && !turn.activityTitle && current }),
       h('span', { className: 'ag-group-label' + (active && (!open || !executing) ? ' ag-shimmer' : ''),
         role: owner ? 'status' : undefined }, text),
       icon('down', 13),
     ], { className: 'ag-group-toggle', 'aria-expanded': open, title: executing || pending ? text : description }),
-    h(Reveal, { open }, () => h(ActivityList, { rows, turn })))
+    h(Reveal, { open }, () => h(ActivityList, { rows, turn, current: executing && current })))
 }
 
-function ActivityList({ rows, turn }) {
+function ActivityList({ rows, turn, current }) {
   // Keep an inspected call separate until this list closes, even if the next
   // completion would otherwise merge it and unmount its focused controls.
   const [separate, setSeparate] = useState(() => new Set())
@@ -38,7 +52,7 @@ function ActivityList({ rows, turn }) {
     setSeparate(previous => new Set(previous).add(id))
   }
   return h('div', { className: 'ag-activity-list' }, activityRuns(rows, separate).map(run =>
-    h(Activity, { key: run.rows[0].item.id, rows: run.rows, turn, inspect })))
+    h(Activity, { key: run.rows[0].item.id, row: run.rows[0], active: run.rows[0] === current, calls: run.rows, turn, inspect })))
 }
 
 function Output({ text }) {
@@ -110,20 +124,20 @@ function ToolDetails({ item }) {
     value ? [h('dt', { key }, key), h('dd', { key: key + '-value' }, value)] : []))
 }
 
-export function ImageGroup({ items, turn, owner, history, closing }) {
+export function ImageGroup({ items, turn, owner, history }) {
   const Preview = useContext(PreviewContext)
-  const [collapsed, collapse] = useState(false)
+  const [expanded, expand] = useDisclosure(!history)
   const [missing, markMissing] = useState(null)
   const follow = useRef(true)
   const last = items.at(-1).id
   const unavailable = missing === last
-  const open = !collapsed && !unavailable
+  const open = expanded && !unavailable
   const label = '已查看 ' + items.length + ' 张图像'
   const paths = items.map(item => item.text).join('\n')
   function toggle() {
     follow.current = true
     markMissing(null)
-    collapse(open)
+    expand(!open)
   }
   function loaded(event) {
     const strip = event.currentTarget
@@ -146,7 +160,7 @@ export function ImageGroup({ items, turn, owner, history, closing }) {
     h('div', { className: 'ag-reveal' + (open ? ' expanded' : ''), inert: !open },
       h('div', null, Preview ? h('div', { className: 'ag-viewed-strip', onLoad: loaded, onScroll: track,
         onFocus: () => { follow.current = false }, onBlur: track,
-      }, open && !closing && h(Preview, {
+      }, open && h(Preview, {
         images: items.map(({ id, text }, index) => ({
           ...previewImage(turn.chat, 'viewed-image', { turn: turn.id, item: id }, '已查看的图像 ' + (index + 1)),
           key: JSON.stringify([turn.chat, turn.id, id, text]),
@@ -156,11 +170,11 @@ export function ImageGroup({ items, turn, owner, history, closing }) {
 }
 
 function Panel({ row: { item, type, command, status }, turn }) {
-  const [full, expand] = useState(false)
+  const [full, expand] = useDisclosure()
   const ms = item.tool?.durationMs
   return h('div', { className: 'ag-panel' },
-    type === 'tool' && h(ToolDetails, { item }),
-    !command && item.action && !item.detail && h('header', null, item.text),
+    (item.tool || type === 'tool') && h(ToolDetails, { item }),
+    !command && !item.tool && item.action && !item.detail && h('header', null, item.text),
     command && h('header', null, 'Shell'),
     command && h('div', { className: 'ag-command' },
       button(full ? '收起命令' : '展开命令', () => expand(!full),
@@ -175,33 +189,34 @@ function Panel({ row: { item, type, command, status }, turn }) {
       status === '成功' && icon('check', 13), status))
 }
 
-function Activity({ rows, turn, inspect, index }) {
-  const [open, toggle] = useState(false)
-  const { item, glyph, label, target, file, active, status, failed, waiting, inlineStatus, source, command } = rows[0]
-  const repeated = rows.length > 1
-  const suffix = repeated ? ' · ' + rows.length + ' 次调用' : ''
-  const title = index == null ? label + (target || '') + suffix : '第 ' + (index + 1) + ' 次调用'
-  const detail = index == null ? target : ' · ' + (item.tool.input || item.text)
+function Activity({ row, calls, turn, inspect, index, active }) {
+  const [open, toggle] = useDisclosure()
+  const { item, glyph, file, status, failed, waiting, inlineStatus, source, command } = row
+  const repeated = calls?.length > 1
+  const unit = command ? ' 次运行' : ' 次调用'
+  const suffix = repeated ? ' · ' + calls.length + unit : ''
+  const label = index == null ? row.label : '第 ' + (index + 1) + unit
+  const target = index == null ? row.target : ' · ' + (command || item.tool?.input || item.text)
   const showStatus = failed || waiting
-  const row = [
+  const name = label + (target || '') + suffix + (showStatus ? ' · ' + status : '')
+  const title = source && !repeated ? [item.text, item.tool.input].filter(Boolean).join(' · ') : item.action?.path || command || name
+  const content = [
     icon(glyph, 16),
-    h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, index == null ? label : title,
-      detail && h('span', { className: file ? 'ag-file' : undefined }, detail)),
+    h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, label,
+      target && h('span', { className: file ? 'ag-file' : undefined }, target)),
     repeated && h('span', { className: 'ag-count' }, suffix),
     showStatus && !inlineStatus && h('span', { className: 'ag-result' }, status),
     h('span', { className: 'ag-chevron' }, icon('down', 14)),
   ]
   const className = 'ag-activity-row' + (active ? ' active' : '')
   function click() {
-    if (inspect && source && !open && !repeated && turn.status === 'running') inspect(item.id)
+    if (inspect && (source || command) && !open && !repeated && turn.status === 'running') inspect(item.id)
     toggle(!open)
   }
-  const name = title + (index == null ? '' : detail) + (showStatus ? ' · ' + status : '')
   return h('div', { className: 'ag-activity' },
-    button(name, click, row, { className, 'aria-expanded': open,
-      title: repeated ? title : source ? [item.text, item.tool.input].filter(Boolean).join(' · ') : command || item.action?.path || name }),
+    button(name, click, content, { className, 'aria-expanded': open, title }),
     h(Reveal, { open }, () => repeated
-      ? h('div', { className: 'ag-activity-list' }, rows.map((row, index) =>
-          h(Activity, { key: row.item.id, rows: [row], turn, index })))
-      : h(Panel, { row: rows[0], turn })))
+      ? h('div', { className: 'ag-activity-list' }, calls.map((entry, index) =>
+          h(Activity, { key: entry.item.id, row: entry, turn, index })))
+      : h(Panel, { row, turn })))
 }

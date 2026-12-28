@@ -98,7 +98,7 @@ export interface FileChange {
 export interface Item {
   id: string
   type: 'message' | 'user' | 'activity' | 'plan' | 'card'
-  /** Host timestamp in milliseconds for a user follow-up. */
+  /** Host timestamp in milliseconds for a user follow-up or assistant text. */
   sentAt?: number
   /** Local file references on an acknowledged user follow-up. */
   files?: Attachment[]
@@ -114,6 +114,8 @@ export interface Item {
     name: string
     /** Display name of the integration providing the tool. */
     integration?: string
+    /** Only the public surface classification, never the MCP metadata. */
+    surface?: 'browser' | 'computer'
     input?: string
     result?: string
     durationMs?: number
@@ -124,8 +126,12 @@ export interface Item {
   phase?: 'commentary' | 'partial_answer' | 'final_answer'
   action?: {
     type: 'command' | 'read' | 'search' | 'list' | 'edit' | 'web' | 'image'
+      | 'agent' | 'compact' | 'generate' | 'wait' | 'retry' | 'dynamic'
     target?: string
     path?: string
+    cwd?: string
+    count?: number
+    change?: 'add' | 'delete'
   }
   exitCode?: number
 }

@@ -111,7 +111,7 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   stream.emit(final)
   await waitFor(() => frames.size)
   stream.emit(final + '，回答结束。', 'completed')
-  await waitFor(() => find('.ag-message > button'))
+  await waitFor(() => find('.ag-reply-actions > button'))
   assert.equal(text(), final + '，回答结束。')
   assert.equal(frames.size, 0)
   assert.equal(feed.scrollTop, 230)

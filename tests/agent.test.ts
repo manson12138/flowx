@@ -181,8 +181,12 @@ test('Editing a project message replaces only its suffix and resumes from the re
   const { chat, turn: first } = await json(h, '/turns', { ...prompt, project, text: 'first' })
   const path = '/chats/' + chat
   const completed = (id: string) => until(h, chat, s => s.turns.at(-1).id === id && s.turns.at(-1).status === 'completed')
-  const sentAt = (await completed(first)).turns[0].input.sentAt
+  const opening = (await completed(first)).turns[0]
+  const sentAt = opening.input.sentAt
+  const repliedAt = opening.items.at(-1).sentAt
   assert.ok(Number.isFinite(sentAt))
+  assert.ok(Number.isFinite(repliedAt) && repliedAt >= sentAt)
+  assert.equal((await json(h, path + '/summary')).lastMessageAt, repliedAt)
   const native = () => JSON.parse(String(openFlowxDatabase(h.dataDir)
     .prepare('SELECT session FROM agent_chats WHERE id=?').get(chat)!.session)).threadId
   const thread = native()
@@ -212,6 +216,7 @@ test('Editing a project message replaces only its suffix and resumes from the re
   h = await startExampleHost({ ...config, dataDir: h.dataDir })
   const saved = await completed(await send('show-history'))
   assert.equal(saved.turns[0].input.sentAt, sentAt)
+  assert.equal(saved.turns[0].items.at(-1).sentAt, repliedAt)
   assert.equal(saved.turns.length, 3)
   assert.deepEqual(JSON.parse(saved.turns[2].items.at(-1).text).map(([role, text]: string[]) => role === 'user' && text)
     .filter(Boolean), ['first', 'show-history'])

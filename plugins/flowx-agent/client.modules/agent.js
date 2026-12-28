@@ -237,7 +237,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main', ref: main },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select, shell, updateChat,
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select, shell, updateChat, visit,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: 'ag-head fx-titlebar' },

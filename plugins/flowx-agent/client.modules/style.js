@@ -63,10 +63,6 @@ ${themePalette({
 .ag-spacer { flex:1 }
 .ag-spin,.ag-wait { flex:none; width:11px; height:11px; margin:0 5px }
 .ag-wait { border:2px solid #eda23b; border-radius:50% }
-@media(prefers-reduced-motion:no-preference) {
-  .ag-spin circle[stroke-dasharray] { animation:ag-spin .8s linear infinite }
-  @keyframes ag-spin { to { stroke-dashoffset:-100 } }
-}
 .ag-head { padding:9px 16px; height:48px; flex:none; gap:9px; font-size:13px }
 .ag-head > span { max-width:min(28em,85%); font-weight:550 }
 .ag-head small { color:var(--ag-muted); flex:none }

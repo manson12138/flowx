@@ -342,8 +342,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     assert.ok(!find(selector + ' .ag-label')!.hasAttribute('title'))
   }
   const chatLabel = find('.ag-nested .ag-chat .ag-label')!
-  const projectSpin = await wait('.ag-nested .ag-spin circle[stroke-dasharray]')
-  const recentSpin = await wait('.ag-tree > .ag-chat .ag-spin circle[stroke-dasharray]')
+  const projectSpin = await wait('.ag-nested .ag-spin path')
+  const recentSpin = await wait('.ag-tree > .ag-chat .ag-spin path')
   assert.notEqual(projectSpin, recentSpin)
   chatLabel.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 150 }))
   const pin = await wait('.ag-chat-menu [aria-label="置顶"]:enabled')
@@ -395,8 +395,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(window.getComputedStyle(find('.ag-head > span')!).maxWidth, 'min(364px, 85%)')
   assert.equal(find('.ag-tree > .ag-chat .ag-label')!.textContent, chatTitle)
   assert.equal(find('.ag-nested .ag-chat .ag-label'), chatLabel)
-  assert.equal(find('.ag-nested .ag-spin circle[stroke-dasharray]'), projectSpin)
-  assert.equal(find('.ag-tree > .ag-chat .ag-spin circle[stroke-dasharray]'), recentSpin)
+  assert.equal(find('.ag-nested .ag-spin path'), projectSpin)
+  assert.equal(find('.ag-tree > .ag-chat .ag-spin path'), recentSpin)
   assert.equal(find('.ag-messages'), messages)
   assert.equal(calls.filter(url => url === '/api/agent/chats/c').length, snapshots)
   assert.equal(find('.ag-head [title]'), null)

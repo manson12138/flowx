@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
 import { api, button, Dropdown, icon } from './ui.js'
 
@@ -17,15 +17,52 @@ function workflowLink(shell, chat) {
     icon('workflow', 14), { className: 'ag-workflow', title: undefined })
 }
 
-// Animate the stroke in place so WebKit doesn't need a rotating layer for
-// each copy of a running chat in the scrollable project and recent lists.
-function progress(waiting) {
+// Keep all copies on one clock, independent of CSS animation timelines.
+// A cached sidebar stays mounted when its visit ends.
+function progressMotion(visit) {
+  const arcs = new Set()
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  let frame
+  function draw(time) {
+    const rotation = 'rotate(' + (time % 800) * 360 / 800 + ' 5.5 5.5)'
+    for (const arc of arcs) arc.setAttribute('transform', rotation)
+    frame = window.requestAnimationFrame(draw)
+  }
+  function sync() {
+    if (frame != null) window.cancelAnimationFrame(frame)
+    frame = null
+    if (!document.hidden && !reduced?.matches) frame = window.requestAnimationFrame(draw)
+  }
+  function stop() {
+    if (frame != null) window.cancelAnimationFrame(frame)
+    frame = null
+    document.removeEventListener('visibilitychange', sync)
+    reduced?.removeEventListener('change', sync)
+    visit.removeEventListener('abort', stop)
+  }
+  return arc => {
+    if (!window.requestAnimationFrame || visit.aborted) return
+    arcs.add(arc)
+    if (arcs.size === 1) {
+      document.addEventListener('visibilitychange', sync)
+      reduced?.addEventListener('change', sync)
+      visit.addEventListener('abort', stop)
+      sync()
+    }
+    return () => {
+      arcs.delete(arc)
+      if (!arcs.size) stop()
+    }
+  }
+}
+
+function progress(waiting, spin) {
   if (waiting) return h('i', { className: 'ag-wait', title: '等待确认' })
   return h('svg', { className: 'ag-spin', width: 11, height: 11, viewBox: '0 0 11 11',
     fill: 'none', strokeWidth: 1.5, role: 'img', 'aria-label': '进行中' },
     h('title', null, '进行中'),
     h('circle', { cx: 5.5, cy: 5.5, r: 4.75, stroke: 'var(--fx-border-strong)' }),
-    h('circle', { cx: 5.5, cy: 5.5, r: 4.75, stroke: 'var(--fx-muted)', pathLength: 100, strokeDasharray: '50 50' }))
+    h('path', { ref: spin, d: 'M10.25 5.5a4.75 4.75 0 0 1-9.5 0', stroke: 'var(--fx-muted)' }))
 }
 
 function chatLabel(chat) {
@@ -98,7 +135,8 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
   !chat.channel && item('归档', 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
-export function Sidebar({ data, project, chatId, section, select, open, showQueue, shell, updateChat }) {
+export function Sidebar({ data, project, chatId, section, select, open, showQueue, shell, updateChat, visit }) {
+  const spin = useMemo(() => progressMotion(visit), [visit])
   const [search, filter] = useState('')
   const [fold, collapse] = useState({})
   const [more, expand] = useState({})
@@ -135,7 +173,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       [chat.channel && icon('chat'), scrollTitle(chat.title)], chatLabel(chat)),
     chat.pinned && h('i', { className: 'ag-pinned', role: 'img', 'aria-label': '已置顶' }, icon('pin', 13)),
     chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
-    : chat.running && progress(chat.waiting))
+    : chat.running && progress(chat.waiting, spin))
   return h('aside', { className: 'ag-side' },
     h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
       'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),

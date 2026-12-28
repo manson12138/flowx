@@ -4,6 +4,86 @@ import assert from 'node:assert/strict'
 import { boot, clientPlugin, installDom } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
+test('Agent keeps channel, project and recent rings moving across refresh, visibility and cached visits', async t => {
+  const restore = installDom()
+  const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
+  const chat = { id: 'c', title: '项目聊天', project: 'p', provider: 'fixture', mode: 'ask', running: true }
+  const channel = { ...chat, id: 'tg', title: 'Telegram · @bot', channel: 'Telegram', connected: true, waiting: false }
+  let events!: Stream
+  class Stream extends window.EventTarget {
+    constructor() { super(); events = this }
+    close() {}
+    refresh() { this.dispatchEvent(new window.MessageEvent('refresh', { data: '{}' })) }
+  }
+  const frames = new Map<number, FrameRequestCallback>()
+  let sequence = 0
+  const reduced = Object.assign(new window.EventTarget(), { matches: false })
+  let hidden = false
+  Object.defineProperty(document, 'hidden', { get: () => hidden })
+  Object.assign(window, {
+    EventSource: Stream,
+    requestAnimationFrame(fn: FrameRequestCallback) { frames.set(++sequence, fn); return sequence },
+    cancelAnimationFrame(id: number) { frames.delete(id) },
+    matchMedia: (query: string) => query.includes('reduced-motion') ? reduced : new window.EventTarget(),
+  })
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], channels: [channel],
+      providers: [{ id: 'fixture', name: 'Fixture', modes: [{ id: 'ask', name: '由我批准' }] }] })
+    if (url === '/api/agent/chats/tg') return Response.json({ turns: [], requests: [] })
+    if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
+    throw Error(url)
+  })
+  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
+  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const shell = kernel.get('shell')
+  shell.navigate('agent', { project: 'p', chat: 'tg' })
+  const rings = () => [...document.querySelectorAll('.ag-spin[aria-label="进行中"] path')]
+  const telegram = await waitFor(() => document.querySelector('.ag-side > .ag-chat.selected .ag-spin path'))
+  function advance(time: number, angle: number) {
+    assert.equal(frames.size, 1)
+    const [frame] = frames.values()
+    frames.clear()
+    frame!(time)
+    assert.deepEqual(rings().map(arc => arc.getAttribute('transform')), Array(3).fill('rotate(' + angle + ' 5.5 5.5)'))
+  }
+  advance(200, 90)
+  chat.title = '新标题'
+  events.refresh()
+  await waitFor(() => document.querySelector('.ag-nested [aria-label="新标题"]'))
+  assert.equal(rings()[0], telegram)
+  advance(400, 180)
+  hidden = true
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  assert.equal(frames.size, 0)
+  hidden = false
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  advance(2200, 270)
+  reduced.matches = true
+  reduced.dispatchEvent(new window.Event('change'))
+  assert.equal(frames.size, 0)
+  reduced.matches = false
+  reduced.dispatchEvent(new window.Event('change'))
+  advance(2400, 0)
+
+  shell.navigate('main')
+  assert.equal(frames.size, 0)
+  shell.navigate('agent')
+  await waitFor(() => frames.size)
+  assert.equal(rings()[0], telegram)
+  advance(2600, 90)
+  chat.running = false
+  channel.waiting = true
+  events.refresh()
+  await waitFor(() => document.querySelector('.ag-side > .ag-chat .ag-wait'))
+  assert.equal(frames.size, 0)
+  channel.waiting = false
+  chat.running = true
+  events.refresh()
+  await waitFor(() => rings().length === 3)
+  advance(2800, 180)
+  assert.equal(telegram.getAttribute('transform'), 'rotate(90 5.5 5.5)')
+})
+
 test('a removed permission never silently selects the default or prevents choosing it', async t => {
   const restore = installDom()
   Object.assign(window, { EventSource: class extends window.EventTarget { close() {} } })

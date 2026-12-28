@@ -319,6 +319,8 @@ Agent 以首轮来源确定会话的默认标题和工作流标识。「置顶�
 
 [Agent 侧栏](../plugins/flowx-agent/client.modules/projects.js)在「新聊天」上方常驻搜索框，在客户端按项目名和会话标题筛选列表。列表底部保留「已归档对话」，有已断开的通讯会话时还会显示「通讯会话历史」。
 
+侧栏中所有运行圆环共用一个 `requestAnimationFrame` 回调，按帧时间更新 SVG 半圆弧的角度，每 800 毫秒转一圈。会话刷新不重置角度。没有运行圆环、窗口隐藏、离开 Agent 页面或开启“减少动态效果”时停止请求帧。返回缓存页面时按新的激活信号恢复。
+
 [Codex 事件适配器](../packages/agent-codex/src/events.ts)按调用 ID 合并工具事件。`Item.text` 显示操作标题，`Item.tool` 保存工具名及可选的目标、结果摘要、耗时和详情版本。电脑操作取 `cua_repl` 的 `arguments.title`，结束事件缺少标题时保留开始时的值。
 
 适配器按消息 ID 拼接 `agentMessage` 原文，[解析展示文本](../packages/agent-codex/src/message-text.ts)后再交给工具组标题和 `TurnSink.item`。流式传输时暂存可能的标记前缀。对 `commentary` 和未标明阶段的消息，适配器隐藏独占一行的 `browser-complete`，保留代码示例和前后正文。收件箱、会话和 Git 控制标记不触发操作。纯控制消息不进入消息流、私聊进度或消息计数。`code-comment` 转成带位置的引用，计划保留正文，记忆引用元数据不显示。

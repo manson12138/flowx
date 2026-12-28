@@ -48,10 +48,6 @@ test('Agent groups viewed images, preserves live previews and releases them on c
     rule instanceof window.CSSMediaRule && /hover: hover|prefers-reduced-motion: no-preference/.test(rule.conditionText))
     .flatMap(rule => [...rule.cssRules].map(child => child.cssText)).join('\n')
   document.head.append(desktop)
-  for (const list of ['.ag-nested', '.ag-tree > .ag-chat']) {
-    const arc = find(list + ' .ag-spin circle[stroke-dasharray]')!
-    assert.equal(window.getComputedStyle(arc).animationName, 'ag-spin')
-  }
   assert.equal(window.getComputedStyle(find('.ag-shimmer')!).animationDuration, '2s')
   const arrow = group.lastElementChild!
   const track = group.nextElementSibling!

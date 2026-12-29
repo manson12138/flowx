@@ -14,27 +14,12 @@ import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
 import { toolDetails } from '../packages/agent-codex/src/tool-details.ts'
 import { channelHome } from '../packages/agent-codex/src/channel.ts'
 import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
+import { agentJson as json, agentRequest as api, codexOptions as options } from './agent-helpers.ts'
 import { BASE_ENABLED, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
 
-function options(fixture = 'agent-server') {
-  const binary = join(makeTempDir('codex-'), 'codex.mjs')
-  writeFileSync(binary, readFileSync('tests/fixtures/' + fixture + '.mjs'), { mode: 0o700 })
-  return {
-    enabledPlugins: ['flowx-server', 'flowx-agent', 'flowx-agent-codex'],
-    plugins: { 'flowx-agent-codex': { binary } },
-  }
-}
-
-function api(host: TestHost, path = '', body?: unknown) {
-  return host.url('/api/agent' + path, body === undefined ? {} :
-    { headers: { 'x-flowx-agent': '1' }, method: 'POST', body })
-}
-
-async function json(host: TestHost, path = '', body?: unknown) {
-  const res = await api(host, path, body)
-  const data = await res.json()
-  assert.equal(res.status, 200, JSON.stringify(data))
-  return data
+async function codexProject(t: TestContext, config = options()) {
+  const host = await hostFor(t, config)
+  return { host, project: (await json(host)).projects[0].id }
 }
 
 async function until(host: TestHost, id: string, predicate: (snapshot: any) => boolean) {
@@ -56,8 +41,7 @@ async function waitForExit(binary: string, pid: number) {
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
 
 test('Agent accepts an original video above the upload limit without creating a copy', async t => {
-  const h = await startExampleHost(options())
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, options())
   const project = (await json(h)).projects[0].id
   const path = join(makeTempDir(), '演示.mov')
   writeFileSync(path, '')
@@ -153,8 +137,7 @@ test('Agent streams files to the host and sends Codex only their paths on start 
 })
 
 test('Codex uses native names or isolated structured titles without changing the transcript', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const db = openFlowxDatabase(host.dataDir)
   for (const [text, expected] of [
     ['普通对话', /^示例对话$/],
@@ -278,8 +261,7 @@ test('Agent message edits keep original attachments and preserve history when th
 })
 
 test('Codex async questions accept text in the same turn and preserve user roles without echoing or replaying requests', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, text: 'questions', project })
   const path = '/chats/' + chat
   const ready = await until(host, chat, s => s.requests.length)
@@ -322,8 +304,7 @@ test('Codex async questions accept text in the same turn and preserve user roles
 })
 
 test('Agent keeps panel answers paired in live and completed turns while sending plain text', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, text: 'questions', project })
   const path = '/chats/' + chat + '/steer'
   const { requests } = await until(host, chat, s => s.requests.length)
@@ -391,8 +372,7 @@ test('Codex gets explicit loopback exclusions while curl keeps a standalone wild
 
 test('Codex passes image data to the current turn and reports a text-only model before sending', async t => {
   const config = options()
-  const host = await hostFor(t, config)
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t, config)
   const url = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
   const input = { ...prompt, project, text: 'inspect-image', images: [url] }
   const first = await json(host, '/turns', input)
@@ -513,8 +493,7 @@ test('Agent routes check the write header, isolate approvals and resume the nati
 })
 
 test('Agent grants only matching approvals in one live chat across Codex turns', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const start = async (text: string, chat?: string, mode = 'ask') =>
     (await json(host, '/turns', { ...prompt, text, project, chat, mode })).chat
   const chat = await start('session')
@@ -569,8 +548,7 @@ test('Agent grants only matching approvals in one live chat across Codex turns',
 })
 
 test('Flowx can remember a command in this chat when Codex only offers accept, without amending policy', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const input = { ...prompt, text: 'weather-approval', project }
   const { chat } = await json(host, '/turns', input)
   const path = '/chats/' + chat
@@ -596,8 +574,7 @@ test('Flowx can remember a command in this chat when Codex only offers accept, w
 })
 
 test('Codex activity headings update one tool group without adding messages or replacing output', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'activity headings' })
   const active = await until(host, chat, s => s.turns[0].items[1]?.activityLabel)
   const label = { summary: '沿用 Codex 原生持久线程', past: '已检查 Codex 线程设置' }
@@ -679,8 +656,7 @@ test('Codex keeps only explicit public headings and ignores invalid, repeated or
 })
 
 test('Agent merges command output, preserves parsed actions and separates final answers', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { chat } = await json(host, '/turns', { ...prompt, text: 'stream', project })
   const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
   const items = turns[0].items
@@ -694,8 +670,7 @@ test('Agent merges command output, preserves parsed actions and separates final 
 })
 
 test('Agent interrupts only the matching turn and handles disconnects, unsafe replies and missing plugins', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'wait' })
   await until(host, chat, s => s.turns[0].items.length === 2)
   await json(host, '/chats/' + chat + '/interrupt', { turn: 'stale' })
@@ -883,8 +858,7 @@ test('Codex checks full access and an explicit return to auto review', async t =
 })
 
 test('full access answers individual command, edit, permission and MCP requests but waits for user input', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { chat } = await json(host, '/turns', { ...prompt, project, mode: 'full-access', confirmed: true, text: 'full approvals' })
   const pending = await until(host, chat, s => s.requests.length || s.turns[0].status !== 'running')
   assert.equal(pending.requests.length, 1, JSON.stringify(pending))
@@ -914,8 +888,7 @@ test('full access fails before sending when the command guard is missing or no l
 
 test('a failed unsubscribe retires the shared server without blocking new turns or cancelling pending approvals', async t => {
   const config = options()
-  const host = await hostFor(t, config)
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t, config)
   const pending = await json(host, '/turns', { ...prompt, project })
   const path = '/chats/' + pending.chat
   const [request] = (await until(host, pending.chat, s => s.requests.length)).requests
@@ -1050,8 +1023,7 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
 })
 
 test('private questions collect numbered and free-form answers during a turn and after completion', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { agents } = host.host.ctx
   const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []
@@ -1117,8 +1089,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
 })
 
 test('returning to the same channel mode cannot revive an earlier prompt’s persistent permissions', async t => {
-  const host = await hostFor(t, options())
-  const project = (await json(host)).projects[0].id
+  const { host, project } = await codexProject(t)
   const { agents } = host.host.ctx
   const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []

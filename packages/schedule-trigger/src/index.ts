@@ -10,8 +10,6 @@ interface Config {
   defaultTimezone?: string
 }
 
-const TERMINAL = new Set(['completed', 'failed', 'cancelled'])
-
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -27,43 +25,17 @@ function errorText(error: unknown): string {
 export function apply(ctx: Context, rawConfig?: unknown): void {
   const config = (rawConfig ?? {}) as Config
   const jobs = new Map<string, Map<string, Cron>>()
-  const inFlight = new Map<string, Set<string>>()
-  const runKeys = new Map<string, string>()
   const keyFor = (id: string, triggerId: string) => JSON.stringify([id, triggerId])
   let disposed = false
-  let restored = false
 
-  function track(runId: string, definitionId: string, trigger: unknown) {
-    const data = trigger as { type?: string; triggerId?: string } | undefined
-    if (data?.type !== 'schedule' || !data.triggerId) return
-    const key = keyFor(definitionId, data.triggerId)
-    if (!inFlight.has(key)) inFlight.set(key, new Set())
-    inFlight.get(key)!.add(runId)
-    runKeys.set(runId, key)
-  }
-
-  // Subscribe first. A run may finish between taking the snapshot and
-  // receiving it, including during synchronous startup recovery.
-  const finished = new Set<string>()
-  ctx.on('flowx/run-event', ({ runId, event }) => {
-    if (event.type === 'run/created') track(runId, event.data.definitionId, event.data.trigger)
-    if (!event.type.startsWith('run/') || !TERMINAL.has(event.type.slice(4))) return
-    if (!restored) finished.add(runId)
-    const key = runKeys.get(runId)
-    if (!key) return
-    const active = inFlight.get(key)!
-    active.delete(runId)
-    if (!active.size) inFlight.delete(key)
-    runKeys.delete(runId)
-  })
-  void ctx.workflows.listSummaries().then(runs => {
-    if (disposed) return
-    for (const run of runs) {
-      if (!TERMINAL.has(run.status) && !finished.has(run.runId)) track(run.runId, run.definitionId, run.trigger)
+  // The host restores the runtime index before arming timers.
+  function occupied() {
+    const keys = new Set<string>()
+    for (const run of ctx.workflows.unfinished()) {
+      if (run.triggerType === 'schedule' && run.triggerId) keys.add(keyFor(run.definitionId, run.triggerId))
     }
-    finished.clear()
-    restored = true
-  }).catch(error => console.error('[flowx] schedule: cannot restore active runs, scheduling paused', error))
+    return keys
+  }
 
   function schedule(definition: WorkflowDefinition, trigger: WorkflowTriggerSpec, timers: Map<string, Cron>) {
     const { id } = definition
@@ -77,7 +49,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       const job = new Cron(cron, {
         timezone: typeof timezone === 'string' && timezone ? timezone : config.defaultTimezone,
       }, () => {
-        if (!restored || disposed || inFlight.has(key) || !ctx.definitions.triggersEnabled(id)) return
+        if (disposed || occupied().has(key) || !ctx.definitions.triggersEnabled(id)) return
         // A local reference (e.g. a subworkflow) can disappear between two ticks.
         if (checkWorkflow(ctx.nodes, definition, { stepsOnly: true }).issues.length) return
         // start publishes run/created synchronously before dispatching a node.
@@ -128,7 +100,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   ctx.provide('schedule', {
     nextRuns(): Map<string, string> {
       const times = new Map<string, string>()
-      if (!restored) return times
+      const inFlight = occupied()
       for (const [id, timers] of jobs) {
         for (const [key, job] of timers) {
           if (inFlight.has(key)) continue

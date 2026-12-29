@@ -5,7 +5,7 @@ import { homedir, hostname, userInfo } from 'node:os'
 import { basename, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, clientPlugin, installDom, mockEventSource, withoutMapGroupBy } from './dom.ts'
+import { installDom, mockEventSource, setupClient, withoutMapGroupBy } from './dom.ts'
 import { z } from '@flowx/sdk'
 import { connectionStore } from '../packages/apps/src/store.ts'
 import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
@@ -120,7 +120,7 @@ function mountWorkbench(t: TestContext, host: TestHost, drafts?: Map<string, unk
 }
 
 test('returning to the workflow tab picks up Agent creations without replacing the selected editor', async (t) => {
-  const restoreDom = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   const sources = mockEventSource(t)
   let tick!: () => void
   t.mock.method(window, 'setInterval', (callback: () => void, ms: number) => {
@@ -128,22 +128,16 @@ test('returning to the workflow tab picks up Agent creations without replacing t
     return 1
   })
   let requests = 0
-  const workflows = ['first', 'second'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
+  const workflows = ['first', 'second', 'chengdu-weather'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url.startsWith('/api/runs?')) requests++
     return Response.json(url === '/api/workflows' ? { workflows } : url.startsWith('/api/runs?')
       ? { runs: [], overview: workflows.map(({ id }) => ({ id, triggersEnabled: true })) } : {})
   })
-  const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
-    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
-  }))
-  const kernel = await boot({ plugins })
-  t.after(() => {
-    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
-    restoreDom()
-  })
+  await mount(['ui-shell', 'ui-workbench'])
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const row = await waitFor(() => find('[data-workflow-id="second"]'), 'workflow tree')
+  assert.ok(find('[data-workflow-id="first"][aria-current]'), 'a former example ID has no priority')
   const tree = find('.fx-workflow-tree')
   assert.match(document.title, /^工作流 · /)
   assert.equal(find('main h1').textContent, '工作流编辑器')
@@ -193,7 +187,7 @@ test('returning to the workflow tab picks up Agent creations without replacing t
 })
 
 test('desktop canvas gives the first 50px of empty space to window dragging and keeps nodes interactive', async t => {
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   const calls: string[] = []
   Object.assign(window, { __FLOWX_DESKTOP__: {
     async startDragging() { calls.push('drag') },
@@ -202,8 +196,7 @@ test('desktop canvas gives the first 50px of empty space to window dragging and 
   const graph = { nodes: [{ id: 'task', type: 'delay', config: {} }], edges: [] }
   t.mock.method(globalThis, 'fetch', async (url: string) =>
     Response.json(url === '/api/workflows' ? { workflows: [{ id: 'demo', graph }] } : {}))
-  const kernel = await boot({ plugins: ['ui-shell', 'ui-workbench'].map(clientPlugin) })
-  t.after(() => { kernel.disposePlugins(); restore() })
+  await mount(['ui-shell', 'ui-workbench'])
   const canvas = await waitFor(() => document.querySelector<HTMLElement>('.fx-canvas:has(.fx-node)'))
   const world = canvas.querySelector<HTMLElement>('.fx-world')!
   assert.equal(window.getComputedStyle(canvas).cursor, 'default')
@@ -225,7 +218,7 @@ test('desktop canvas gives the first 50px of empty space to window dragging and 
 })
 
 test('compact workflow creation keeps the sidebar open and selects the new row name', async t => {
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   const compact = Object.assign(new window.EventTarget(), { matches: true })
   Object.assign(window, { matchMedia: () => compact })
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -236,8 +229,7 @@ test('compact workflow creation keeps the sidebar open and selects the new row n
     }
     return Response.json({})
   })
-  const kernel = await boot({ plugins: ['ui-shell', 'ui-workbench'].map(clientPlugin) })
-  t.after(() => { kernel.disposePlugins(); restore() })
+  await mount(['ui-shell', 'ui-workbench'])
   const add = await waitFor(() => document.querySelector<HTMLButtonElement>('[data-action="new-workflow"]:enabled'))
   document.querySelector<HTMLElement>('.fx-nav-toggle')!.click()
   add.click()
@@ -357,7 +349,7 @@ test('reconnecting an app keeps every recovered workflow marked until individual
     plugins: { 'flowx-app-jira': { allowToken: true } } })
   const { definitions } = host.host.ctx
   for (const id of ['daily', 'weekly']) definitions.setDisplayTitle(id, '项目进度')
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   Object.assign(window.HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true },
     close(this: HTMLDialogElement) { this.open = false },
@@ -371,11 +363,7 @@ test('reconnecting an app keeps every recovered workflow marked until individual
   assert.ok((await host.url('/api/apps/jira/bind', { ...post, body: { token: 'test-token', url: 'https://jira.example.org' } })).ok)
   for (const id of ['daily', 'weekly']) definitions.setTriggersEnabled(id, true)
   assert.ok((await host.url('/api/apps/jira/disconnect', post)).ok)
-  const plugins = ['ui-shell', 'ui-workbench', 'ui-projects', 'flowx-apps'].map(name => ({
-    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
-  }))
-  const kernel = await boot({ plugins })
-  t.after(() => { kernel.disposePlugins(); restore() })
+  await mount(['ui-shell', 'ui-workbench', 'ui-projects', 'flowx-apps'])
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   await waitFor(() => find('[data-workflow-id="daily"][aria-current]'), 'another canvas selected')
   const status = (id: string) => find(`.fx-workflow-tree [data-workflow-id="${id}"] .fx-workflow-status`)?.textContent
@@ -570,14 +558,10 @@ test('the workbench shows deferred reminders on startup and after the final erro
   const { definitions } = host.host.ctx
   for (const id of ['invalid', 'ready']) definitions.pauseTriggers(id, { kind: 'plugin', name: 'flowx-node-delay' })
   definitions.setTriggersEnabled('manualOff', false)
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   const network = globalThis.fetch
   t.mock.method(globalThis, 'fetch', (path: string, init?: RequestInit) => network(host.base + path, init))
-  const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
-    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
-  }))
-  const kernel = await boot({ plugins })
-  t.after(() => { kernel.disposePlugins(); restore() })
+  await mount(['ui-shell', 'ui-workbench'])
   const listed = () => [...document.querySelectorAll<HTMLElement>('.fx-workflow-recovery button')].map(b => b.dataset.workflowId)
   const marked = () => [...document.querySelectorAll<HTMLElement>('.fx-workflow-row')]
     .filter(row => row.querySelector('.is-pending-enable')).map(row => row.dataset.workflowId)
@@ -1338,6 +1322,10 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     'next step selection',
   )
   assert.match(root.querySelector('.fx-sidebar')?.textContent ?? '', /call #3/)
+
+  root.querySelector<HTMLElement>('[data-action="history-prev"]')!.click()
+  assert.match(root.querySelector('.fx-playbar-count')!.textContent!, /全览 · 第 2 \/ 5 步/)
+  assert.match(root.querySelector('.fx-sidebar')!.textContent!, /call #2/)
 
   // Overview resets to the all-steps state; playback walks the run again.
   ;(root.querySelector('[data-action="history-overview"]') as HTMLElement).click()
@@ -2666,13 +2654,9 @@ test('only the initiating pointer can pan, drag or connect and interruption roll
 })
 
 test('compact editor reserves the full toolbar width and layers both menus above the inspector', async t => {
-  const restoreDom = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
-  const kernel = await boot({ plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }] })
-  t.after(() => {
-    for (const { context } of kernel.plugins.values()) context.dispose()
-    restoreDom()
-  })
+  await mount(['ui-shell'])
   const rootEl = document.createElement('main')
   document.body.append(rootEl)
   const node = { id: 'task', type: 'bash', config: {} }
@@ -2710,13 +2694,9 @@ test('compact editor reserves the full toolbar width and layers both menus above
 })
 
 test('node settings keep the default navigation width and reserve scrollbar space when help opens', async t => {
-  const restoreDom = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
-  const kernel = await boot({ plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }] })
-  t.after(() => {
-    for (const { context } of kernel.plugins.values()) context.dispose()
-    restoreDom()
-  })
+  await mount(['ui-shell'])
   const node = { id: 'task', type: 'bash', config: {} }
   const state = Object.assign(createState(), {
     loading: false, workflow: { id: 'example' }, selectedNodeId: node.id, draft: { nodes: [node], edges: [] },
@@ -2750,7 +2730,7 @@ test('node inspector preserves scrolled input and output across polls until the 
     loading: false, workflow: { id: 'example' }, selectedWorkflowId: 'example', selectedNodeId: node.id,
     draft: { nodes: [node], edges: [] }, dismissedRunIds: new Set(['first']),
   })
-  const app = { state, rootEl }
+  const app = { state, rootEl, refreshRunsInFlight: false }
   rootEl.append(renderEditorPanel(state))
   assert.equal(rootEl.querySelector('[data-action="delete-node"]'), null)
   assert.equal(rootEl.querySelector('.fx-inspector-head > [data-action="back"]:last-child')?.textContent, '关闭')
@@ -2760,9 +2740,10 @@ test('node inspector preserves scrolled input and output across polls until the 
     { type: 'step/started', data: { ...data, input: node.config } },
     { type: 'step/completed', data: { ...data, output: { stdout: 'line\n'.repeat(30) } } },
   ]
-  let failDetail = false
+  let failDetail = false, detailReads = 0
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url.startsWith('/api/runs?')) return Response.json({ runs: [run] })
+    detailReads++
     if (failDetail) throw new Error('temporary failure')
     return Response.json({ run, events })
   })
@@ -2775,6 +2756,10 @@ test('node inspector preserves scrolled input and output across polls until the 
   pre('input').scrollTop = 10
   await poll()
   await poll(true)
+  const before = detailReads
+  await Promise.all([poll(), poll(true), poll()])
+  await waitFor(() => !app.refreshRunsInFlight)
+  assert.equal(detailReads, before + 1, 'a background poll must not swallow an explicit detail refresh')
   assert.equal(pre('output'), output)
   run.status = 'completed'
   failDetail = true
@@ -3286,7 +3271,7 @@ test('interruption badges and the tray reach older runs across workflows without
       { type: 'run/completed', data: { output: 'ok' } },
     ])
   }
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   const sources = mockEventSource(t)
   const network = globalThis.fetch
   let details = 0
@@ -3295,11 +3280,7 @@ test('interruption badges and the tray reach older runs across workflows without
     if (url === '/api/runs/' + runId) details++
     return response
   })
-  const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
-    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
-  }))
-  const kernel = await boot({ plugins })
-  t.after(() => { kernel.disposePlugins(); restore() })
+  await mount(['ui-shell', 'ui-workbench'])
   const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
   const badge = (id: string) => find(`.fx-workflow-tree .fx-interrupted[data-id="${id}"]`)
   const rows = () => [...document.querySelectorAll<HTMLButtonElement>('.fx-run-result')]
@@ -3514,7 +3495,7 @@ test('export uses the selected host directory and a drop on another page only na
   const directory = makeTempDir('transfer-output-')
   writeSteps(workflowDir, 'existing', ['delay', { durationMs: 0 }])
   const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-workbench'] })
-  const restoreDom = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true })
   const browser = globalThis.window as unknown as Window & typeof globalThis
   Object.assign(browser.HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true },
@@ -3528,14 +3509,7 @@ test('export uses the selected host directory and a drop on another page only na
     }
     return originalFetch(host.base + path, init)
   })
-  const plugins = ['ui-shell', 'ui-workbench', 'flowx-file-picker'].map(name => ({
-    name, url: new URL('../plugins/' + name + '/client.js', import.meta.url).href,
-  }))
-  const kernel = await boot({ plugins })
-  t.after(() => {
-    kernel.disposePlugins()
-    restoreDom()
-  })
+  await mount(['ui-shell', 'ui-workbench', 'flowx-file-picker'])
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   await waitFor(() => find('[data-workflow-id=existing] .fx-workflow-name'), 'ready')
   function startExport() {

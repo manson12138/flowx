@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
 import { extname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@flowx/kernel'
 import { pluginNamePattern, validPlatforms } from '@flowx/host'
 import type { GitHub, GitHubSession } from '@flowx/app-github'
@@ -21,7 +22,7 @@ type Input = Partial<Metadata & DelistInput> & { source?: string; path?: string;
 
 export function submissions(ctx: Context, installer: PluginInstaller, dataDir: string, updates: MarketUpdates, lifetime: AbortSignal) {
   const dev = join(dataDir, 'plugin-dev')
-  const tickets = new Map<string, { fingerprint: string; until: number }>()
+  const tickets = new Map<string, { fingerprint: string; until: number; draftUpdated?: number }>()
   const busy = new Set<string>()
   const notify = () => ctx.emit('flowx/client-invalidate', 'submissions')
   ctx.on('flowx/bindings-changed', () => { tickets.clear(); notify() })
@@ -150,9 +151,10 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         const old = catalog?.plugins.find(p => p.name === name)
         return { ...info, ...formDefaults(snapshot, old) }
       }
+      const draftKey = 'draft:' + name
+      const values = snapshot ? { ...metadata(data), platforms: snapshot.platforms ?? [] } : undefined
       if (snapshot && action === 'draft') {
-        const fields = { ...metadata(data), platforms: snapshot.platforms ?? [] }
-        ctx.storage.set('draft:' + name, { name, version: snapshot.version, source: data.source!, fields, updated: Date.now() })
+        ctx.storage.set(draftKey, { name, version: snapshot.version, source: data.source!, fields: values, updated: Date.now() })
         notify()
         return { ok: true }
       }
@@ -164,7 +166,6 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         const prior = history(gh.id).find(row => row.name === name && !terminal(row))
         const replacing = prior && !!prior.delist !== removing && await canReplaceFailed(gh, prior)
         const active = replacing ? undefined : prior
-        const values = snapshot ? { ...metadata(data), platforms: snapshot.platforms ?? [] } : undefined
         const proposal = snapshot && values ? await prepare(gh, snapshot, values, active)
           : await prepareDelist(gh, { name, version: data.version ?? '', category: data.category ?? '', reason: data.reason ?? '' }, active)
         if ('snapshot' in proposal && action !== 'file') await syntaxCheck(proposal.snapshot)
@@ -175,7 +176,8 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         if (action === 'preview' || action === 'delist-preview') {
           for (const [key, value] of tickets) if (value.until <= Date.now()) tickets.delete(key)
           const ticket = randomUUID()
-          tickets.set(ticket, { fingerprint, until: Date.now() + 15 * 60_000 })
+          const draft = ctx.storage.get(draftKey) as Draft | undefined
+          tickets.set(ticket, { fingerprint, draftUpdated: draft?.updated, until: Date.now() + 15 * 60_000 })
           const shared = { ticket, account: gh.login, number: active?.number, previous: proposal.previous,
             entry: proposal.entry, changes: proposal.changes, title: proposal.title, body: proposal.body }
           if ('delist' in proposal) return { ...shared, archive: proposal.archive.path, delist: proposal.delist }
@@ -203,7 +205,12 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
         save(row)
         try {
           await publish(gh, row, proposal, () => save(row), signal)
-          if (!row.delist) ctx.storage.delete('draft:' + name)
+          // Another window can save a new draft while the PR is in flight.
+          if (!row.delist && ticket.draftUpdated !== undefined) {
+            const draft = ctx.storage.get(draftKey) as Draft | undefined
+            if (draft?.updated === ticket.draftUpdated && draft.source === row.source && draft.version === version &&
+                isDeepStrictEqual(draft.fields, fields)) ctx.storage.delete(draftKey)
+          }
           return row
         } catch (e) {
           row.status = 'failed'

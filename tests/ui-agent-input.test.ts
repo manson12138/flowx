@@ -1,20 +1,13 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 test('Agent questions keep edits across updates and accept panel or composer input without interrupting the turn', async t => {
-  const restore = installDom()
-  let events!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); events = this }
-    close() {}
-    update(fields: object, requests: unknown[]) {
-      this.dispatchEvent(new window.MessageEvent('turn', { data: JSON.stringify({ turn: { ...turn, ...fields }, requests }) }))
-    }
-  }
-  Object.assign(window, { EventSource: Stream })
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const update = (fields: object, requests: unknown[]) => stream().emit('turn', { turn: { ...turn, ...fields }, requests })
   const project = { id: 'p', name: 'flowx', cwd: '/work/flowx', self: true, bindings: {} }
   const chat = { id: 'c', project: project.id, title: '天气', mode: 'ask', provider: 'fixture' }
   const questions = [{ id: 'city', text: '城市？' }, { id: 'where', text: '渠道？', options: ['微信', '邮件'] }]
@@ -35,8 +28,7 @@ test('Agent questions keep edits across updates and accept panel or composer inp
     }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const wait = (selector: string) => waitFor(() => find(selector))
@@ -70,24 +62,24 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   const other = await wait('.ag-questions input')
   fill(other, '自定义渠道')
   await waitFor(() => !find('.ag-choice[aria-pressed=true]'))
-  const previousStream = events
+  const previousStream = stream()
   const search = find('.ag-search') as HTMLInputElement
   fill(search, '天气')
   await click('[data-nav=main]')
   assert.equal(other.isConnected, false)
   await click('[data-nav=agent]')
-  await waitFor(() => events !== previousStream)
+  await waitFor(() => stream() !== previousStream)
   assert.equal(find('.ag-search'), search)
   assert.equal(search.value, '天气')
   assert.equal(find('.ag-questions input'), other)
   assert.equal((other as HTMLInputElement).value, '自定义渠道')
   assert.equal(composer.value, '草稿')
   assert.equal(find('.ag-messages'), thread)
-  events.update({ items: [item, { id: 'tool', type: 'activity', text: '查找' }] }, [request])
+  update({ items: [item, { id: 'tool', type: 'activity', text: '查找' }] }, [request])
   await wait('.ag-group-toggle')
-  events.update({}, [{ id: 'review', title: '请确认', detail: '读取文件' }, request])
+  update({}, [{ id: 'review', title: '请确认', detail: '读取文件' }, request])
   await wait('.ag-questions[hidden]')
-  events.update({}, [request])
+  update({}, [request])
   await wait('.ag-questions:not([hidden])')
   assert.equal(find('.ag-questions input'), other)
   assert.equal(thread.scrollTop, 241)
@@ -99,7 +91,7 @@ test('Agent questions keep edits across updates and accept panel or composer inp
     data: { request: 'ask1', turn: 'one', answers: { city: '杭州', where: '自定义渠道' } } })
   const user = { type: 'user', id: 'follow', text: '城市？ 杭州\n渠道？ 自定义渠道',
     responses: [{ question: '城市？', answer: '杭州' }, { question: '渠道？', answer: '自定义渠道' }] }
-  events.update({ items: [item, user] }, [])
+  update({ items: [item, user] }, [])
   await wait('.ag-followup .ag-responses')
   const pairs = Array.from(document.querySelectorAll('.ag-responses > div'), pair =>
     [pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent])
@@ -121,15 +113,15 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   assert.ok(find('[aria-label="停止"]'))
   assert.equal(find('[aria-label="发送补充消息"]'), null)
   assert.deepEqual(posts[2], { url: '/api/agent/chats/c/steer', data: { turn: 'one', text: '草稿' } })
-  events.update({ items: [item, user] }, [{ id: 'secret', title: '验证', questions: [{ id: 's', secret: true, text: '输入' }] }])
+  update({ items: [item, user] }, [{ id: 'secret', title: '验证', questions: [{ id: 's', secret: true, text: '输入' }] }])
   fill(await wait('.ag-questions input[type=password]'), 'response')
   await click(submit + ':enabled')
   assert.deepEqual(posts[3], { url: '/api/agent/chats/c/reply', data: { request: 'secret', accept: true, answers: { s: 'response' } } })
-  events.update({}, [request])
+  update({}, [request])
   fill(await wait('.ag-questions input[type=text]'), '苏州')
   await click(submit + ':enabled')
   await click('.ag-choice')
-  events.update({ status: 'completed', steerable: false }, [])
+  update({ status: 'completed', steerable: false }, [])
   await wait('[aria-label="发送"]')
   assert.ok(find('.ag-choice[aria-pressed=true]'))
   await waitFor(() => find('[aria-label$="权限模式"]').textContent === '帮我批准')
@@ -138,7 +130,7 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   assert.equal(posts[4].data.after, 'one')
   assert.equal(posts[4].data.mode, 'assistant')
   assert.deepEqual(posts[4].data.answers, { city: '苏州', where: '微信' })
-  events.update({ status: 'completed', input: { text: user.text, responses: user.responses, images: [] },
+  update({ status: 'completed', input: { text: user.text, responses: user.responses, images: [] },
     items: [{ type: 'user', id: 'plain', text: user.text }] }, [])
   await wait('.ag-user:not(.ag-followup) .ag-responses')
   assert.equal(find('.ag-followup').textContent, user.text)

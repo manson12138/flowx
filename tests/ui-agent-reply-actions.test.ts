@@ -1,11 +1,11 @@
 /// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 test('reply actions read only the answer, stop across chats and branch from the selected image reply', async t => {
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true, unmountMs: 25 })
   const project = { id: 'p', name: 'project', bindings: {} }
   const provider = { id: 'other', name: 'Other', modes: [{ id: 'ask', name: '由我批准' }] }
   const chat = { id: 'c', project: project.id, provider: provider.id, mode: 'ask', title: '照片' }
@@ -25,14 +25,8 @@ test('reply actions read only the answer, stop across chats and branch from the 
   const spoken: Audio[] = []
   let cancelled = 0
   const voice = { lang: 'zh_CN', localService: true }
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-    sync() { this.dispatchEvent(new window.MessageEvent('refresh', { data: JSON.stringify({ started: chat.id }) })) }
-  }
+  const stream = windowStream(t)
   Object.assign(window, {
-    EventSource: Stream,
     SpeechSynthesisUtterance: class {
       text: string
       constructor(text: string) { this.text = text }
@@ -61,8 +55,7 @@ test('reply actions read only the answer, stop across chats and branch from the 
     })
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell', 'flowx-media-preview'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-media-preview'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   const wait = (selector: string) => waitFor(() => find(selector), selector)
@@ -121,7 +114,7 @@ test('reply actions read only the answer, stop across chats and branch from the 
   assert.equal(document.activeElement, more)
   assert.equal(feed.scrollTop, 96)
   turns.push({ ...turn('busy', []), status: 'running' })
-  stream.sync()
+  stream().emit('refresh', { started: chat.id })
   await wait('.ag-working')
   assert.ok(only.isConnected)
   more.click()
@@ -131,7 +124,7 @@ test('reply actions read only the answer, stop across chats and branch from the 
   busy.parentElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await waitFor(() => !find(item))
   turns.pop()
-  stream.sync()
+  stream().emit('refresh', { started: chat.id })
   await wait('.ag-reply-actions.latest')
   more.click()
   const submit = await wait(item)

@@ -84,11 +84,13 @@ export function variableOptions(state, current) {
       const from = upstream.find(item => item.node.id === id)?.node
       let schema = from && nodeMetaFor(state, from.type)?.outputSchema
       let value = id === 'input' ? input : samples.get(id)
+      let recent = id === 'input' ? state.latest?.run?.input : undefined
       for (const key of keys) {
         schema = schema?.properties?.[key]
         value = value?.[key]
+        recent = recent?.[key]
       }
-      visit('loop.item', schema?.items, (source ? value : active.node.config?.items)?.[0], '循环')
+      visit('loop.item', schema?.items, (source ? value ?? recent : active.node.config?.items)?.[0], '循环')
     }
   }
   for (const { node, port } of upstream) {

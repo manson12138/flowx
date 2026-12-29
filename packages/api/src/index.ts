@@ -4,7 +4,7 @@ import {
   type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, type RunSummary,
 } from '@flowx/runtime'
 import { FlowxError, parseWorkflowCanvas, type GraphRunTarget, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
-import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
+import { objectBody, HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { exportDirectory } from '@flowx/server/export'
 import { canvasOnly, saveExport } from './transfer.ts'
 import { registerTerminals, terminalPrompts } from './terminal.ts'
@@ -34,15 +34,6 @@ function triggerKind({ trigger }: RunSummary): string {
   if ('plugin' in trigger && trigger.plugin === 'trigger-webhook') return 'webhook'
   if ('type' in trigger && typeof trigger.type === 'string') return trigger.type
   return 'other'
-}
-
-function objectBody(request: FlowxRequest, required = true): Record<string, unknown> {
-  const body = request.body
-  if (body === undefined && !required) return {}
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new HttpError(400, 'BAD_REQUEST', 'request body must be a JSON object')
-  }
-  return body as Record<string, unknown>
 }
 
 export function apply(ctx: Context, config: unknown): void {
@@ -150,7 +141,7 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('POST', '/api/workflows/enable-reminders', request => {
-    const { ids } = objectBody(request)
+    const { ids } = objectBody(request.body)
     if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) {
       throw new HttpError(400, 'BAD_REQUEST', 'ids must be an array of workflow IDs')
     }
@@ -224,7 +215,7 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('PUT', '/api/workflows/:id/title', (request) => {
-    const { title } = objectBody(request)
+    const { title } = objectBody(request.body)
     if (typeof title !== 'string' || !title.trim()) throw new HttpError(400, 'BAD_REQUEST', 'title is required')
     definitions.setDisplayTitle(request.params.id ?? '', title.trim())
     workflowsChanged()
@@ -234,7 +225,7 @@ export function apply(ctx: Context, config: unknown): void {
   add('PUT', '/api/workflows/:id/triggers', (request) => {
     const id = request.params.id ?? ''
     checkRevision(id, request.headers['if-match'])
-    const { enabled, expectedEnabled, expectedAutoPaused } = objectBody(request)
+    const { enabled, expectedEnabled, expectedAutoPaused } = objectBody(request.body)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be a boolean')
     if (expectedEnabled !== undefined && typeof expectedEnabled !== 'boolean') {
       throw new HttpError(400, 'BAD_REQUEST', 'expectedEnabled must be a boolean')
@@ -254,7 +245,7 @@ export function apply(ctx: Context, config: unknown): void {
   // Save the canvas and register its immutable graph revision.
   add('PUT', '/api/workflows/:id/graph', async (request) => {
     const id = request.params.id ?? ''
-    const body = objectBody(request)
+    const body = objectBody(request.body)
     const match = request.headers['if-match']
     checkRevision(id, match)
     if (body.id !== undefined && body.id !== id) {
@@ -298,7 +289,7 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('POST', '/api/runs', async (request) => {
-    const body = objectBody(request)
+    const body = objectBody(request.body)
     if (typeof body.definitionId !== 'string' || body.definitionId.length === 0) {
       throw new HttpError(400, 'BAD_REQUEST', 'definitionId is required')
     }
@@ -321,29 +312,27 @@ export function apply(ctx: Context, config: unknown): void {
     const page = pageNumber(query, 'page', 1)
     const pageSize = pageNumber(query, 'pageSize', 10, 100)
     const withOverview = query.get('overview') === '1' && definitionId && !status
-    const filter = withOverview ? undefined : { definitionId, status: status ?? undefined }
+    const filter = { definitionId, status: status ?? undefined }
+    const unfinished = withOverview && workflows.unfinished()
     const all = paged ? await workflows.listSummaries(filter) : await workflows.list(filter)
     const matches = all.filter((run) =>
-      (definitionId === undefined || run.definitionId === definitionId) &&
       (!trigger || triggerKind(run) === trigger) &&
       (!search || run.runId.toLowerCase().includes(search)))
     const offset = (page - 1) * pageSize
     const result = paged
       ? { runs: matches.slice(offset, offset + pageSize), total: matches.length, page, pageSize }
       : { runs: matches }
-    if (!withOverview) return result
+    if (!unfinished) return result
 
     // Keep live runs visible even when newer, completed runs fill the first page.
     const active = new Map<string, string>()
     const interrupted = new Map<string, number>()
-    const activeRuns: RunSummary[] = []
-    for (const run of all) {
+    const activeRuns = all.filter(run => run.status === 'running' || run.status === 'waiting' || run.status === 'retry_wait')
+    unfinished.sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? '') || a.runId.localeCompare(b.runId))
+    for (const run of unfinished) {
       if (run.status === 'interrupted') {
         interrupted.set(run.definitionId, (interrupted.get(run.definitionId) ?? 0) + 1)
-      }
-      if (run.status !== 'running' && run.status !== 'waiting' && run.status !== 'retry_wait') continue
-      if (run.definitionId === definitionId) activeRuns.push(run)
-      if (run.status === 'running' || !active.has(run.definitionId)) {
+      } else if (run.status === 'running' || !active.has(run.definitionId)) {
         active.set(run.definitionId, run.status)
       }
     }
@@ -383,14 +372,14 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('POST', '/api/runs/:runId/cancel', async (request) => {
-    const body = objectBody(request, false)
+    const body = request.body === undefined ? {} : objectBody(request.body)
     const reason = typeof body.reason === 'string' ? body.reason : undefined
     await workflows.cancel(request.params.runId ?? '', reason)
     return { ok: true }
   })
 
   add('POST', '/api/runs/:runId/retry', async (request) => {
-    const { callIndex, attempt } = objectBody(request)
+    const { callIndex, attempt } = objectBody(request.body)
     if (typeof callIndex !== 'number' || !Number.isSafeInteger(callIndex) || callIndex < 1 ||
         typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 1) {
       throw new HttpError(400, 'BAD_REQUEST', 'callIndex and attempt must be positive integers')
@@ -400,7 +389,7 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('POST', '/api/runs/:runId/confirm', async (request) => {
-    const body = objectBody(request)
+    const body = objectBody(request.body)
     if (typeof body.callIndex !== 'number' || typeof body.attempt !== 'number' || !('output' in body)) {
       throw new HttpError(400, 'BAD_REQUEST', 'callIndex, attempt and verified output are required')
     }
@@ -425,7 +414,7 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('POST', '/api/waits/:waitId/resume', async (request) => {
-    const body = objectBody(request)
+    const body = objectBody(request.body)
     if (!('payload' in body)) {
       throw new HttpError(400, 'BAD_REQUEST', 'payload is required')
     }

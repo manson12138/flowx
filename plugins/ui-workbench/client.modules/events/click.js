@@ -2,10 +2,8 @@ import { addNode, createEdge, deleteEdge, deleteNode, moveNode, openNextStep } f
 import { closeHistory, openHistory, refreshHistoryDetail } from '../actions/history.js'
 import {
   historyClearSelection,
-  historyNext,
-  historyPrev,
+  moveHistory,
   historySelectStep,
-  historyShowOverview,
   historyTogglePlay,
   selectHistoryNode,
 } from '../actions/playback.js'
@@ -79,13 +77,11 @@ export async function onClick(app, event) {
   } else if (action === 'history-back') {
     historyClearSelection(app)
   } else if (action === 'history-overview') {
-    historyShowOverview(app)
+    historyClearSelection(app, true)
   } else if (action === 'history-play') {
     historyTogglePlay(app)
-  } else if (action === 'history-prev') {
-    historyPrev(app)
-  } else if (action === 'history-next') {
-    historyNext(app)
+  } else if (action === 'history-prev' || action === 'history-next') {
+    moveHistory(app, action === 'history-next' ? 1 : -1)
   } else if (action === 'run') {
     void runWorkflow(app)
   } else if (action === 'run-node') {

@@ -1,33 +1,26 @@
 /// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 test('Agent smooths only live prose, keeps Markdown and scrolling stable, and cancels pending frames', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }
   const chat = { id: 'c', project: project.id, title: '流式回复', mode: 'ask', provider: 'codex' }
   const turn = { id: 't', chat: chat.id, status: 'running', input: { text: '提问', images: [] }, steerable: true }
   const answer = (text: string) => ({ id: 'a', type: 'message', text, phase: 'final_answer' })
   const prefix = '已有内容\n\n~~~js\nconst n = 1\n~~~\n\n'
   let snapshot = prefix
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-    emit(text: string, status = 'running') {
-      const data = JSON.stringify({ turn: { ...turn, items: [answer(text)], status }, requests: [] })
-      this.dispatchEvent(new window.MessageEvent('turn', { data }))
-    }
-  }
+  const stream = windowStream(t)
+  const emit = (text: string, status = 'running') =>
+    stream().emit('turn', { turn: { ...turn, items: [answer(text)], status }, requests: [] })
   let now = 0
   let sequence = 0
   let reduced = false
   const frames = new Map<number, FrameRequestCallback>()
   Object.defineProperty(document, 'hidden', { value: false })
   Object.assign(window, {
-    EventSource: Stream,
     requestAnimationFrame(fn: FrameRequestCallback) { frames.set(++sequence, fn); return sequence },
     cancelAnimationFrame(id: number) { frames.delete(id) },
     matchMedia: (query: string) => Object.assign(new window.EventTarget(), { matches: reduced && query.includes('reduced-motion') }),
@@ -46,8 +39,7 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
     if (url === '/api/agent/chats/c') return Response.json({ turns: [{ ...turn, items: [answer(snapshot)] }], requests: [] })
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const code = await waitFor(() => find('.ag-md pre'))
@@ -62,7 +54,7 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   Object.defineProperty(feed, 'scrollHeight', { get: () => 500 + (text()?.length ?? 0) })
   const emoji = '👩🏽‍💻'
   const chunk = prefix + '**' + emoji + '流畅**地展示文字'
-  stream.emit(chunk)
+  emit(chunk)
   await waitFor(() => find('.ag-md strong')?.textContent === emoji)
   assert.equal(text(), emoji)
   assert.ok(frames.size)
@@ -81,7 +73,7 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   const styles = dots.map(dot => window.getComputedStyle(dot))
   assert.ok(styles.every(style => style.animationName === 'ag-latest-bounce' && style.animationIterationCount === 'infinite'))
   assert.deepEqual(styles.map(style => style.animationDelay), ['0s', '0.15s', '0.3s'])
-  stream.emit(chunk + '，并且不跳动')
+  emit(chunk + '，并且不跳动')
   await waitFor(() => text()!.length > partial.length)
   assert.ok(text()!.startsWith(partial))
   advance(180)
@@ -93,24 +85,24 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   assert.equal(code.scrollLeft, 43)
   assert.equal(document.activeElement, composer)
 
-  stream.emit('模型修订了回复')
+  emit('模型修订了回复')
   await waitFor(() => text() === '模型修订了回复')
   assert.equal(frames.size, 0)
-  stream.emit('模型修订了回复，还有正在显示的文字')
+  emit('模型修订了回复，还有正在显示的文字')
   await waitFor(() => frames.size)
   snapshot = '模型修订了回复，还有重连时的完整文字'
-  stream.dispatchEvent(new window.MessageEvent('hello', { data: '{}' }))
+  stream().emit('hello', {})
   await waitFor(() => text() === snapshot)
   assert.equal(frames.size, 0)
   reduced = true
-  stream.emit(snapshot + '减少动态效果')
+  emit(snapshot + '减少动态效果')
   await waitFor(() => text() === snapshot + '减少动态效果')
   assert.equal(frames.size, 0)
   reduced = false
   const final = snapshot + '减少动态效果之后继续生成'
-  stream.emit(final)
+  emit(final)
   await waitFor(() => frames.size)
-  stream.emit(final + '，回答结束。', 'completed')
+  emit(final + '，回答结束。', 'completed')
   await waitFor(() => find('.ag-reply-actions > button'))
   assert.equal(text(), final + '，回答结束。')
   assert.equal(frames.size, 0)

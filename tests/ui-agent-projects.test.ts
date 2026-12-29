@@ -1,21 +1,20 @@
 /// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { boot, clientPlugin, installDom } from './dom.ts'
+import { setupClient, windowStream } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
 async function sidebar(t: TestContext, names: string[]) {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const projects = names.map(name => ({ id: name, name, cwd: '/tmp/' + name, bindings: {} }))
   const chats = projects.flatMap(({ id }) => Array.from({ length: 7 }, (_, i) =>
     ({ id: id + i, project: id, title: id + ' 聊天 ' + i })))
-  Object.assign(window, { EventSource: class extends window.EventTarget { close() {} } })
+  windowStream(t)
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     assert.equal(url, '/api/agent')
     return Response.json({ projects, chats, providers: [], channels: [], tasks: [] })
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: projects[0].id })
   const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
   const tree = await wait('.ag-tree')

@@ -666,7 +666,11 @@ test('Jira without OAuth accepts tokens by default, pins HTTPS probes and discar
   assert.equal(failed.status, 400)
   assert.doesNotMatch(await failed.text(), /expired-token/)
   assert.equal((await h.host.ctx.apps.connection('jira'))?.accessToken, 'api-token')
+  const { fingerprint } = await (await h.url('/api/apps/jira/disconnect-preview', post)).json()
   assert.ok((await bind('https://jira.org/team/')).ok)
+  const stale = await h.url('/api/apps/jira/disconnect', { ...post, body: { confirmation: fingerprint } })
+  assert.equal(stale.status, 409)
+  assert.equal((await h.host.ctx.apps.connection('jira'))?.accessToken, 'personal-token')
   assert.deepEqual(requests.at(-1), ['https://jira.org/team/rest/api/2/myself', 'Bearer personal-token'])
   const pending = bind(site, 'replacement')
   await verifying

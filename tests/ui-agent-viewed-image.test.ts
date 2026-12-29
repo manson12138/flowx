@@ -2,21 +2,16 @@
 import assert from 'node:assert/strict'
 import { resolveObjectURL } from 'node:buffer'
 import test from 'node:test'
-import { boot, clientPlugin, installDom } from './dom.ts'
+import { setupClient, windowStream } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
 test('Agent groups viewed images, preserves live previews and releases them on close', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 20 })
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }
   const chat = { id: 'c', project: project.id, title: '查看图片', mode: 'ask', provider: 'codex', running: true }
   const image = { id: 'picture', type: 'activity', text: '/private/tmp/截图.png', action: { type: 'image' }, status: 'completed' }
   const turn = { id: 't', chat: chat.id, status: 'running', input: { text: '看图' }, items: [image] }
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-  }
-  Object.assign(window, { EventSource: Stream })
+  const stream = windowStream(t)
   const requests: RequestInit[] = []
   let deleted = false
   const pending = Promise.withResolvers<Response>()
@@ -34,8 +29,7 @@ test('Agent groups viewed images, preserves live previews and releases them on c
     }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell', 'flowx-media-preview'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(20); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-media-preview'])
   const shell = kernel.get('shell')
   shell.navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
@@ -74,9 +68,7 @@ test('Agent groups viewed images, preserves live previews and releases them on c
   thumb.click()
   const dialog = await get('.fx-media-viewer[open]')
   assert.equal(dialog.querySelector('img')!.src, src)
-  const send = (changes: object) => stream.dispatchEvent(new window.MessageEvent('turn', {
-    data: JSON.stringify({ turn: { ...turn, ...changes }, requests: [] }),
-  }))
+  const send = (changes: object) => stream().emit('turn', { turn: { ...turn, ...changes }, requests: [] })
   const command = { id: 'cmd', type: 'activity', text: 'pwd', action: { type: 'command' }, status: 'inProgress' }
   send({ items: [image, command], activityTitle: '查看布局' })
   await get('.ag-group-toggle[aria-label="查看布局"]')

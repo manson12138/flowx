@@ -62,7 +62,7 @@ export function createWorkbench(ctx) {
     connectState: null,
     pendingInsert: null,
     refreshRunsInFlight: false,
-    refreshRunsQueued: false,
+    refreshRunsQueued: null,
   }
   app.state.nodeView = plugin => app.get('workbench.nodes.' + plugin)
   ctx.on?.('client-ready', () => refreshNodeSummaries(app))

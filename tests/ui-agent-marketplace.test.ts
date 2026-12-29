@@ -1,21 +1,17 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 test('market cards stay visible in collapsed Agent replies and install only the reviewed market revision', async t => {
-  const restore = installDom()
-  let stream!: EventTarget
-  Object.assign(window, { EventSource: class extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-  } })
+  const mount = setupClient(t, { unmountMs: 20 })
+  const stream = windowStream(t)
   const repo = { id: 'custom', url: 'https://example.org/market.git', ref: 'main', dir: 'extras' }
   const project = { id: 'p', name: 'flowx', cwd: '/work/flowx', self: true, bindings: {} }
   const name = 'sample-weather'
   const chat = { id: 'c', project: project.id, title: '天气', provider: 'fixture', mode: 'ask', channel: '微信', connected: true }
-  const refresh = () => stream.dispatchEvent(new window.MessageEvent('refresh', { data: '{}' }))
+  const refresh = () => stream().emit('refresh', {})
   const card = (repositoryId: string, canInstall = true) => ({
     id: 'card-' + repositoryId, type: 'card', text: '城市天气', card: {
       kind: 'marketplace', title: '城市天气', data: { name, repositoryId, version: '1', canInstall, description: '<b>天气预报</b>' },
@@ -73,12 +69,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
     }
     throw Error(path)
   })
-  const kernel = await boot({ plugins: ['flowx-marketplace', 'flowx-agent', 'ui-plugins', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => {
-    kernel.disposePlugins()
-    await sleep(20)
-    restore()
-  })
+  const kernel = await mount(['flowx-marketplace', 'flowx-agent', 'ui-plugins', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const firstIcon = '.fx-market-card:first-of-type > img'

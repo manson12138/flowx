@@ -5,8 +5,8 @@ import type { Item } from '../packages/agent/src/provider.ts'
 import { activity } from '../packages/agent-codex/src/events.ts'
 // @ts-expect-error The browser projection is a plain JS module.
 import { activityRuns, describeActivity, groupSummary } from '../plugins/flowx-agent/client.modules/activity-summary.js'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 const runtime = { name: 'flowx_runtime', labels: { flowx_read: '读取 Flowx 资料', flowx_call: '执行 Flowx 操作' },
   url: '', headers: {}, writes: [] }
@@ -135,7 +135,7 @@ test('only successful, identical shell executions in one working directory form 
 })
 
 test('Agent renders the same integration, read and command groups live and in completed history', async t => {
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true, unmountMs: 20 })
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }
   const chat = { id: 'c', project: 'p', title: '审查通知', mode: 'ask', provider: 'codex' }
   const turn = { id: 't', chat: chat.id, input: { text: '更新通知' }, status: 'running' }
@@ -151,17 +151,8 @@ test('Agent renders the same integration, read and command groups live and in co
     command('chain', 'cat a && cat b && cat c | head; cat d', ['a', 'b', 'c', 'd']), command('last', 'head -40 a'),
   ]
   const requests: string[] = []
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-    update(items: Item[], status = 'running') {
-      this.dispatchEvent(new window.MessageEvent('turn', {
-        data: JSON.stringify({ turn: { ...turn, status, items }, requests: [] }),
-      }))
-    }
-  }
-  Object.assign(window, { EventSource: Stream })
+  const stream = windowStream(t)
+  const update = (items: object[], status = 'running') => stream().emit('turn', { turn: { ...turn, items, status }, requests: [] })
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
       providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准', policy: 'ask' }] }] })
@@ -174,8 +165,7 @@ test('Agent renders the same integration, read and command groups live and in co
     }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(20); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (s: string) => document.querySelector<HTMLElement>(s)
   const get = (s: string) => waitFor(() => find(s), s)
@@ -209,7 +199,7 @@ test('Agent renders the same integration, read and command groups live and in co
   // No generated label for the next group. It must still have a description.
   const following = [{ ...intro, id: 'more' }, command('quoted', "cat 'a||b' && cat b", ['a||b', 'b']),
     command('again', 'cat b', ['b']), command('or', 'cat a || cat b', ['a', 'b'])]
-  stream.update([...items, ...following, final], 'completed')
+  update([...items, ...following, final], 'completed')
   const steps = await get('.ag-steps')
   assert.equal(steps.title, '已执行 17 项操作')
   steps.click()
@@ -249,7 +239,7 @@ test('Agent renders the same integration, read and command groups live and in co
   // A call can become eligible for merging while its arguments are open.
   const a = call('a', 'node:a')
   const b = call('b', 'node:b', 'inProgress')
-  stream.update([a, b])
+  update([a, b])
   const active = await get('.ag-activity-group .ag-group-toggle')
   active.click()
   const inspecting = await get('.ag-activity-row.active')
@@ -258,7 +248,7 @@ test('Agent renders the same integration, read and command groups live and in co
   const args = await get('pre[aria-label="调用参数"]')
   args.scrollTop = 32
   const done = { ...b, status: 'completed', tool: { ...b.tool!, detailsVersion: 2 } }
-  stream.update([a, done, call('c', 'node:c'), call('d', 'node:d', 'failed'), call('e', 'node:e')])
+  update([a, done, call('c', 'node:c'), call('d', 'node:d', 'failed'), call('e', 'node:e')])
   await waitFor(() => requests.length === 3)
   assert.equal(document.activeElement, inspecting)
   assert.equal(find('pre[aria-label="调用参数"]'), args)
@@ -277,9 +267,9 @@ test('Agent renders the same integration, read and command groups live and in co
   const read = { ...command('first', 'cat a', ['a']), status: 'inProgress' }
   const search = { ...read, id: 'search', action: { type: 'search' as const, target: 'abc' } }
   const motion = (name: string) => get('.ag-group-toggle [data-motion="' + name + '"]')
-  stream.update([read])
+  update([read])
   await motion('reading')
-  stream.update([read, search])
+  update([read, search])
   await motion('search')
   const header = find('.ag-group-toggle')!
   assert.equal(header.textContent, '正在搜索 abc')
@@ -293,24 +283,24 @@ test('Agent renders the same integration, read and command groups live and in co
   Reflect.deleteProperty(document, 'hidden')
   document.dispatchEvent(new window.Event('visibilitychange'))
   await motion('search')
-  stream.update([read, search, intro])
+  update([read, search, intro])
   await get('.ag-working')
   assert.ok(!find('[data-motion]'))
   const compact = activity({ id: 'compact', type: 'contextCompaction', status: 'completed' })!
   const one = command('one', 'pwd')
   const two = command('two', 'pwd')
-  stream.update([one, compact, { ...two, status: 'inProgress' }])
+  update([one, compact, { ...two, status: 'inProgress' }])
   await motion('code-thinking')
   assert.equal(document.querySelectorAll('.ag-group-toggle').length, 2)
   assert.ok(find('.ag-live-work')!.textContent!.includes('上下文已压缩'))
-  stream.update([one, two])
+  update([one, two])
   await get('.ag-group-toggle[aria-label="已运行2 条命令"]')
   assert.ok(!find('[data-motion]'))
   find('.ag-group-toggle')!.click()
   ;(await get('[aria-label="已运行 pwd · 2 次运行"]')).click()
   ;(await get('[aria-label="第 2 次运行 · pwd"]')).click()
   assert.equal((await get('.ag-command')).textContent, '$ pwd')
-  stream.update([one, two, final], 'completed')
+  update([one, two, final], 'completed')
   await get('.ag-steps')
   assert.ok(!find('[data-motion]'))
 })

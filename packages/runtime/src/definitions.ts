@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  accessSync, chmodSync, constants, copyFileSync, existsSync, linkSync, lstatSync,
+  readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync,
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
   FlowxError,
@@ -14,6 +17,29 @@ import { nowIso, withTransaction } from '@flowx/sqlite'
 import { canonicalJson, sha256 } from './json.ts'
 
 const GRAPH_SUFFIX = '.flowx.json'
+
+// Never truncate a published canvas. A new name must also reject a competing create.
+function publishSource(file: string, source: string, replaceMode?: number) {
+  const temp = join(dirname(file), `.${randomUUID()}.tmp`)
+  if (replaceMode !== undefined) accessSync(file, constants.W_OK)
+  try {
+    writeFileSync(temp, source, { flag: 'wx', mode: replaceMode, flush: true })
+    if (replaceMode !== undefined) {
+      chmodSync(temp, replaceMode)
+      return renameSync(temp, file)
+    }
+    try { linkSync(temp, file) }
+    catch (error) {
+      // Removable volumes may not support hard links. Still never overwrite.
+      if (!['ENOTSUP', 'EPERM', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      copyFileSync(temp, file, constants.COPYFILE_EXCL)
+    }
+  } finally {
+    // A cleanup failure must not undo a successful publication in SQLite.
+    try { if (existsSync(temp)) unlinkSync(temp) }
+    catch (error) { console.warn('Cannot remove staged workflow', temp, error) }
+  }
+}
 
 export interface DefinitionRecord extends DefinitionSummary {
   /** Canonical graph data for this immutable revision. */
@@ -333,22 +359,23 @@ export class SqliteDefinitions implements DefinitionsService {
     }, { disableTriggers: triggers.some((trigger) => trigger.type !== 'manual') })
   }
 
-  private readCurrentSource(current: DefinitionRecord): string | undefined {
+  private readCurrentSource(current: DefinitionRecord) {
     const file = current.sourcePath
     if (this.workflowDir && dirname(file) !== this.workflowDir) {
       throw new FlowxError('INVALID_STATE', 'workflow file is outside the configured workflow directory')
     }
-    let previous: string | undefined
     try {
-      previous = readFileSync(file, 'utf8')
+      const stat = lstatSync(file)
+      if (!stat.isFile()) throw new FlowxError('INVALID_STATE', 'workflow path must be a regular file')
+      const source = readFileSync(file, 'utf8')
+      if (sha256(source) !== current.sourceHash) {
+        throw new FlowxError('INVALID_STATE', 'workflow file has changed on disk, reload definitions before editing')
+      }
+      return { source, mode: stat.mode & 0o777 }
     } catch (error) {
       // A missing file can be recreated or unregistered.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    if (previous !== undefined && sha256(previous) !== current.sourceHash) {
-      throw new FlowxError('INVALID_STATE', 'workflow file has changed on disk, reload definitions before editing')
-    }
-    return previous
   }
 
   deleteGraph(id: string): void {
@@ -368,7 +395,7 @@ export class SqliteDefinitions implements DefinitionsService {
         }
       })
     } catch (error) {
-      if (removed && previous !== undefined) writeFileSync(file, previous, { flag: 'wx' })
+      if (removed && previous) writeFileSync(file, previous.source, { flag: 'wx', mode: previous.mode })
       throw error
     }
     this.cache.delete(id)
@@ -406,15 +433,20 @@ export class SqliteDefinitions implements DefinitionsService {
     const source = JSON.stringify(data, null, 2) + '\n'
     const next = graphRecord(file, source, data)
     const previous = existing && this.readCurrentSource(existing)
+    let published = false
     let record: DefinitionRecord
     try {
-      writeFileSync(file, source, { flag: previous === undefined ? 'wx' : 'w' })
-      record = this.persist(next, { clearTitle: true, disableTriggers: options.disableTriggers })
+      record = withTransaction(this.db, () => {
+        const saved = this.persist(next, { clearTitle: true, disableTriggers: options.disableTriggers })
+        publishSource(file, source, previous?.mode)
+        published = true
+        return saved
+      })
     } catch (error) {
-      if (previous === undefined) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && existsSync(file)) unlinkSync(file)
-      } else {
-        writeFileSync(file, previous)
+      // Only a failed COMMIT can require undoing a successful publication.
+      if (published) {
+        if (previous) publishSource(file, previous.source, previous.mode)
+        else unlinkSync(file)
       }
       throw error
     }

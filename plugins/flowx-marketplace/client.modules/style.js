@@ -33,7 +33,7 @@ export const styles = `
 .fx-review-files { max-height: 38vh; ${scrollPane} overflow-anchor: none; padding-inline-start: 12px; }
 .fx-review-files summary { padding-block: 5px; font-size: 13px; }
 .fx-market [hidden], .fx-post input[hidden] { display: none !important; }
-.fx-market :is(.fx-market-warning, .fx-market-source) { font-size: 12px; color: var(--fx-muted); }
+.fx-market .fx-market-source { font-size: 12px; color: var(--fx-muted); }
 .fx-market-source { display: block; margin-bottom: 12px; }
 .fx-market-tabs, .fx-market-controls, .fx-market-repo, .fx-market-filters, .fx-market-types {
   display: flex; align-items: center; gap: 8px; min-width: 0;

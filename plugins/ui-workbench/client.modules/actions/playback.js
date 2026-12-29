@@ -38,72 +38,40 @@ export function selectHistoryNode(app, id) {
   if (!node) return
   stopHistoryPlayback(app)
   hist.selectedNodeId = id
-  const current = hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
-  const visible = hist.steps.slice(0, hist.revealedCount)
-  const occurrences = visible.filter((step) => step.graphNodeId === id)
-  if (occurrences.length === 0) hist.currentStepIndex = null
-  else if (!current || current.graphNodeId !== id) hist.currentStepIndex = occurrences.at(-1).index
+  if (hist.steps[hist.currentStepIndex]?.graphNodeId !== id) {
+    const step = hist.byNode.get(id)?.findLast(s => s.index < hist.revealedCount && s.graphNodeId === id)
+    hist.currentStepIndex = step?.index ?? null
+  }
   syncHistoryFlow(state)
   renderEditor(app)
 }
 
-export function historyClearSelection(app) {
+export function historyClearSelection(app, overview = false) {
   const { state } = app
+  const hist = state.history
   stopHistoryPlayback(app)
-  state.history.selectedNodeId = null
-  state.history.currentStepIndex = null
-  syncHistoryFlow(state)
+  if (overview) hist.revealedCount = hist.steps.length
+  historySetStep(state, null)
+  if (!overview) syncHistoryFlow(state)
   renderEditor(app)
 }
 
-export function historyShowOverview(app) {
-  const { state } = app
-  stopHistoryPlayback(app)
-  const hist = state.history
-  hist.revealedCount = hist.steps.length
-  hist.currentStepIndex = null
-  hist.selectedNodeId = null
-  hist.flow = null
-  renderEditor(app)
+function reveal(state, count) {
+  state.history.revealedCount = count
+  historySetStep(state, count - 1)
 }
 
-export function historyNext(app) {
+export function moveHistory(app, direction) {
   const { state } = app
-  const hist = state.history
-  const total = hist.steps.length
-  if (total === 0) return
+  const { steps, revealedCount, currentStepIndex } = state.history
+  const total = steps.length
+  if (!total) return
   stopHistoryPlayback(app)
-  if (hist.currentStepIndex === null && hist.revealedCount >= total) {
-    hist.revealedCount = 1
-    historySetStep(state, 0)
-  } else if (hist.revealedCount < total) {
-    hist.revealedCount += 1
-    historySetStep(state, hist.revealedCount - 1)
-  } else if (hist.currentStepIndex !== null && hist.currentStepIndex < total - 1) {
-    historySetStep(state, hist.currentStepIndex + 1)
-  }
-  renderEditor(app)
-}
-
-export function historyPrev(app) {
-  const { state } = app
-  const hist = state.history
-  const total = hist.steps.length
-  if (total === 0) return
-  stopHistoryPlayback(app)
-  if (hist.revealedCount < total) {
-    hist.revealedCount = Math.max(0, hist.revealedCount - 1)
-    if (hist.revealedCount > 0) historySetStep(state, hist.revealedCount - 1)
-    else {
-      hist.currentStepIndex = null
-      hist.selectedNodeId = null
-      hist.flow = null
-    }
-  } else if (hist.currentStepIndex === null) {
-    historySetStep(state, total - 1)
-  } else if (hist.currentStepIndex > 0) {
-    historySetStep(state, hist.currentStepIndex - 1)
-  }
+  // During playback move the visible boundary. Once fully revealed, move only the selection.
+  if (revealedCount < total) reveal(state, Math.max(0, revealedCount + direction))
+  else if (currentStepIndex !== null) historySetStep(state, Math.max(0, Math.min(total - 1, currentStepIndex + direction)))
+  else if (direction > 0) reveal(state, 1)
+  else historySetStep(state, total - 1)
   renderEditor(app)
 }
 
@@ -117,13 +85,7 @@ export function scheduleHistoryTick(app) {
     if (!hist.open || !hist.playing) return
     // Rebuilding the page would dismiss the open speed or occurrence menu.
     if (app.rootEl?.querySelector('.fx-dropdown[aria-expanded=true]')) return scheduleHistoryTick(app)
-    if (hist.revealedCount >= hist.steps.length) {
-      hist.playing = false
-      renderEditor(app)
-      return
-    }
-    hist.revealedCount += 1
-    historySetStep(state, hist.revealedCount - 1)
+    if (hist.revealedCount < hist.steps.length) reveal(state, hist.revealedCount + 1)
     if (hist.revealedCount >= hist.steps.length) hist.playing = false
     renderEditor(app)
     if (hist.playing) scheduleHistoryTick(app)
@@ -140,12 +102,7 @@ export function historyTogglePlay(app) {
     renderEditor(app)
     return
   }
-  if (hist.revealedCount === 0 || hist.revealedCount >= total) {
-    hist.revealedCount = 0
-    hist.currentStepIndex = null
-    hist.selectedNodeId = null
-    hist.flow = null
-  }
+  if (!hist.revealedCount || hist.revealedCount >= total) reveal(state, 0)
   hist.playing = true
   renderEditor(app)
   scheduleHistoryTick(app)

@@ -169,4 +169,7 @@ test('variable chooser expands nested upstream schema and run samples, and exclu
   for (const path of ['loop.item.id', 'loop.index', 'list.items.0.title', 'list.extra.name', 'input.note']) assert.ok(paths.includes(path), path)
   for (const path of ['next', 'each', 'end', 'edit']) assert.ok(!paths.includes(path), path)
   assert.ok(!variableOptions(state, nodes[4]).some((v: { path: string }) => v.path.startsWith('loop.')))
+  nodes[1].config!.items = '{{input.rows}}'
+  state.latest.run.input = { rows: [{ code: 1 }] }
+  assert.ok(variableOptions(state, nodes[2]).some((v: { path: string }) => v.path === 'loop.item.code'))
 })

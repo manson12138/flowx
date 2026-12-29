@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FlowxError, parseWorkflowCanvas, z, type WorkflowGraph } from '@flowx/sdk'
 import { apply as flowNodes } from '../packages/node-flow/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep, writeGraph } from './helpers.ts'
+import { coreFor, createCoreHarness, makeTempDir, sleep, writeGraph } from './helpers.ts'
 
 function batch(onError?: string): WorkflowGraph {
   return {
@@ -90,8 +90,7 @@ test('an exhausted item is collected once across retry, restart and resume with 
   first.cleanup()
   writeGraph(dir, { id: 'batch', graph: batch('fail') })
   // No installed nodes. Every prior call, including the error, must replay.
-  const h = createCoreHarness(dir, { workflowDir: dir })
-  t.after(() => h.cleanup())
+  const h = coreFor(t, dir, { workflowDir: dir })
   await h.workflows.resume(wait.waitId, false)
   await h.workflows.waitForIdle()
   const run = (await h.workflows.get(runId))!
@@ -119,10 +118,9 @@ test('only the closest loop handles item errors, including empty and all-failed 
   writeGraph(dir, { id: 'nested', graph })
   graph.nodes[2]!.config!.onError = 'fail'
   writeGraph(dir, { id: 'strict', graph })
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [{
+  const h = coreFor(t, dir, { nodes: [{
     ...base, execute() { throw new FlowxError('REJECTED', 'rejected') },
   }] })
-  t.after(() => h.cleanup())
   const { runId } = await h.workflows.start('nested')
   await h.workflows.waitForIdle()
   const output = (await h.workflows.get(runId))!.output as { results: {errors: {index: number}[]}[]; failedCount: number }
@@ -138,7 +136,7 @@ test('collect never swallows interruptions, cancellations, internal errors or in
   const dir = makeTempDir()
   writeGraph(dir, { id: 'batch', graph: batch('collect') })
   let mode = ''
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [record, {
+  const h = coreFor(t, dir, { nodes: [record, {
     ...base, effect: 'external',
     execute() {
       if (mode === 'schema') return 123
@@ -147,7 +145,6 @@ test('collect never swallows interruptions, cancellations, internal errors or in
       throw new FlowxError('TIMEOUT', 'check', { kind: 'uncertain' })
     },
   }] })
-  t.after(() => h.cleanup())
   h.ctx.plugin({ inject: ['nodes'], apply: flowNodes })
   for (const [name, status] of Object.entries({ schema: 'failed', cancel: 'cancelled', internal: 'failed', unknown: 'interrupted' })) {
     mode = name

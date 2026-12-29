@@ -1,7 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { makeTempDir, writeConfirmation } from './helpers.ts'
-import { startExampleHost } from './host-helpers.ts'
+import { hostFor, startExampleHost } from './host-helpers.ts'
+
+test('trigger disposal uses the original registration key even if the plugin reuses its descriptor', async t => {
+  const { host } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-triggers'] })
+  const descriptor = { name: 'start' }
+  const owner = host.ctx.plugin({ name: 'owner', apply(ctx) { ctx.triggers!.register(descriptor) } })
+  descriptor.name = 'next'
+  assert.equal(host.ctx.triggers!.get('start')?.name, 'start')
+  owner.dispose()
+  assert.deepEqual(host.ctx.triggers!.list(), [])
+})
 
 test('trigger-webhook: public start/resume routes, secret check, triggers registry and API', async (t) => {
   const envName = 'FLOWX_TEST_WEBHOOK_SECRET'
@@ -13,7 +23,7 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
 
   const workflowDir = makeTempDir('webhook-')
   writeConfirmation(workflowDir)
-  const th = await startExampleHost({
+  const th = await hostFor(t, {
     workflowDir,
     plugins: {
       'trigger-webhook': {
@@ -36,9 +46,6 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
         ],
       },
     },
-  })
-  t.after(async () => {
-    await th.host.stop()
   })
 
   const post = (path: string, body: unknown, secretHeader?: string) =>

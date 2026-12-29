@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { toUSVString } from 'node:util'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
-import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
+import { objectBody, HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { hidden, safeText } from '@flowx/discovery/privacy'
 import { withRuntimeMcp } from './mcp.ts'
@@ -24,6 +24,11 @@ export const inject = ['server']
 
 function defaultChatMode(agent: AgentProvider) {
   return agent.defaultChatMode ?? agent.modes[0].id
+}
+
+function checkedDirectory(cwd: string) {
+  if (directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
+  return cwd
 }
 
 function invalid(message: string): never {
@@ -58,8 +63,7 @@ function checkHeader(req: FlowxRequest) {
 
 function body(req: FlowxRequest) {
   checkHeader(req)
-  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) invalid('缺少请求参数')
-  return req.body as Record<string, unknown>
+  return objectBody(req.body, '缺少请求参数', 'INVALID_AGENT_INPUT')
 }
 
 export function apply(ctx: Context, raw: unknown) {
@@ -471,7 +475,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (id !== null && (!binding || chat(id).provider !== entry.provider.id)) invalid('请选择已连接的通讯会话')
     if (id !== null && projectId !== null) invalid('不能同时选择项目和通讯会话')
     const cwd = projectId === null ? undefined : project(string(projectId)).cwd
-    if (cwd && directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
+    if (cwd) checkedDirectory(cwd)
     try {
       return await entry.provider.models(binding || undefined, cwd)
     } catch (e) {
@@ -576,7 +580,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (index === 0 && !entry.channel && current?.owner === entry.owner && current.provider.generatedImage) {
       const session = store.generationSession(entry.id, turn, item)
       if (session) {
-        const source = await current.provider.generatedImage(project(entry.project).cwd, session, item, signal).catch(() => undefined)
+        const source = await current.provider.generatedImage(checkedDirectory(project(entry.project).cwd), session, item, signal).catch(() => undefined)
         const result = source && decodeImage(source)
         if (result && !signal.aborted && store.generationSession(entry.id, turn, item) === session) {
           return imageResponse(result.bytes, result.type)
@@ -766,13 +770,6 @@ export function apply(ctx: Context, raw: unknown) {
           },
         }
       }
-      // Resolve mutable context when the job gets its slot, not when it queues.
-      const current = entry.project ? project(entry.project) : undefined
-      if (current && origin?.issue) checkBinding(current, origin.issue)
-      const bindings = Object.entries(current?.bindings ?? {}).map(([app, p]) => ({ app, key: p.key }))
-      if (agent.history === 'messages' && !input.session) {
-        input.history = store.messages(entry.id, agent.messageText, input.projectChat && agent.projectEdits ? options.edit?.turn : undefined)
-      }
       let text = filePrompt(input.text, options.files)
       if (message?.loadImages) {
         try {
@@ -791,6 +788,14 @@ export function apply(ctx: Context, raw: unknown) {
           if (deliver) await deliver(hint, signal).catch(() => {})
           throw new Error(hint)
         }
+      }
+      // Resolve mutable context after waiting for a slot and any channel downloads.
+      checkedDirectory(input.cwd)
+      const current = entry.project ? project(entry.project) : undefined
+      if (current && origin?.issue) checkBinding(current, origin.issue)
+      const bindings = Object.entries(current?.bindings ?? {}).map(([app, p]) => ({ app, key: p.key }))
+      if (agent.history === 'messages' && !input.session) {
+        input.history = store.messages(entry.id, agent.messageText, input.projectChat && agent.projectEdits ? options.edit?.turn : undefined)
       }
       if (bindings.length) text = '项目绑定 ' + JSON.stringify(bindings) + '\n\n' + text
       const prompt = { ...input, text, channel: channel?.binding }
@@ -882,7 +887,7 @@ export function apply(ctx: Context, raw: unknown) {
     }
     const cwd = value?.cwd ?? join(directory(dataDir), 'agent-workspaces', entry.id)
     if (!value) mkdirSync(cwd, { recursive: true })
-    if (directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
+    checkedDirectory(cwd)
     if (options.edit || existing?.mode !== mode) grants.delete(entry.id)
     // A workflow's reviewer or full-access grant must not elevate manual follow-ups.
     const previousMode = options.origin && existing && agent.modes.find(m => m.id === existing.mode)

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SqliteDefinitions } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
@@ -47,6 +47,57 @@ test('saving and deleting refuse replaced files, only a successful delete clears
   definitions.registerDirectory(dir)
   assert.equal(definitions.get('alpha')?.title, undefined)
   assert.equal(definitions.triggersEnabled('alpha'), true)
+})
+
+test('a canvas save replaces only its own file and preserves the last complete snapshot on failure', t => {
+  const dir = makeTempDir()
+  const dataDir = makeTempDir()
+  const db = openFlowxDatabase(dataDir)
+  t.after(() => closeFlowxDatabase(dataDir))
+  const defs = new SqliteDefinitions(db, { workflowDir: dir })
+  const file = join(dir, 'alpha.flowx.json')
+  const backup = join(dir, 'backup')
+  writeFileSync(file, source('alpha'), { mode: 0o600 })
+  linkSync(file, backup)
+  defs.registerDirectory(dir)
+  const initial = defs.get('alpha')!
+  const spec = { id: 'alpha', ...JSON.parse(source('alpha', 'changed')).graph }
+  db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON definitions BEGIN SELECT RAISE(ABORT, 'save failed'); END")
+  assert.throws(() => defs.saveGraph(spec), /save failed/)
+  assert.throws(() => defs.saveGraph({ ...spec, id: 'new' }), /save failed/)
+  assert.deepEqual(defs.get('alpha'), initial)
+  assert.deepEqual(readdirSync(dir).sort(), ['alpha.flowx.json', 'backup'])
+  assert.equal(readFileSync(file, 'utf8'), source('alpha'))
+  db.exec(`DROP TRIGGER fail_save;
+    CREATE TABLE missing(id INTEGER PRIMARY KEY);
+    CREATE TABLE deferred(id INTEGER REFERENCES missing(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TRIGGER fail_commit AFTER INSERT ON definitions BEGIN INSERT INTO deferred VALUES (1); END`)
+  for (const id of ['alpha', 'new']) assert.throws(() => defs.saveGraph({ ...spec, id }), /FOREIGN KEY/)
+  assert.deepEqual(defs.get('alpha'), initial)
+  assert.equal(readFileSync(file, 'utf8'), source('alpha'))
+  assert.deepEqual(readdirSync(dir).sort(), ['alpha.flowx.json', 'backup'])
+  db.exec('DROP TRIGGER fail_commit')
+  defs.saveGraph(spec)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(readFileSync(backup, 'utf8'), source('alpha'))
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).graph.nodes[0].config.message, 'changed')
+  assert.equal(defs.get('alpha', initial.revision)?.artifact, initial.artifact)
+})
+
+test('a replaced workflow path cannot redirect a save outside the workflow directory', t => {
+  const dir = makeTempDir()
+  const db = openFlowxDatabase(dir)
+  t.after(() => closeFlowxDatabase(dir))
+  const defs = new SqliteDefinitions(db, { workflowDir: dir })
+  const file = join(dir, 'alpha.flowx.json')
+  const outside = join(makeTempDir(), 'copy')
+  writeFileSync(file, source('alpha'))
+  writeFileSync(outside, source('alpha'))
+  defs.registerDirectory(dir)
+  unlinkSync(file)
+  symlinkSync(outside, file)
+  assert.throws(() => defs.saveGraph({ id: 'alpha', nodes: [], edges: [] }), { code: 'INVALID_STATE' })
+  assert.equal(readFileSync(outside, 'utf8'), source('alpha'))
 })
 
 test('definitions: identical content keeps revision, edits create a new current revision and keep the old one', (t) => {

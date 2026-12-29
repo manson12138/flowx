@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from '@flowx/sdk'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { createCoreHarness, makeTempDir, writeGraph, writeSteps } from './helpers.ts'
+import { coreFor, makeTempDir, writeGraph, writeSteps } from './helpers.ts'
 
 test('a thousand iterations read one journal per drive, including replay after a wait', async t => {
   const dir = makeTempDir()
@@ -21,13 +21,12 @@ test('a thousand iterations read one journal per drive, including replay after a
     ],
   } })
   let calls = 0
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const h = coreFor(t, dir, { nodes: [
     { name: 'work', effect: 'pure', input: z.object({ n: z.number() }), output: z.number(),
       execute({ n }) { calls++; return n } },
     { name: 'wait', effect: 'external', input: z.object({}), output: z.boolean(),
       execute(_, exec) { exec.suspend('ok?') } },
   ] })
-  t.after(() => h.cleanup())
   const reads = t.mock.method(h.store, 'read')
   const { runId } = await h.workflows.start('long', null, { trigger: { type: 'manual', privateData: 'not for listings' } })
   await h.workflows.waitForIdle()
@@ -55,32 +54,35 @@ test('a thousand iterations read one journal per drive, including replay after a
   assert.equal(reads.mock.callCount(), 0)
 })
 
-test('SQLite rejects stale step completions atomically, even with a synchronous writer', async t => {
+for (const indexed of [true, false]) test(`SQLite rejects stale step completions and reconciles activity (indexed: ${indexed})`, async t => {
   const dir = makeTempDir()
   writeSteps(dir, 'run', ['work'])
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [{
+  const h = coreFor(t, dir, { nodes: [{
     name: 'work', effect: 'pure', input: z.object({}), output: z.boolean(),
     execute(_, exec) {
       h.store.append(exec.runId, [{ type: 'run/cancelled', data: {} }])
       return true
     },
   }] })
-  t.after(() => h.cleanup())
+  if (!indexed) Object.assign(h.store, { appendIfSeq: undefined, listSummaries: undefined })
+  const counts: number[] = []
+  h.ctx.on('flowx/activity-changed', () => counts.push(h.workflows.activity().running))
   const { runId } = await h.workflows.start('run')
   await h.workflows.waitForIdle()
   assert.deepEqual(h.store.read(runId).map(e => e.type), ['run/created', 'step/started', 'run/cancelled'])
-  assert.equal(h.store.appendIfSeq!(runId, 2, { type: 'run/completed', data: {} }), undefined)
+  if (indexed) assert.equal(h.store.appendIfSeq!(runId, 2, { type: 'run/completed', data: {} }), undefined)
   assert.equal((await h.workflows.get(runId))?.status, 'cancelled')
+  assert.deepEqual(h.workflows.running(), [])
+  assert.deepEqual(counts, [1, 0])
   assert.equal(h.runtime.errors.length, 0)
 })
 
 test('the optional indexes can be omitted by a store without changing replay or conditional writes', async t => {
   const dir = makeTempDir()
   writeSteps(dir, 'run', ['work'], ['work'])
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [{
+  const h = coreFor(t, dir, { nodes: [{
     name: 'work', effect: 'pure', input: z.object({}), output: z.boolean(), execute() { return true },
   }] })
-  t.after(() => h.cleanup())
   Object.assign(h.store, { appendIfSeq: undefined, findWaitRun: undefined, listSummaries: undefined })
   h.store.append('index-free', [
     { type: 'run/created', data: { definitionId: 'run', revision: h.definitions.get('run')!.revision, input: null } },

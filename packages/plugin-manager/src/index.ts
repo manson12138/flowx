@@ -16,7 +16,7 @@ import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@flowx/kernel'
-import { HttpError, HttpResult } from '@flowx/server'
+import { objectBody, HttpError, HttpResult } from '@flowx/server'
 import { exportDirectory, saveJsonExport } from '@flowx/server/export'
 import {
   copyRevision, discoverPlugins, hostPlatform, platformError, pluginNamePattern, probePlugin, readPluginManifest, readPluginState,
@@ -107,13 +107,6 @@ export interface PluginInstaller {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function objectBody(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new HttpError(400, 'BAD_REQUEST', 'request body must be a JSON object')
-  }
-  return value as Record<string, unknown>
 }
 
 function isInside(root: string, candidate: string): boolean {

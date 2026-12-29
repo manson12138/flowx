@@ -234,7 +234,7 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
       const { workflows, fingerprint } = result
       const impact = workflowImpact(workflows, '自动触发工作流', '重新连接后需手动开启。')
       if (impact) feedback.before(impact)
-      feedback.textContent = changed && workflows.length ? '列表已更新，请重新确认。' : ''
+      feedback.textContent = changed ? '连接或工作流列表已更新，请重新确认。' : ''
       confirm.onclick = () => change(app, 'disconnect', { confirmation: fingerprint })
       confirm.disabled = false
     } catch {

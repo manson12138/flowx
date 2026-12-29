@@ -28,7 +28,7 @@ export function statusFromTail(type?: string): RunStatus {
   return statuses.get(type ?? '') ?? 'running'
 }
 
-export function isTerminalStatus(status: RunStatus): boolean {
+export function isTerminalStatus(status: RunStatus): status is 'completed' | 'failed' | 'cancelled' {
   return status === 'completed' || status === 'failed' || status === 'cancelled'
 }
 

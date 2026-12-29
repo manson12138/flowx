@@ -1,27 +1,21 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 test('Agent keeps channel, project and recent rings moving across refresh, visibility and cached visits', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
   const chat = { id: 'c', title: '项目聊天', project: 'p', provider: 'fixture', mode: 'ask', running: true }
   const channel = { ...chat, id: 'tg', title: 'Telegram · @bot', channel: 'Telegram', connected: true, waiting: false }
-  let events!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); events = this }
-    close() {}
-    refresh() { this.dispatchEvent(new window.MessageEvent('refresh', { data: '{}' })) }
-  }
+  const stream = windowStream(t)
   const frames = new Map<number, FrameRequestCallback>()
   let sequence = 0
   const reduced = Object.assign(new window.EventTarget(), { matches: false })
   let hidden = false
   Object.defineProperty(document, 'hidden', { get: () => hidden })
   Object.assign(window, {
-    EventSource: Stream,
     requestAnimationFrame(fn: FrameRequestCallback) { frames.set(++sequence, fn); return sequence },
     cancelAnimationFrame(id: number) { frames.delete(id) },
     matchMedia: (query: string) => query.includes('reduced-motion') ? reduced : new window.EventTarget(),
@@ -33,8 +27,7 @@ test('Agent keeps channel, project and recent rings moving across refresh, visib
     if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   const shell = kernel.get('shell')
   shell.navigate('agent', { project: 'p', chat: 'tg' })
   const rings = () => [...document.querySelectorAll('.ag-spin[aria-label="进行中"] path')]
@@ -48,7 +41,7 @@ test('Agent keeps channel, project and recent rings moving across refresh, visib
   }
   advance(200, 90)
   chat.title = '新标题'
-  events.refresh()
+  stream().emit('refresh', {})
   await waitFor(() => document.querySelector('.ag-nested [aria-label="新标题"]'))
   assert.equal(rings()[0], telegram)
   advance(400, 180)
@@ -73,20 +66,20 @@ test('Agent keeps channel, project and recent rings moving across refresh, visib
   advance(2600, 90)
   chat.running = false
   channel.waiting = true
-  events.refresh()
+  stream().emit('refresh', {})
   await waitFor(() => document.querySelector('.ag-side > .ag-chat .ag-wait'))
   assert.equal(frames.size, 0)
   channel.waiting = false
   chat.running = true
-  events.refresh()
+  stream().emit('refresh', {})
   await waitFor(() => rings().length === 3)
   advance(2800, 180)
   assert.equal(telegram.getAttribute('transform'), 'rotate(90 5.5 5.5)')
 })
 
 test('a removed permission never silently selects the default or prevents choosing it', async t => {
-  const restore = installDom()
-  Object.assign(window, { EventSource: class extends window.EventTarget { close() {} } })
+  const mount = setupClient(t, { unmountMs: 25 })
+  windowStream(t)
   const project = { id: 'p', name: 'flowx', bindings: {} }
   const chat = { id: 'c', project: 'p', title: '微信', channel: '微信', connected: true, provider: 'fixture', mode: 'missing' }
   const provider = { id: 'fixture', name: 'Fixture', defaultChatMode: 'auto', modes: [
@@ -100,8 +93,7 @@ test('a removed permission never silently selects the default or prevents choosi
     chat.mode = 'auto'
     return Response.json({ ok: true })
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: 'p', chat: 'c' })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const mode = await waitFor(() => find('.ag-mode button'))
@@ -122,20 +114,12 @@ test('a removed permission never silently selects the default or prevents choosi
 })
 
 test('workflow receipts merge with a loading channel, preserve approval and draft, and link to each run', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   Object.assign(window.HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true },
     close(this: HTMLDialogElement) { this.open = false },
   })
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-    receipt(message: object) {
-      this.dispatchEvent(new window.MessageEvent('workflow-message', { data: JSON.stringify(message) }))
-    }
-  }
-  Object.assign(window, { EventSource: Stream })
+  const stream = windowStream(t)
   const project = { id: 'p', name: 'flowx', bindings: {} }
   const chat = { id: 'c', project: 'p', title: '微信', channel: '微信', connected: true, provider: 'fixture', mode: 'ask', runningMode: 'ask' }
   const turn = { id: 't', chat: 'c', input: { text: '继续', images: [] }, items: [], status: 'running' }
@@ -154,8 +138,7 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
     if (url === '/api/agent/chats/c') { loading = true; return snapshot.promise }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   const shell = kernel.get('shell')
   shell.navigate('agent', { project: 'p', chat: 'c' })
   await waitFor(() => loading)
@@ -163,8 +146,8 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   const before = { chat: 'c', id: 1, created: Date.now(), direction: 'sent', afterTurn: null,
     text: '早报', imageCount: 0, runs: [source] }
   const incoming = { ...before, id: 2, direction: 'received', afterTurn: 't', text: '已收到' }
-  stream.receipt(before)
-  stream.receipt(incoming)
+  stream().emit('workflow-message', before)
+  stream().emit('workflow-message', incoming)
   snapshot.resolve(Response.json({ turns: [turn], workflowMessages: [before],
     requests: [{ id: 'r', title: '允许执行？', kind: 'command', detail: 'echo test' }] }))
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
@@ -178,9 +161,9 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '草稿')
   input.dispatchEvent(new window.Event('input', { bubbles: true }))
   const another = { definitionId: 'log', workflowTitle: '归档', runId: 'second' }
-  stream.receipt({ ...incoming, runs: [source, another] })
-  stream.receipt({ ...before, id: 3, chat: 'other', text: '跨会话' })
-  stream.receipt({ ...before, id: 4, afterTurn: 't', text: '<script>test</script>' })
+  stream().emit('workflow-message', { ...incoming, runs: [source, another] })
+  stream().emit('workflow-message', { ...before, id: 3, chat: 'other', text: '跨会话' })
+  stream().emit('workflow-message', { ...before, id: 4, afterTurn: 't', text: '<script>test</script>' })
   await waitFor(() => rows().length === 4)
   const mode = find('.ag-mode button')
   mode.click()

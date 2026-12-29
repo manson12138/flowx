@@ -37,7 +37,7 @@
 
 1. `flowx-definitions` 只扫描 `<dataDir>/workflows/` 下的 `*.flowx.json` 文件。逐个解析并校验画布，同一目录中 ID 重复的文件都不登记。一个文件出错不影响其他有效文件。
 2. 保存原始文件的 `sourceHash` 和规范化内容的 `revision`。同一内容对应同一版本，修改内容生成新版本。SQLite 的 `definition_current` 保存当前指针，旧快照用于重放和运行历史。启动扫描后，源路径位于该目录之外的版本只保留历史快照，不能继续调度或写回外部文件。
-3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验节点、已有连线和 JSON，允许尚未连完的图。写回前比较磁盘文件与登记的 `sourceHash`，不一致时返回 409 并保留磁盘文件。新建时使用 `<dataDir>/workflows/<id>.flowx.json`。若登记失败则恢复之前的文件。成功后发出带工作流 ID 的 `flowx/definitions-changed`。
+3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验节点、已有连线和 JSON，允许尚未连完的图。写回或删除前确认路径指向普通文件并核对 `sourceHash`，符号链接或内容不一致时返回 409。更新时先在同目录写完临时文件，再替换原文件。新建时独占创建 `<dataDir>/workflows/<id>.flowx.json`，不覆盖同名文件。SQLite 提交失败时恢复原内容或撤回新文件。成功后发出带工作流 ID 的 `flowx/definitions-changed`。
 4. `POST /api/workflows/:id/clone` 调用 `SqliteDefinitions.cloneGraph`，用当前显示名称加「（副本）」命名，重名时追加序号。副本使用新的 `workflow-<UUID>`，保留说明及整张图，复用保存流程的校验、文件写入和版本登记。含非手动触发节点时，在登记事务里同时关闭副本的自动触发。源工作流的运行记录和按 ID 配置的外部入口仍归原 ID。
 5. `GET /api/workflows/:id/export` 返回单个 `*.flowx.json` 附件。使用当前记录的 `id`、可选的 `title`（含显示名称覆盖）和 `description`、已登记版本的 `graph`。文件不包含路径、版本、派生触发器、开关、执行历史或外部依赖。节点配置原样保留，包括脚本和子工作流 ID。
 6. `POST /api/workflows/import` 将请求体直接交给 `SqliteDefinitions.importGraph`。用 SDK 的 `parseWorkflowCanvas` 校验完整文件，允许未完成的图。通过后复用克隆的写入流程，始终生成新的 `workflow-<UUID>`，不使用上传文件名或原 ID 作为路径。名称取文件标题或原 ID，重名时加「（导入）」「（导入 2）」等后缀。含非手动触发节点时在登记事务中关闭自动触发。返回 `{ ok, workflow }`，包含新工作流的编辑视图。
@@ -223,7 +223,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 - `only` 可用 `target.reuseRunId` 指定同一工作流已结束的来源运行。运行时取目标最后一次调用前的记录，或恰好停在目标之前的整段记录。SDK 沿实际分支逐步核对调用位置和节点类型，用来源版本的循环配置、已记录的输出和已处理的失败恢复 `prev`、节点输出及循环变量。恢复过程不执行节点。新运行将这些变量固定在 `run/created.upstream`，单步重试与恢复只读取本次快照。未指定来源时仍从空上下文开始。
 - **`workflow.call` 子流程节点** 由 `flowx-workflow-call` 插件提供，输入 `{ definitionId, input? }`，返回 `{ runId, status: 'completed', output }`。用父调用的幂等键派生稳定的 `sub-<hash>`，通过 `StartOptions.runId` 创建。重放时重接同一子运行，避免重复启动。插件先监听 `flowx/run-event`，再读取子运行。子运行处于 `running`、`waiting`、`retry_wait` 或 `interrupted` 时父调用继续等待。子运行恢复并成功后父调用正常返回。子运行失败或取消时，父调用分别抛出 `SUBFLOW_FAILED` 或 `SUBFLOW_CANCELLED`。取消正在等待的父运行会取消子运行，关闭宿主保留子运行。
 - **子调用边界** 在新建前沿父链检查，禁止直接或间接调用祖先工作流（`WORKFLOW_RECURSION`）。`plugins.flowx-workflow-call.maxDepth` 限制子调用层数，默认 32，范围 1–128。`maxCalls` 限制同一根运行创建的子运行总数，默认 1000，范围 1–100000。统计包含已结束的子运行，重启不重置，重接不重复计数。
-- 触发器负责外部事件去重。`flowx-schedule` 按 `(definitionId, triggerId)` 跟踪在途运行。插件订阅 `flowx/run-event`，启动时通过 `listSummaries` 恢复记录，恢复完成前跳过 tick。`running`、`waiting`、`retry_wait` 和 `interrupted` 都会阻止下次定时启动。仅在 `completed`、`failed` 或 `cancelled` 后释放。手动运行和子流程调用不占用定时触发名额。
+- 触发器负责外部事件去重。`flowx-schedule` 按 `(definitionId, triggerId)` 跟踪在途运行。主机恢复完成后才启动定时器。定时器在触发和计算下一次执行时间时都读取运行时维护的 `workflows.unfinished()`，无需再次扫描历史。`running`、`waiting`、`retry_wait` 和 `interrupted` 都会阻止下次定时启动。仅在 `completed`、`failed` 或 `cancelled` 后释放。手动运行和子流程调用不占用定时触发名额。
 - **取消** `cancel(runId, reason?)`：running / waiting / retry_wait / interrupted 可取消，追加 `run/cancelled` 并向当前节点 `signal.abort()`。终态之后取消是 no-op。run 立即进入终态，正在执行的节点晚到的完成/失败/挂起记录全部丢弃。协作式取消，不撤销已发生的外部副作用。等待中的 run 被取消后 wait 永久失效。
 
 不同运行有独立的驱动器。父运行等待子流程时，子运行可以执行、等待和恢复。一个运行内部只沿一条路径推进。

@@ -1,41 +1,22 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { AgentProvider, IssueLink } from '../packages/agent/src/provider.ts'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { makeTempDir, sleep, writeSteps } from './helpers.ts'
+import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
+import { agentJson as read, agentRequest as api } from './agent-helpers.ts'
 import { BASE_ENABLED, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const issue: IssueLink = { app: 'tapd', id: '19', kind: 'bug', site: '', project: '42', title: '无法登录' }
 
-function api(h: TestHost, path = '', body?: unknown) {
-  return h.url('/api/agent' + path, body === undefined ? {} : {
-    headers: { 'x-flowx-agent': '1' }, method: 'POST', body,
-  })
-}
-async function read(h: TestHost, path = '', body?: unknown) {
-  const res = await api(h, path, body)
-  const result = await res.json()
-  assert.equal(res.status, 200, JSON.stringify(result))
-  return result
-}
+const until = (check: () => Promise<any>) => waitFor(check, 'Agent task', 8000)
 
-async function until(check: () => Promise<any>) {
-  const end = Date.now() + 8000
-  while (Date.now() < end) {
-    const result = await check()
-    if (result) return result
-    await sleep(15)
-  }
-  assert.fail('Agent task did not reach the expected state')
-}
-
-function register(h: TestHost, run: AgentProvider['run']) {
-  h.host.ctx.plugin({ name: 'fixture', inject: ['agents'], apply(ctx) {
-    ctx.agents.register({ id: 'fixture', name: 'Fixture', history: 'messages',
+function register(h: TestHost, run: AgentProvider['run'], id = 'fixture') {
+  return h.host.ctx.plugin({ name: id, inject: ['agents'], apply(ctx) {
+    ctx.agents.register({ id, name: 'Fixture', history: 'messages',
       modes: [{ id: 'default', policy: 'ask', name: 'Default' }], async models() { return [] }, run })
   } })
 }
@@ -311,6 +292,23 @@ test('chat pins survive restart, preserve activity and can change while a turn i
   } finally { gate.resolve() }
 })
 
+test('unloading a provider never promotes its queued work and releases the next provider', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const { ctx } = h.host
+  const project = ctx.agents.channelProjects()[0].id
+  const counts: number[] = []
+  ctx.on('flowx/agent-activity-changed', () => counts.push(ctx.agents.runningCount()))
+  const original = register(h, async () => new Promise<void>(() => {}))
+  register(h, async () => {}, 'other')
+  const calls = ['fixture', 'fixture', 'fixture', 'other'].map((provider, i) =>
+    ctx.agents.call({ provider, project, strategy: 'new', text: 'work' },
+      { runId: String(i), callIndex: 1 }, new AbortController().signal))
+  await Promise.resolve()
+  original.dispose()
+  assert.deepEqual((await Promise.allSettled(calls)).map(r => r.status), ['rejected', 'rejected', 'rejected', 'fulfilled'])
+  assert.deepEqual(counts, [1, 0, 1, 0])
+})
+
 test('Workflow queue reserves chats, cancels pending calls, separates projects and interrupts on restart', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })
@@ -347,6 +345,27 @@ test('Workflow queue reserves chats, cancels pending calls, separates projects a
   await h.host.stop()
   h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
   assert.equal((await read(h, '/chats/' + tasks[2].chat)).turns[0].status, 'interrupted')
+})
+
+test('queued runs refuse a project directory redirected while waiting for a slot', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const root = makeTempDir()
+  const cwd = join(root, 'project')
+  mkdirSync(cwd)
+  const { id: project } = await read(h, '/projects', { cwd })
+  const release = Promise.withResolvers<void>()
+  const calls: string[] = []
+  register(h, ({ text }) => { calls.push(text); return release.promise })
+  const run = (text: string) => h.host.ctx.agents.call(
+    { project, provider: 'fixture', text, strategy: 'new' }, { runId: text, callIndex: 0 }, AbortSignal.timeout(5000))
+  const first = run('first')
+  const second = run('second')
+  await until(async () => (await read(h)).tasks.some((task: any) => task.status === 'queued'))
+  renameSync(cwd, join(root, 'original'))
+  symlinkSync(makeTempDir(), cwd)
+  release.resolve()
+  await Promise.all([first, assert.rejects(second, /项目路径已变更/)])
+  assert.deepEqual(calls, ['first'])
 })
 
 test('cancelled providers cannot send late updates and queued prompts read current bindings', async t => {

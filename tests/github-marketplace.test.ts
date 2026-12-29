@@ -37,7 +37,7 @@ function fixture() {
   return { dir, sha, commit }
 }
 
-function mockProvider(t: TestContext, rest: (path: string, method: string, body: any) => Response, account = { id: 123, login: 'author' }) {
+function mockProvider(t: TestContext, rest: (path: string, method: string, body: any) => Response | Promise<Response>, account = { id: 123, login: 'author' }) {
   const local = fetch
   t.mock.method(globalThis, 'fetch', (path: string, init: RequestInit = {}) => {
     if (path.startsWith('http://127.0.0.1')) return local(path, init)
@@ -100,6 +100,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     state: merged ? 'closed' : 'open', merged, mergeable: !conflict, base: { repo: { full_name: 'wwog/flowx-marketplace' }, ref: 'main' } })
   const missing = () => new Response('', { status: 404 })
   const writes: string[] = []
+  let onUpdate: (() => Promise<unknown>) | undefined
   mockProvider(t, (path, method, body) => {
     if (method !== 'GET') writes.push(path)
     const ok = Response.json.bind(Response)
@@ -147,7 +148,10 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
       if (lost) { lost = false; throw new Error('Lost response') }
       return ok(pull())
     }
-    if (path === repo + '/pulls/9') return ok(pull())
+    if (path === repo + '/pulls/9') {
+      if (method === 'PATCH' && onUpdate) return onUpdate().then(() => ok(pull()))
+      return ok(pull())
+    }
     if (path.endsWith('/reviews')) return ok(changes ? [{ state: 'CHANGES_REQUESTED', body: '调整说明', user: { id: 2, login: 'reviewer' } }] : [])
     if (path.endsWith('/check-runs')) return ok({ check_runs: [{ status: 'completed', conclusion: 'success' }] })
     throw new Error('Unexpected remote request ' + path)
@@ -209,9 +213,11 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   await request(base + '/submit', { ...input, confirm: true, ticket: draft.ticket }, 409)
   assert.equal(writes.length, 0)
   await submit(502)
+  assert.equal((await request(base)).drafts[0].fields.title, input.title)
   const row = async () => (await request(base)).records[0]
   assert.equal((await row()).status, 'failed')
   assert.equal((await submit()).number, 9)
+  assert.deepEqual((await request(base)).drafts, [])
   assert.equal(files.find(f => f.path === 'demo/plugin.json').content, submitted.current)
   assert.equal(creates, 1)
   assert.equal(count, 1)
@@ -223,7 +229,10 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   changes = true
   assert.match((await refresh()).detail, /调整说明/)
   writeFileSync(join(source, 'README.md'), 'demo')
+  await request(base + '/draft', input)
+  onUpdate = () => request(base + '/draft', { ...input, title: '另一窗口的新草稿' })
   assert.equal((await submit()).number, 9)
+  assert.equal((await request(base)).drafts[0]?.fields.title, '另一窗口的新草稿')
   assert.equal(count, 2)
   assert.equal(creates, 1)
   merged = true
@@ -264,6 +273,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   merged = false
   writeFileSync(join(source, 'more.mjs'), 'export const updated = true')
   assert.equal((await submit()).number, 10)
+  assert.equal((await request(base)).drafts[0]?.fields.title, '另一窗口的新草稿')
   assert.notEqual(branch, firstBranch)
   assert.deepEqual(files.map(f => f.path), ['demo/more.mjs', 'demo/plugin.json'])
   assert.ok(files.every(f => f.sha !== null))

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
 import { platformError } from '@flowx/host'
 import { isNewer, type PluginInstaller } from '@flowx/plugin-manager'
-import { HttpError } from '@flowx/server'
+import { objectBody, HttpError } from '@flowx/server'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { defaultRepository, marketOwner, repositoryInput, type Repository } from './catalog.ts'
 import { catalog, snapshotCatalog, withRepository, type Catalog } from './repository.ts'
@@ -19,10 +19,7 @@ declare module '@flowx/kernel' {
   }
 }
 
-function body(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'BAD_REQUEST', '请提交 JSON 对象')
-  return value as Record<string, unknown>
-}
+const body = (value: unknown) => objectBody(value, '请提交 JSON 对象')
 
 export const inject = ['server', 'pluginInstaller']
 

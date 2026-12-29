@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import type { TestContext } from 'node:test'
 import { JSDOM } from 'jsdom'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 // @ts-expect-error The browser kernel is a plain JS module.
 import { boot as bootKernel } from '../packages/client-kernel/src/kernel.js'
@@ -55,10 +56,17 @@ export function clientPlugin(name: string) {
 
 export const moduleUrl = (source: string) => 'data:text/javascript,' + encodeURIComponent(source)
 
-export function setupClient(t: TestContext, { persistTabs = false } = {}) {
-  const restore = installDom()
+export function setupClient(t: TestContext, { persistTabs = false, visual = false, unmountMs = 0 } = {}) {
+  const restore = installDom(undefined, visual)
   let dispose = () => {}
-  t.after(() => { dispose(); restore() })
+  t.after(async () => {
+    try {
+      dispose()
+      if (unmountMs) await sleep(unmountMs)
+    } finally {
+      restore()
+    }
+  })
   return async (names: (string | ReturnType<typeof clientPlugin>)[], preferences = {}, events?: string) => {
     const kernel = await boot({ plugins: names.map(item => typeof item === 'string' ? clientPlugin(item) : item), preferences, events }, persistTabs)
     dispose = () => kernel.disposePlugins()
@@ -66,9 +74,9 @@ export function setupClient(t: TestContext, { persistTabs = false } = {}) {
   }
 }
 
-export function mockEventSource(t: TestContext) {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
-  class Source extends EventTarget {
+export function mockEventSource(t: TestContext, target: typeof globalThis = globalThis) {
+  const previous = Object.getOwnPropertyDescriptor(target, 'EventSource')
+  class Source extends target.EventTarget {
     url: string
     constructor(url: string) {
       super()
@@ -76,15 +84,22 @@ export function mockEventSource(t: TestContext) {
       sources.push(this)
     }
     emit(type: string, data: unknown) {
-      this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }))
+      this.dispatchEvent(new target.MessageEvent(type, { data: JSON.stringify(data) }))
     }
-    close() {}
+    closed = false
+    close() { this.closed = true }
   }
   const sources: Source[] = []
-  Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: Source })
+  Object.defineProperty(target, 'EventSource', { configurable: true, value: Source })
   t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
-    else Reflect.deleteProperty(globalThis, 'EventSource')
+    if (previous) Object.defineProperty(target, 'EventSource', previous)
+    else Reflect.deleteProperty(target, 'EventSource')
   })
   return sources
+}
+
+// Always send to the latest connection, including after a navigation.
+export function windowStream(t: TestContext) {
+  const sources = mockEventSource(t, window)
+  return () => sources.at(-1)!
 }

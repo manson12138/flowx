@@ -192,8 +192,10 @@ test('invalid cron is isolated on startup and resync, manual workflows never tic
   assert.deepEqual(definitions.load(definitions.get('manual')!).triggers, [])
   assert.deepEqual(definitions.load(definitions.get('scheduled')!).triggers,
     triggers.map(({ id, config }) => ({ id, type: 'schedule', config })))
+  const scans = t.mock.method(workflows, 'listSummaries')
   ctx.plugin({ name: 'test-schedule', inject: ['definitions', 'workflows'], apply: applyScheduleTrigger })
 
+  assert.equal(scans.mock.callCount(), 0, 'installing a schedule reuses the runtime recovery index')
   const trigger = { type: 'manual', source: 'test' }
   const { runId } = await workflows.start('manual', { name: 'Ada' }, { trigger })
   await workflows.waitForIdle()

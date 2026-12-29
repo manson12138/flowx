@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 // @ts-expect-error -- plain browser JS without declaration files
+import { applyWorkflow } from '../plugins/ui-workbench/client.modules/model/workflow.js'
+// @ts-expect-error -- plain browser JS without declaration files
 import { createState } from '../plugins/ui-workbench/client.modules/model/state.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { createNode, insertNode } from '../plugins/ui-workbench/client.modules/model/nodes.js'
@@ -16,6 +18,21 @@ import { historyNodeInfo } from '../plugins/ui-workbench/client.modules/model/hi
 import { runSnapshot } from '../plugins/ui-workbench/client.modules/model/trace.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { historyStateLabel } from '../plugins/ui-workbench/client.modules/shared/format.js'
+
+test('switching workflows clears inputs and selections without resetting the catalog or playback speed', () => {
+  const state = createState()
+  const { nodeMeta, history } = state
+  history.speed = 2
+  state.runInputText = '{"for":"previous"}'
+  state.selectedNodeId = 'old'
+  state.dismissedRunIds.add('r')
+  applyWorkflow(state, { id: 'next', graph: { nodes: [], edges: [] } })
+  assert.equal(state.runInputText, '{}')
+  assert.equal(state.selectedNodeId, null)
+  assert.equal(state.dismissedRunIds.size, 0)
+  assert.equal(state.nodeMeta, nodeMeta)
+  assert.equal(state.history.speed, 2)
+})
 
 test('Bash previews preserve multiline commands and placement leaves room for terminal output', () => {
   const command = 'for file in ./reports/*.json; do\n  echo "processing $file"\ndone'

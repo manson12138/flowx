@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FlowxError, defineGraphWorkflow, z, type ErrorKind, type NodeEffect, type NodeExecutionContext } from '@flowx/sdk'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep, writeGraph, writeSteps, type CoreHarness } from './helpers.ts'
+import { coreFor, createCoreHarness, makeTempDir, sleep, writeGraph, writeSteps, type CoreHarness } from './helpers.ts'
 
 function fixture(effect: NodeEffect, execute: (exec: NodeExecutionContext) => string) {
   return {
@@ -57,8 +57,7 @@ test('a transient failure retries only that item, keeps the call key and resumes
   await assert.rejects(first.workflows.retry(runId, { callIndex: 1, attempt: 1 }), { code: 'INVALID_STATE' })
   first.cleanup()
   writeSteps(dir, 'iterate', ['missing'])
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes })
-  t.after(() => h.cleanup())
+  const h = coreFor(t, dir, { nodes })
   h.runtime.recover()
   assert.equal((await h.workflows.get(runId))!.retryAt, paused.retryAt)
   const view = await settled(h, runId)
@@ -82,10 +81,9 @@ test('backoff doubles, exhausts at maxAttempts and never retries an exhausted ru
       nodes: [{ id: 'p', type: 'probe', retry }], edges: [],
     } }), { code: 'INVALID_GRAPH' })
   }
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const h = coreFor(t, dir, { nodes: [
     fixture('pure', () => { throw new FlowxError('OFFLINE', 'down', { kind: 'transient' }) }),
   ] })
-  t.after(() => h.cleanup())
   const { runId } = await h.workflows.start('exhaust')
   const view = await settled(h, runId)
   assert.equal(view.status, 'failed')
@@ -148,10 +146,9 @@ test('an external effect installed during backoff requires manual authorization,
   await first.workflows.cancel(cancelled.runId)
   first.cleanup()
   let calls = 0
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const h = coreFor(t, dir, { nodes: [
     fixture('external', () => { calls++; return 'ok' }),
   ] })
-  t.after(() => h.cleanup())
   assert.equal((await settled(h, runId)).status, 'interrupted')
   assert.equal(calls, 0)
   assert.equal((await h.workflows.get(cancelled.runId))?.status, 'cancelled')
@@ -164,11 +161,10 @@ test('unconfirmed external actions can be resolved once without repeating them, 
   const dir = makeTempDir()
   writeSteps(dir, 'job', ['probe'], ['next', { value: '{{prev}}' }])
   let calls = 0
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const h = coreFor(t, dir, { nodes: [
     fixture('external', () => { calls++; throw new FlowxError('TIMEOUT', '?', { kind: 'uncertain' }) }),
     { name: 'next', effect: 'pure', input: z.unknown(), output: z.unknown(), execute: x => x },
   ] })
-  t.after(() => h.cleanup())
   const w = h.workflows
   const { runId } = await w.start('job')
   await w.waitForIdle()
@@ -191,11 +187,10 @@ test('a synchronous step-start listener can cancel before external execution', a
   const dir = makeTempDir()
   writeSteps(dir, 'stop', ['probe'])
   let entered = false
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [fixture('external', () => {
+  const h = coreFor(t, dir, { nodes: [fixture('external', () => {
     entered = true
     return 'bad'
   })] })
-  t.after(() => h.cleanup())
   h.ctx.on('flowx/run-event', ({ runId, event }) => {
     if (event.type === 'step/started') void h.workflows.cancel(runId)
   })
@@ -208,8 +203,7 @@ test('a synchronous step-start listener can cancel before external execution', a
 test('recovery respects the automatic attempt limit for repeated process crashes', async t => {
   const dir = makeTempDir()
   writeSteps(dir, 'job', ['probe'])
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [fixture('pure', () => 'manual')] })
-  t.after(() => h.cleanup())
+  const h = coreFor(t, dir, { nodes: [fixture('pure', () => 'manual')] })
   const runId = 'crashed'
   h.store.append(runId, [
     { type: 'run/created', data: { definitionId: 'job', revision: h.definitions.get('job')!.revision, input: null } },
@@ -233,10 +227,9 @@ test('completed calls retain the original graphContext mode across plugin change
   await h.workflows.waitForIdle()
   const waitId = (await h.workflows.get(runId))!.wait!.waitId
   h.cleanup()
-  const next = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const next = coreFor(t, dir, { nodes: [
     { ...fixture('pure', () => assert.fail('completed calls never re-enter')), graphContext: true },
   ] })
-  t.after(() => next.cleanup())
   await next.workflows.resume(waitId, true)
   assert.equal((await settled(next, runId)).output, true)
 })

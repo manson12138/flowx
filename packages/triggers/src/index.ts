@@ -29,19 +29,15 @@ export class TriggersRegistry implements TriggersService {
     if (!descriptor || typeof descriptor !== 'object') {
       throw new TypeError('trigger descriptor must be an object')
     }
-    if (typeof descriptor.name !== 'string' || descriptor.name.length === 0) {
-      throw new TypeError('trigger descriptor needs a non-empty name')
-    }
-    if (this.registry.has(descriptor.name)) {
-      throw new Error(`trigger "${descriptor.name}" is already registered`)
-    }
+    const registration = Object.freeze({ ...descriptor })
+    const { name } = registration
+    if (typeof name !== 'string' || !name) throw new TypeError('trigger descriptor needs a non-empty name')
+    if (this.registry.has(name)) throw new Error(`trigger "${name}" is already registered`)
     const caller = this.ctx.kernel.applyingFiber('ctx.triggers.register')
     return caller.ctx.effect(() => {
-      this.registry.set(descriptor.name, descriptor)
+      this.registry.set(name, registration)
       return () => {
-        if (this.registry.get(descriptor.name) === descriptor) {
-          this.registry.delete(descriptor.name)
-        }
+        if (this.registry.get(name) === registration) this.registry.delete(name)
       }
     })
   }

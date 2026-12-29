@@ -7,8 +7,8 @@ import { closeHistory, openHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
 import { editTitle } from './title.js'
 import { updateRunControls } from '../views/workflow-actions.js'
-import { nodeDisplayTitle, triggerMetaFor, uniqueNodeId } from '../model/graph.js'
-import { defaultConfigFromSchema } from '../model/values.js'
+import { nodeDisplayTitle } from '../model/graph.js'
+import { createNode } from '../model/nodes.js'
 import { applyWorkflow, isPendingEnable, viewWorkflow } from '../model/workflow.js'
 import { showToast } from '../ui/toast.js'
 import { renderEditor, replaceRunPanel } from '../views/editor.js'
@@ -83,10 +83,7 @@ export async function loadAll(app) {
       restoreDraft(app, workflow, drafts.get(`draft:${workflow.id}`))
       if (workflow.edit?.pending) void flushAutosave(app, workflow)
     }
-    const preferred =
-      state.workflows.find((item) => item.id === state.selectedWorkflowId) ||
-      state.workflows.find((item) => item.id === 'chengdu-weather') ||
-      state.workflows[0]
+    const preferred = state.workflows.find(item => item.id === state.selectedWorkflowId) ?? state.workflows[0]
     applyWorkflow(state, preferred)
     if (preferred) await refreshRuns(app, { silent: true, preservePanel: false })
     void showPendingReminders(app, workflowsBody.pendingEnable)
@@ -224,14 +221,18 @@ export async function runWorkflow(app, target) {
   }
 }
 
-export async function cancelRun(app, runId) {
-  if (!runId) return
+async function postRunAction(app, action, path, body, onSuccess) {
   try {
-    await apiRequest(`/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST', body: { reason: 'cancelled from canvas' } })
+    await apiRequest(path, { method: 'POST', body })
+    onSuccess?.()
     await refreshRuns(app, { forceDetail: true })
   } catch (error) {
-    showToast(app, `取消失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    showToast(app, `${action}失败：${error instanceof Error ? error.message : String(error)}`, 'error')
   }
+}
+
+export function cancelRun(app, runId) {
+  if (runId) return postRunAction(app, '取消', `/runs/${encodeURIComponent(runId)}/cancel`, { reason: 'cancelled from canvas' })
 }
 
 export async function recoverRun(app, target, confirmResult) {
@@ -255,12 +256,7 @@ export async function recoverRun(app, target, confirmResult) {
     title: '重新执行步骤', action: '重新执行', danger: true,
     message: `确定重新执行 ${nodeName}？请先核实上一次执行结果，避免重复写入。`,
   })) return
-  try {
-    await apiRequest(`/runs/${encodeURIComponent(runId)}/${confirmResult ? 'confirm' : 'retry'}`, { method: 'POST', body })
-    await refreshRuns(app, { forceDetail: true })
-  } catch (error) {
-    showToast(app, `恢复失败：${error instanceof Error ? error.message : String(error)}`, 'error')
-  }
+  return postRunAction(app, '恢复', `/runs/${encodeURIComponent(runId)}/${confirmResult ? 'confirm' : 'retry'}`, body)
 }
 
 export async function resumeWait(app, waitId) {
@@ -273,13 +269,9 @@ export async function resumeWait(app, waitId) {
     showToast(app, '应答内容不是有效 JSON', 'error')
     return
   }
-  try {
-    await apiRequest(`/waits/${encodeURIComponent(waitId)}/resume`, { method: 'POST', body: { payload } })
+  return postRunAction(app, '提交', `/waits/${encodeURIComponent(waitId)}/resume`, { payload }, () => {
     if (state.resumeWaitId === waitId) state.resumeWaitId = null
-    await refreshRuns(app, { forceDetail: true })
-  } catch (error) {
-    showToast(app, `提交失败：${error instanceof Error ? error.message : String(error)}`, 'error')
-  }
+  })
 }
 
 function openNewWorkflow(app, saved) {
@@ -463,46 +455,26 @@ export async function createNewWorkflow(app) {
   let title = '未命名工作流'
   for (let index = 2; titles.has(title); index++) title = `未命名工作流 ${index}`
   const id = `workflow-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`
-  const triggerType = state.triggerMeta.some((item) => item.type === 'trigger.manual') ? 'trigger.manual' : null
-  const firstNode =
-    state.nodeMeta.find((node) => node.name === 'bash') ||
-    state.nodeMeta.find((node) => node.name === 'delay') ||
-    state.nodeMeta.find((node) => !['flow.loop', 'flow.foreach'].includes(node.name))
-  const nodes = []
-  if (triggerType) {
-    nodes.push({
-      id: 'manual',
-      type: triggerType,
-      title: triggerMetaFor(state, triggerType)?.title || '手动触发',
-      description: triggerMetaFor(state, triggerType)?.description || '',
-      config: {},
-      position: { x: 100, y: 240 },
-    })
-  }
-  if (firstNode) {
-    const firstConfig = defaultConfigFromSchema(firstNode.inputSchema)
-    if (firstNode.name === 'delay') firstConfig.durationMs = 0
-    if (firstNode.name === 'bash' && !firstConfig.command) firstConfig.command = 'echo "hello flowx"'
-    nodes.push({
-      id: uniqueNodeId({ draft: { nodes } }, firstNode.name),
-      type: firstNode.name,
-      title: firstNode.title || firstNode.name,
-      description: firstNode.description || '',
-      config: firstConfig,
-      position: { x: 420, y: 240 },
-    })
-  }
-  if (!firstNode) {
-    showToast(app, '没有可用节点，无法创建图形工作流', 'error')
-    return
-  }
-  const edges = nodes.length >= 2 ? [{ id: 'edge-1', from: nodes[0].id, to: nodes[1].id }] : []
+  const first = state.nodeMeta.find(node => node.name === 'bash') ??
+    state.nodeMeta.find(node => node.name === 'delay') ??
+    state.nodeMeta.find(node => !['flow.loop', 'flow.foreach'].includes(node.name))
+
+  const draft = { nodes: [], edges: [] }
+  const initial = { ...state, draft }
+  const trigger = createNode(initial, 'trigger.manual')
+  if (trigger) draft.nodes.push({ ...trigger, position: { x: 100, y: 240 } })
+  const step = first && createNode(initial, first.name)
+  if (!step) return showToast(app, '没有可用节点，无法创建图形工作流', 'error')
+  if (step.type === 'delay') step.config.durationMs = 0
+  if (step.type === 'bash' && !step.config.command) step.config.command = 'echo "hello flowx"'
+  draft.nodes.push({ ...step, position: { x: 420, y: 240 } })
+  if (trigger) draft.edges.push({ id: 'edge-1', from: trigger.id, to: step.id })
   state.busy = 'create'
   renderWorkflowTree(app)
   try {
     const body = await apiRequest(`/workflows/${encodeURIComponent(id)}/graph`, {
       method: 'PUT',
-      body: { title, description: '通过画布新建', nodes, edges },
+      body: { title, description: '通过画布新建', ...draft },
     })
     if (app.rootEl) openNewWorkflow(app, body.workflow)
   } catch (error) {

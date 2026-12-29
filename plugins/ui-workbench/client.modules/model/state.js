@@ -7,6 +7,20 @@ export function createState() {
     disabledNodes: new Map(),
     retrySchema: null,
     triggerMeta: [],
+    ...workflowState(),
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    loading: true,
+    error: null,
+    busy: null,
+    toast: null,
+    history: createHistory(),
+  }
+}
+
+export function workflowState() {
+  return {
     selectedWorkflowId: null,
     workflow: null,
     draft: null,
@@ -25,15 +39,7 @@ export function createState() {
     paletteQuery: '',
     paletteOpen: false,
     fitOnPanelClose: false,
-    zoom: 1,
-    panX: 0,
-    panY: 0,
-    loading: true,
-    error: null,
-    busy: null,
-    toast: null,
     fitPending: true,
-    history: createHistory(),
   }
 }
 

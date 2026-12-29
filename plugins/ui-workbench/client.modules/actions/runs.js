@@ -74,7 +74,8 @@ async function refreshManualRun(app, pending, options, runListChanged) {
 export async function refreshRuns(app, options = {}) {
   const { state } = app
   if (app.refreshRunsInFlight) {
-    app.refreshRunsQueued = true
+    // A background tick must never downgrade an explicit refresh in the queue.
+    if (options.forceDetail || !app.refreshRunsQueued) app.refreshRunsQueued = options
     return
   }
   const workflowId = state.selectedWorkflowId
@@ -159,10 +160,9 @@ export async function refreshRuns(app, options = {}) {
     // or SSE event retries. Initial load errors are handled by loadAll(app).
   } finally {
     app.refreshRunsInFlight = false
-    if (app.refreshRunsQueued) {
-      app.refreshRunsQueued = false
-      void refreshRuns(app, { silent: true })
-    }
+    const queued = app.refreshRunsQueued
+    app.refreshRunsQueued = null
+    if (queued && app.rootEl) void refreshRuns(app, queued)
   }
 }
 

@@ -1,11 +1,11 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 test('Agent accepts file drops throughout the conversation, previews drafts and removes only the chosen image', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'demo', bindings: {} }
   const provider = { id: 'fixture', name: 'Test', modes: [{ id: 'ask', name: 'Ask' }] }
   const chat = { id: 'c', project: 'p', title: '对话', mode: 'ask', provider: provider.id }
@@ -15,8 +15,7 @@ test('Agent accepts file drops throughout the conversation, previews drafts and 
     if (url === '/api/agent/chats/c') return Response.json({ turns: [], requests: [] })
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'flowx-media-preview', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'flowx-media-preview', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const wait = (selector: string) => waitFor(() => find(selector), selector)
@@ -102,7 +101,7 @@ test('Agent accepts file drops throughout the conversation, previews drafts and 
 })
 
 test('Agent references picked, pasted and dropped desktop files and uploads only files missing paths', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'demo', cwd: '/demo', bindings: {} }
   const provider = { id: 'fixture', name: 'Test', modes: [{ id: 'ask', name: 'Ask' }] }
   const video = new window.File([], '演示.mov', { type: 'video/quicktime' })
@@ -126,8 +125,7 @@ test('Agent references picked, pasted and dropped desktop files and uploads only
     }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const input = await waitFor(() => find('.ag-box textarea'))
@@ -175,7 +173,7 @@ test('Agent references picked, pasted and dropped desktop files and uploads only
 })
 
 test('Agent switches a single action in place and retains image follow-ups until acknowledged', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'demo', bindings: {} }
   const provider = { id: 'fixture', name: 'Test', modes: [{ id: 'ask', name: 'Ask' }], projectSessions: true }
   const chat = { id: 'c', project: 'p', title: '对话', mode: 'ask', provider: provider.id, running: true }
@@ -208,8 +206,7 @@ test('Agent switches a single action in place and retains image follow-ups until
     }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const waitAction = async (name: string) => {

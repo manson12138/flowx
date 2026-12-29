@@ -1,9 +1,9 @@
 import { isValidBlobId, type BlobStore } from '@flowx/blobs'
 import type { Context } from '@flowx/kernel'
 import { FlowxError } from '@flowx/sdk'
-import { foldRun, statusFromTail } from './fold.ts'
+import { foldRun, isTerminalStatus, statusFromTail } from './fold.ts'
 import { canonicalJson } from './json.ts'
-import type { JournalEvent, NewJournalEvent, RunStatus, RunStore, RunSummary } from './types.ts'
+import type { JournalEvent, NewJournalEvent, RunStatus, RunStore, RunSummary, UnfinishedRun } from './types.ts'
 
 const payloadKeys = ['input', 'output', 'payload', 'responseSchema', 'trigger', 'error', 'upstream']
 const triggerKeys = ['type', 'plugin', 'triggerId', 'parentRunId', 'hook']
@@ -72,11 +72,7 @@ function decode(event: JournalEvent, blobs?: BlobStore): JournalEvent {
 /** Storage projections and conditional writes share the same journal format. */
 export class RunJournal {
   private readonly counts = { running: 0, waiting: 0, retry_wait: 0, interrupted: 0 }
-  private readonly active = new Map<string, {
-    status: keyof RunJournal['counts']
-    definitionId: string
-    createdAt?: string
-  }>()
+  private readonly active = new Map<string, UnfinishedRun>()
   private readonly ctx: Context
   private readonly store: RunStore
   private readonly threshold: number
@@ -90,7 +86,7 @@ export class RunJournal {
   // Reuse the recovery pass. Only unfinished runs occupy memory.
   recover() {
     const runs = this.summaries()
-    for (const run of runs) this.track(run.runId, run.status, run.definitionId, run.createdAt)
+    for (const run of runs) this.track(run.runId, run.status, run.updatedAt, run, run.createdAt)
     return runs
   }
 
@@ -100,24 +96,29 @@ export class RunJournal {
 
   running() {
     const runs = []
-    for (const [runId, { status, definitionId, createdAt }] of this.active) {
+    for (const { runId, status, definitionId, createdAt } of this.active.values()) {
       if (status === 'running') runs.push({ runId, definitionId, createdAt })
     }
     return runs
   }
 
-  private track(runId: string, status: RunStatus, definitionId: unknown, createdAt?: string) {
+  unfinished() {
+    return Array.from(this.active.values(), run => ({ ...run }))
+  }
+
+  private track(runId: string, status: RunStatus, changedAt: string | undefined,
+    first: { definitionId?: unknown; trigger?: unknown; triggerSummary?: unknown }, createdAt?: string) {
     const previous = this.active.get(runId)
     if (previous?.status === status) return false
     if (previous) this.counts[previous.status]--
-    if (status === 'running' || status === 'waiting' || status === 'retry_wait' || status === 'interrupted') {
-      // Only run/created carries the identity. Keep it through waits and retries.
-      this.active.set(runId, { status, definitionId: previous?.definitionId ?? String(definitionId),
-        createdAt: previous?.createdAt ?? createdAt })
-      this.counts[status]++
-      return true
-    }
-    return this.active.delete(runId)
+    if (isTerminalStatus(status)) return this.active.delete(runId)
+    // Only the creation record carries identity. Never retain the trigger payload.
+    const trigger = triggerSummary(first.triggerSummary ?? first.trigger)
+    const identity = previous ?? { runId, definitionId: String(first.definitionId), createdAt,
+      triggerType: trigger?.type, triggerId: trigger?.triggerId }
+    this.active.set(runId, { ...identity, status, changedAt })
+    this.counts[status]++
+    return true
   }
 
   read(runId: string) {
@@ -151,16 +152,23 @@ export class RunJournal {
   // Index-free stores perform the check and write in one synchronous turn.
   append(runId: string, expectedSeq: number, event: NewJournalEvent): number | undefined {
     const encoded = { type: event.type, data: encode(event.data, this.ctx.get('blobs'), this.threshold) }
+    let events: JournalEvent[] | undefined
     let written: JournalEvent | undefined
     if (this.store.appendIfSeq) {
       written = this.store.appendIfSeq(runId, expectedSeq, encoded)
-    } else if ((this.store.read(runId).at(-1)?.seq ?? 0) === expectedSeq) {
-      written = this.store.append(runId, [encoded])[0]
+    } else {
+      events = this.store.read(runId)
+      if ((events.at(-1)?.seq ?? 0) === expectedSeq) written = this.store.append(runId, [encoded])[0]
     }
-    if (!written) return undefined
-    if (this.track(runId, statusFromTail(written.type), written.data.definitionId, written.ts)) {
+    // A competing synchronous writer may have bypassed this projection.
+    // Reconcile only the losing run, without loading any referenced blobs.
+    if (!written) events ??= this.store.read(runId)
+    const tail = written ?? events?.at(-1)
+    const first = events?.[0] ?? written
+    if (tail && first && this.track(runId, statusFromTail(tail.type), tail.ts, first.data, first.ts)) {
       this.ctx.emit('flowx/activity-changed')
     }
+    if (!written) return undefined
     this.ctx.emit('flowx/run-event', { runId, event: { ...written, data: event.data } })
     return written.seq
   }

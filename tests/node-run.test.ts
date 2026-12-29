@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from '@flowx/sdk'
-import { createCoreHarness, makeTempDir, writeGraph, writeLoopWorkflow, writeSteps } from './helpers.ts'
+import { coreFor, makeTempDir, writeGraph, writeLoopWorkflow, writeSteps } from './helpers.ts'
 import { hostFor, startExampleHost } from './host-helpers.ts'
 
 test('only can reuse a previous path without invoking other nodes, even after edits and restart', async t => {
@@ -59,10 +59,9 @@ test('consecutive single steps keep named outputs, advance prev and accept expli
   writeSteps(workflowDir, 'chain', ['echo', { text: '{{input.name}}' }],
     ['echo', { text: 'second-{{prev.text}}' }],
     ['echo', { text: '{{step1.text}} / {{prev.text}} / {{input.name}}' }])
-  const harness = createCoreHarness(makeTempDir(), { workflowDir, nodes: [
+  const harness = coreFor(t, makeTempDir(), { workflowDir, nodes: [
     { name: 'echo', effect: 'external', input: z.any(), output: z.any(), execute: input => input },
   ] })
-  t.after(() => harness.cleanup())
   const { workflows } = harness
   const single = async (nodeId: string, input?: unknown, reuseRunId?: string) => {
     const target = { mode: 'only' as const, nodeId, ...(reuseRunId && { reuseRunId }) }
@@ -100,7 +99,7 @@ test('reused graph context uses the last actual iteration, skips other branches 
     ],
   } })
   let upstreamCalls = 0
-  const harness = createCoreHarness(makeTempDir(), { workflowDir, nodes: [
+  const harness = coreFor(t, makeTempDir(), { workflowDir, nodes: [
     { name: 'flow.if', effect: 'pure', input: z.any(), output: z.any(),
       execute: input => { upstreamCalls++; return { result: input.value === 0 } } },
     { name: 'echo', effect: 'external', input: z.any(), output: z.any(),
@@ -108,7 +107,6 @@ test('reused graph context uses the last actual iteration, skips other branches 
     { name: 'inspect', effect: 'pure', graphContext: true, input: z.any(), output: z.any(),
       execute: (_, exec) => exec.graphContext },
   ] })
-  t.after(() => harness.cleanup())
   const { workflows } = harness
   const { runId } = await workflows.start('items', { items: ['a', 'b'] })
   await workflows.waitForIdle()
@@ -213,12 +211,11 @@ test('through skips side effects once the last iteration cannot reach the target
     ],
   } })
   const sent: string[] = []
-  const harness = createCoreHarness(makeTempDir(), { workflowDir, nodes: [
+  const harness = coreFor(t, makeTempDir(), { workflowDir, nodes: [
     { name: 'flow.if', effect: 'pure', input: z.any(), output: z.any(), execute: input => input },
     { name: 'send', effect: 'external', input: z.any(), output: z.any(),
       execute: input => { sent.push(input.text); return input.text } },
   ] })
-  t.after(() => harness.cleanup())
   const { workflows } = harness
   async function through(nodeId: string, items: boolean[]) {
     sent.length = 0
@@ -247,10 +244,9 @@ test('through skips side effects once the last iteration cannot reach the target
 test('single-node reuse rejects a rewired last edge before starting an external call', async t => {
   const workflowDir = makeTempDir('reuse-rewired-')
   writeSteps(workflowDir, 'chain', ['send'], ['send'], ['send'])
-  const harness = createCoreHarness(makeTempDir(), { workflowDir, nodes: [
+  const harness = coreFor(t, makeTempDir(), { workflowDir, nodes: [
     { name: 'send', effect: 'external', input: z.any(), output: z.any(), execute: () => 'sent' },
   ] })
-  t.after(() => harness.cleanup())
   const { definitions, workflows } = harness
   const { runId } = await workflows.start('chain', {}, { target: { mode: 'through', nodeId: 'step1' } })
   await workflows.waitForIdle()

@@ -1,29 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
-import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
+import { agentJson as read, agentRequest as request, codexOptions } from './agent-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 
 const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent']
 const signal = () => AbortSignal.timeout(6000)
-function request(h: TestHost, path: string, body?: unknown) {
-  return h.url('/api/agent' + path, body === undefined ? {} : {
-    method: 'POST', headers: { 'x-flowx-agent': '1' }, body,
-  })
-}
-async function read(h: TestHost, path = '', body?: unknown) {
-  const res = await request(h, path, body)
-  const result = await res.json()
-  assert.equal(res.status, 200, JSON.stringify(result))
-  return result
-}
 
 test('one workflow grant survives repeated runs and restart, with Codex guards and no elevation of follow-ups', async t => {
   const workflowDir = makeTempDir()
-  const binary = join(makeTempDir(), 'codex.mjs')
-  writeFileSync(binary, readFileSync('tests/fixtures/agent-server.mjs'), { mode: 0o700 })
-  const options = { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], workflowDir, plugins: { 'flowx-agent-codex': { binary } } }
+  const options = { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], workflowDir, plugins: codexOptions().plugins }
   const call = { mode: 'full-access', text: '{{input.text}}', model: 'test', effort: 'high', strategy: 'reuse', taskKey: 'daily' }
   writeSteps(workflowDir, 'daily', ['agent.call', call])
   let h = await startExampleHost(options)
@@ -151,9 +137,7 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
 })
 
 test('the Codex reviewer can be switched for one workflow invocation without changing private chat permissions', async t => {
-  const binary = join(makeTempDir(), 'codex.mjs')
-  writeFileSync(binary, readFileSync('tests/fixtures/agent-server.mjs'), { mode: 0o700 })
-  const h = await hostFor(t, { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], plugins: { 'flowx-agent-codex': { binary } } })
+  const h = await hostFor(t, { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], plugins: codexOptions().plugins })
   const { agents, definitions, workflows } = h.host.ctx
   const project = agents.channelProjects()[0].id
   const id = agents.prepareChannel({ provider: 'codex', name: 'Telegram', title: '手机', project })()

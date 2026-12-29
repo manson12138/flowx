@@ -170,7 +170,7 @@ interface Registration {
   receipt?: { ticket: string; status: Outcome; message?: string }
   probeFailed?: boolean
   subscription?: SubscriptionCache
-  bindingEpoch?: symbol
+  bindingEpoch: string
   verifying?: symbol
   pending?: ScanAttempt | OAuthAttempt | DeviceAttempt
   refreshing?: Promise<Connection | undefined>
@@ -179,6 +179,13 @@ interface Registration {
 function resetSubscription(app: Registration) {
   app.subscription?.dispose()
   app.subscription = undefined
+}
+
+function resetBinding(app: Registration) {
+  resetSubscription(app)
+  app.refreshing = app.verifying = undefined
+  app.bindingEpoch = random()
+  app.probeFailed = false
 }
 
 function subscription(app: Registration) {
@@ -294,10 +301,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       app.clearData?.()
       app.connector.onReset?.()
     })
-    app.refreshing = app.verifying = undefined
-    resetSubscription(app)
-    app.bindingEpoch = Symbol()
-    app.probeFailed = false
+    resetBinding(app)
     queueMicrotask(() => ctx.emit('flowx/bindings-changed'))
   }
   const apps = new Map<string, Registration>()
@@ -410,7 +414,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }
     if (reconnect) {
       resetSubscription(app)
-      app.bindingEpoch = Symbol()
+      app.bindingEpoch = random()
     }
     return checked(app, check, () => {
       if (!store.local(app.owner)) {
@@ -497,7 +501,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
         throw new Error('Invalid OAuth callbackPort for ' + id)
       }
-      const app: Registration = { connector, clearData, owner: caller.name + ':' + id }
+      const app: Registration = { connector, clearData, owner: caller.name + ':' + id, bindingEpoch: random() }
       if (oauth) {
         const client = clients.find(item => item.plugin === caller.name && item.id === id && item.issuer === oauth.issuer)
         const clientId = client?.clientId ?? (oauth.clientIdEnv && process.env[oauth.clientIdEnv]?.trim())
@@ -910,7 +914,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   function disconnectPlan(app: Registration) {
     const workflows = ctx.workflows?.schedulesUsingApp(app.connector.id) ?? []
-    const fingerprint = createHash('sha256').update(JSON.stringify([app.owner, workflows])).digest('hex')
+    const fingerprint = createHash('sha256').update(JSON.stringify([app.bindingEpoch, workflows])).digest('hex')
     return { workflows, fingerprint }
   }
 
@@ -918,15 +922,12 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   post('disconnect', (app, req) => {
     const confirmation = (req.body as { confirmation?: unknown } | undefined)?.confirmation
     if (confirmation !== undefined && confirmation !== disconnectPlan(app).fingerprint) {
-      throw new HttpError(409, 'APP_WORKFLOWS_CHANGED', '关联的自动触发工作流已变化，请重新确认')
+      throw new HttpError(409, 'APP_WORKFLOWS_CHANGED', '连接或关联的自动触发工作流已变化，请重新确认')
     }
     finish(app)
     if (app.connector.local) {
-      resetSubscription(app)
-      app.bindingEpoch = Symbol()
-      app.verifying = undefined
-      app.probeFailed = false
       store.setLocal(app.owner, false)
+      resetBinding(app)
       app.connector.onReset?.()
       ctx.emit('flowx/bindings-changed')
     } else replace(app)

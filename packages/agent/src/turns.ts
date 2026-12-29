@@ -61,8 +61,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
 
   function stopTurns(providerId?: string) {
     for (const [id, grant] of grants) if (!providerId || grant.provider === providerId) grants.delete(id)
-    for (const job of active.values()) {
-      if (providerId && job.entry.provider !== providerId) continue
+    // Detach the whole batch before finish() can promote another job in it.
+    const stopped = [...active.values()].filter(job => !providerId || job.entry.provider === providerId)
+    for (const job of stopped) active.delete(job.entry.id)
+    for (const job of stopped) {
       job.controller.abort()
       job.finish()
     }

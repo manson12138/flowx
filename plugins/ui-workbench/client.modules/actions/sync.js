@@ -67,7 +67,7 @@ export async function discoverWorkflows(app, overview) {
   if ((!state.workflow && added.length) || deleted.has(state.workflow)) {
     applyWorkflow(state, state.workflows[0])
     renderEditor(app)
-    app.refreshRunsQueued = !!state.workflow
+    if (state.workflow) app.refreshRunsQueued ??= { silent: true }
   } else if (added.length || deleted.size) {
     renderWorkflowTree(app)
   } else {

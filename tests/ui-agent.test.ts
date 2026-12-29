@@ -2,15 +2,11 @@
 import assert from 'node:assert/strict'
 import { resolveObjectURL } from 'node:buffer'
 import test from 'node:test'
-import { pathToFileURL } from 'node:url'
-import { JSDOM } from 'jsdom'
 import { sleep, waitFor } from './helpers.ts'
-import { boot } from './dom.ts'
+import { clientPlugin, setupClient, windowStream } from './dom.ts'
 
 test('Agent mounts its project tree, sends with the selected model, handles SSE, and releases its sidebar', async t => {
-  const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost' })
-  const { window } = dom
-  const { document, Node } = window
+  const mount = setupClient(t, { unmountMs: 20 })
   // jsdom has the dialog element but lacks its top-layer methods.
   Object.assign(window.HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true },
@@ -18,25 +14,12 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   })
   // Synthetic pointer events have no active hardware pointer in jsdom.
   t.mock.method(window.HTMLInputElement.prototype, 'setPointerCapture', () => {})
-  Object.assign(globalThis, { window, document, Node, Element: window.Element })
   const windowActions: string[] = []
   Object.assign(window, { __FLOWX_DESKTOP__: {
     async startDragging() { windowActions.push('drag') },
     async toggleMaximize() { windowActions.push('maximize') },
   } })
-  class Stream extends window.EventTarget {
-    closed = false
-    constructor() {
-      super()
-      stream = this
-    }
-    close() { this.closed = true }
-    send(name: string, data: unknown) {
-      this.dispatchEvent(new window.MessageEvent(name, { data: JSON.stringify(data) }))
-    }
-  }
-  let stream!: Stream
-  Object.assign(window, { EventSource: Stream })
+  const stream = windowStream(t)
   const project = { name: 'flowx', cwd: '/tmp/flowx', id: 'p', bindings: {}, self: true }
   const available = [project]
   const provider = { name: 'Codex', id: 'codex', defaultChatMode: 'auto', projectSessions: true, modes: [
@@ -118,14 +101,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     if (url === '/api/agent/chats/c/interrupt') return Response.json({ ok: true })
     throw Error(url)
   })
-  const plugins = ['flowx-agent', 'ui-shell', 'flowx-file-picker'].map(name => ({ name, url: pathToFileURL('plugins/' + name + '/client.js').href }))
-  const kernel = await boot({ plugins })
-  t.after(async () => {
-    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
-    await sleep(20)
-    window.close()
-    for (const key of ['window', 'document', 'Node', 'Element']) Reflect.deleteProperty(globalThis, key)
-  })
+  const plugins = ['flowx-agent', 'ui-shell', 'flowx-file-picker'].map(clientPlugin)
+  const kernel = await mount(plugins)
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   async function wait(selector: string) {
     for (let i = 0; i < 100; i++) {
@@ -140,7 +117,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('[data-nav="agent"]')!.click()
   assert.match((await wait('.ag-empty p')).textContent!, /创建工作流.*创建插件.*flowx/)
   assert.ok(find('.ag-empty .ag-mascot[role="img"][aria-label="Flowx Agent"]'))
-  const initialStream = stream
+  const initialStream = stream()
   const click = async (selector: string) => (await wait(selector)).click()
   assert.equal(find('[aria-label="项目设置"]'), null)
   assert.equal(find('[aria-label="项目设置与绑定"]'), null)
@@ -151,7 +128,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-context button'), projectButton)
   assert.equal(find('[aria-label$="选择 Agent"]'), null)
   providers.push({ ...provider, id: 'second', name: 'Second', projectSessions: false })
-  stream.send('refresh', {})
+  stream().emit('refresh', {})
   await click('[aria-label="Codex，选择 Agent"]')
   assert.doesNotMatch(find('.ag-context')!.textContent!, /此计算机/)
   await click('.ag-context [aria-label="Second"]')
@@ -160,7 +137,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await click('.ag-context [aria-label="Codex"]')
   await wait('[aria-label="Codex，选择 Agent"]')
   providers.pop()
-  stream.send('refresh', {})
+  stream().emit('refresh', {})
   await wait('.ag-context > .ag-menu:only-child')
   assert.equal(find('.ag-context button'), projectButton)
   const search = await wait('.ag-side > input[type="search"]:first-child') as HTMLInputElement
@@ -392,7 +369,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const messages = find('.ag-messages')!
   const snapshots = calls.filter(url => url === '/api/agent/chats/c').length
   chatTitle = '消息流过渡效果优化'
-  stream.send('refresh', {})
+  stream().emit('refresh', {})
   await wait('.ag-nested .ag-chat [aria-label="' + chatTitle + '"]')
   assert.equal(find('.ag-head [data-scroll-title] bdi')!.textContent, chatTitle)
   assert.equal(window.getComputedStyle(find('.ag-head > span')!).maxWidth, 'min(364px, 85%)')
@@ -422,15 +399,15 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(selected(), 1)
   assert.equal(window.getComputedStyle(find('.ag-nested .ag-chat .ag-label')!).paddingLeft, '24px')
   assert.equal((await wait('.ag-working .ag-shimmer')).textContent, '正在思考')
-  assert.equal(stream, initialStream, 'moving from project selection into a chat keeps the page connection')
-  assert.equal(stream.closed, false)
+  assert.equal(stream(), initialStream, 'moving from project selection into a chat keeps the page connection')
+  assert.equal(stream().closed, false)
   const example = '## 表格示例\n\n| 示例 | 原样显示 |\n|---|---|'
   const reply = [
     '**你好** <iframe>', 'A | B', '|---|', '',
     '项目 | 数量 | 说明', ':--- | ---: | :---:', '[文档](https://example.org) | 2 | <img> [x](javascript:x)',
     '', '```md', example, '```', '', '![预览](https://example.org/diagram.png)',
   ].join('\n')
-  stream.send('turn', { turn: { ...turn, items: [{ id: 'i', type: 'message', text: reply }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [{ id: 'i', type: 'message', text: reply }] }, requests: [] })
   assert.equal((await wait('.ag-message strong')).textContent, '你好')
   assert.equal(find('.ag-message iframe, .ag-message img'), null)
   assert.equal(document.querySelectorAll('.ag-message table').length, 1)
@@ -450,13 +427,13 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const image = await wait('.ag-md-image img')
   assert.equal(image.getAttribute('alt'), '预览')
   assert.equal(image.getAttribute('referrerpolicy'), 'no-referrer')
-  stream.send('turn', { turn: { ...turn, items: [{ id: 'i', type: 'message', text: reply.replace('diagram.png', 'other.png') }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [{ id: 'i', type: 'message', text: reply.replace('diagram.png', 'other.png') }] }, requests: [] })
   await wait('.ag-md-image button[aria-expanded=false]')
   assert.equal(find('.ag-message img'), null)
   assert.equal(find('.ag-message pre'), code)
   assert.equal(code.scrollTop, 56)
   assert.equal(find('.ag-working')!.textContent, '正在思考')
-  const appendCode = (source: string) => stream.send('turn', {
+  const appendCode = (source: string) => stream().emit('turn', {
     turn: { ...turn, items: [{ id: 'i', type: 'message', text: reply + '\n\n```\n' + source }] }, requests: [],
   })
   const lastBlock = '.ag-message section:last-child'
@@ -514,7 +491,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     tool: { name: 'flowx_runtime · flowx_search', input: '城市天气', durationMs: 0, detailsVersion: 1 } }
   const cua = { id: 'computer', type: 'activity', text: '检查插件市场', status: 'inProgress',
     tool: { name: 'cua_repl · js', detailsVersion: 1 } }
-  stream.send('turn', { turn: { ...turn, items: [searchTool, cua] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [searchTool, cua] }, requests: [] })
   await click('.ag-group-toggle[aria-label="检查插件市场"]')
   await wait('.ag-activity-row.active')
   assert.equal(toolRequests.length, 0)
@@ -548,7 +525,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.match(script.textContent!, /await tab.title/)
   assert.equal(find('.ag-activity:last-child pre[aria-label="返回结果"]'), null)
   const done = { ...cua, status: 'completed', tool: { ...cua.tool, durationMs: 1234, detailsVersion: 2 } }
-  stream.send('turn', { turn: { ...turn, items: [searchTool, done] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [searchTool, done] }, requests: [] })
   await wait('.ag-group-toggle[aria-label="已使用 Flowx Runtime 集成已运行一条命令"]')
   await wait('.ag-activity:last-child .ag-tool-payload [role=status]')
   const toolOutput = '插件市场\n<img src="test"> <script>unsafe()</script>'
@@ -567,7 +544,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('dialog.fx-modal button')!.click()
   assert.match(find('.ag-tool-images')!.textContent!, /媒体预览/)
   assert.deepEqual(imageRequests, [])
-  const media = { name: 'flowx-media-preview', url: pathToFileURL('plugins/flowx-media-preview/client.js').href }
+  const media = clientPlugin('flowx-media-preview')
   await kernel.updateModules([...plugins, media])
   await click('[aria-label="重试加载工具截图 1"]')
   const thumb = await wait('[aria-label="放大查看工具截图 1"]:enabled')
@@ -603,12 +580,12 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(resolveObjectURL(firstUrl), undefined)
   assert.equal(document.querySelectorAll('.ag-panel').length, 1)
   const stopped = { id: 'stopped', type: 'activity', text: 'cua_repl · js', status: 'inProgress' }
-  stream.send('turn', { turn: { ...turn, status: 'interrupted', items: [stopped] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, status: 'interrupted', items: [stopped] }, requests: [] })
   await click('.ag-group-toggle[aria-label="已调用一个工具"][title$="1 项未成功"]')
   await click('.ag-activity-row[aria-label="操作电脑 · 已停止"]')
   assert.match((await wait('.ag-panel')).textContent!, /cua_repl · js.*stopped.*已停止/)
   const lookup = { id: 'lookup', type: 'activity', text: '管理工作流', status: 'failed', detail: '未找到节点' }
-  stream.send('turn', { turn: { ...turn, items: [lookup] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [lookup] }, requests: [] })
   await click('.ag-group-toggle[aria-expanded=false][aria-label="已调用一个工具"][title$="1 项未成功"]')
   ;(await wait('[aria-label="管理工作流 · 失败"]')).click()
   assert.equal((await wait('.ag-output pre')).textContent, '未找到节点')
@@ -621,7 +598,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   ]
   const updates = [...items.slice(0, -1), { ...activity, detail: 'first\nsecond', status: 'completed', exitCode: 0 }]
   const split = [...updates, { id: 'msg2', type: 'message', text: '继续验证' }, { ...activity, id: 'second', status: 'completed' }]
-  stream.send('turn', { turn: { ...turn, items: split }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: split }, requests: [] })
   await wait('[aria-label="已运行一条命令"]')
   assert.deepEqual(Array.from(document.querySelectorAll('.ag-group-label'), el => el.textContent),
     ['已读取一个文件已搜索文件 1 次已运行一条命令', '已运行一条命令'])
@@ -633,28 +610,28 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const tail = find('.ag-group-label[role=status]')!
   const activityLabel = { summary: '检查会话配置', past: '已检查会话配置' }
   const labelled = [...split.slice(0, -1), { ...split.at(-1), activityLabel }]
-  stream.send('turn', { turn: { ...turn, items: labelled }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: labelled }, requests: [] })
   await wait('[aria-label="检查会话配置"]')
   assert.equal(find('.ag-group-label[role=status]'), tail)
   const next = { ...activity, id: 'next', status: 'inProgress' }
-  stream.send('turn', { turn: { ...turn, items: [...labelled, next], activityTitle: '沿用 Codex 原生持久线程' }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [...labelled, next], activityTitle: '沿用 Codex 原生持久线程' }, requests: [] })
   await wait('[aria-label="沿用 Codex 原生持久线程"]')
   assert.equal(find('.ag-group-label[role=status]'), tail)
   assert.equal(find('.ag-working'), null)
-  stream.send('turn', { turn: { ...turn, activityTitle: null, items: [...labelled, { ...next, status: 'completed' }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, activityTitle: null, items: [...labelled, { ...next, status: 'completed' }] }, requests: [] })
   await wait('[aria-label="检查会话配置"]')
   assert.equal(find('.ag-group-label[role=status]'), tail)
   assert.equal(find('.ag-working'), null)
-  stream.send('turn', { turn: { ...turn, items: [...labelled, { ...next, status: 'failed' }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [...labelled, { ...next, status: 'failed' }] }, requests: [] })
   await wait('[aria-label="已运行2 条命令"][title$="1 项未成功"]')
   assert.equal(find('.ag-group-label[role=status]'), tail)
   assert.equal(find('.ag-working'), null)
-  stream.send('turn', { turn: { ...turn, items: [...labelled, { id: 'note', type: 'message', text: '已核实' }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [...labelled, { id: 'note', type: 'message', text: '已核实' }] }, requests: [] })
   await wait('[aria-label="已检查会话配置"]')
   assert.equal(tail.hasAttribute('role'), false)
   assert.equal(find('.ag-working')!.textContent, '正在思考')
   assert.equal(document.querySelectorAll('.ag-messages .ag-shimmer').length, 1)
-  stream.send('turn', { turn: { ...turn, items }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items }, requests: [] })
   const group = await wait('.ag-group-toggle[aria-expanded=false] .ag-shimmer')
   assert.equal(group.textContent, '正在运行命令')
   assert.equal(find('.ag-activity'), null)
@@ -672,7 +649,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.notEqual(window.getComputedStyle(find('.ag-command .ag-prompt')!).display, 'grid')
   assert.equal(find('.ag-output pre')!.textContent, 'first')
   const request = { id: 'req', kind: 'command', title: '允许 Codex 运行此命令吗？', reason: '测试', detail: activity.text }
-  stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ ...request, sessionHint: '运行相同命令' }] })
+  stream().emit('turn', { turn: { ...turn, items: updates }, requests: [{ ...request, sessionHint: '运行相同命令' }] })
   const options = await wait('[aria-label="审批选项"]')
   assert.equal(find('.ag-activity-row.active'), null)
   assert.equal(find('.ag-group-label')!.textContent, '等待批准')
@@ -696,7 +673,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   ;(await wait('[aria-label="允许这次对话"]')).click()
   await wait('.ag-split button:disabled')
   assert.deepEqual(replies, [{ request: 'req', accept: true, scope: 'session', answers: {} }])
-  stream.send('turn', { turn: { ...turn, items }, requests: [{ ...request, id: 'once', itemId: activity.id }] })
+  stream().emit('turn', { turn: { ...turn, items }, requests: [{ ...request, id: 'once', itemId: activity.id }] })
   const once = await wait('[aria-label="允许这次"]:enabled')
   assert.equal(find('.ag-result')!.textContent, '等待批准')
   assert.equal(find('.ag-group-label')!.textContent, '等待批准')
@@ -704,7 +681,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   once.click()
   assert.equal(find('[aria-label="审批选项"]'), null)
   assert.deepEqual(replies.at(-1), { request: 'once', accept: true, scope: 'once', answers: {} })
-  stream.send('turn', { turn: { ...turn, items: updates }, requests: [{
+  stream().emit('turn', { turn: { ...turn, items: updates }, requests: [{
     id: 'net', kind: 'network', title: '允许 Codex 访问互联网吗？', summary: '访问互联网',
     detail: '{"network":{"enabled":true}}', sessionHint: '本对话后续可使用相同权限',
   }] })
@@ -715,14 +692,14 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('[aria-label="拒绝"]')!.click()
   await wait('.ag-deny:disabled')
   assert.deepEqual(replies.at(-1), { request: 'net', accept: false, answers: {} })
-  stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ id: 'question', questions: [], title: '选择城市' }] })
+  stream().emit('turn', { turn: { ...turn, items: updates }, requests: [{ id: 'question', questions: [], title: '选择城市' }] })
   await wait('[aria-label="选择城市"]')
   assert.equal(find('.ag-group-label')!.textContent, '等待你的回答')
   assert.equal(find('.ag-working'), null)
   const answer = { id: 'answer', type: 'message', phase: 'final_answer' }
   const header = '## 八、验收标准\n\n| 验收项目 | 预期结果 |\n|---|---|'
   const partial = header + '\n| 普通聊天 | 不主动加载运行时目录 |'
-  stream.send('turn', { turn: { ...turn, items: [...updates, { ...answer, text: partial }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [...updates, { ...answer, text: partial }] }, requests: [] })
   assert.equal((await wait('.ag-working .ag-shimmer')).textContent, '正在回复')
   const table = find('.ag-message table')
   assert.ok(table)
@@ -731,7 +708,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const scroller = table.parentElement!
   scroller.scrollLeft = 60
   const text = partial + '\n| **工具** | `a|b` 和 A\\|B |\n\n已完成'
-  stream.send('turn', { turn: { ...turn, items: [...updates, { ...answer, text }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, items: [...updates, { ...answer, text }] }, requests: [] })
   await wait('.ag-message td strong')
   assert.equal(find('.ag-message table'), table)
   assert.equal(scroller.scrollLeft, 60)
@@ -743,7 +720,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const liveTrack = work.closest('.ag-reveal')!
   const closing = Promise.withResolvers<void>()
   Object.assign(liveTrack, { getAnimations: () => [{ transitionProperty: 'grid-template-rows', finished: closing.promise }] })
-  stream.send('turn', { turn: { ...turn, status: 'completed', durationMs: 692000, items: [
+  stream().emit('turn', { turn: { ...turn, status: 'completed', durationMs: 692000, items: [
     ...updates, { ...answer, text },
   ] }, requests: [] })
   const steps = await wait('[aria-label$="查看工作过程"]')
@@ -800,7 +777,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const changes = ['one', 'two', 'three', 'four', 'five'].map((name, i) =>
     ({ path: 'src/' + name + '.ts', added: i, removed: 1 }))
   const completed = { ...turn, changes, status: 'completed', items: [...updates, { ...answer, text }] }
-  const refreshFiles = () => stream.send('turn', { turn: completed, requests: [] })
+  const refreshFiles = () => stream().emit('turn', { turn: completed, requests: [] })
   refreshFiles()
   assert.equal((await wait('.ag-changes-head')).textContent, '已编辑 5 个文件+10-5')
   assert.equal(document.querySelectorAll('.ag-change-row').length, 3)
@@ -868,7 +845,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(historyGroup.getAttribute('aria-expanded'), 'false')
   assert.equal(reveal.querySelector('.ag-activity'), null)
   assert.equal(document.querySelectorAll('.ag-reply-actions > button').length, 1)
-  stream.send('turn', { turn: { ...turn, status: 'completed', items: [done, { ...answer, text }] }, requests: [] })
+  stream().emit('turn', { turn: { ...turn, status: 'completed', items: [done, { ...answer, text }] }, requests: [] })
   await click('.ag-activity-row[aria-label="检查插件市场"]')
   assert.match((await wait('.ag-tool-details')).textContent!, /cua_repl · js/)
   assert.equal((await wait('pre[aria-label="返回结果"]')).textContent, toolOutput)
@@ -880,7 +857,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.match(find('.ag-tool-images')!.textContent!, /媒体预览/)
   find('[data-nav="plugins"]')!.click()
   assert.equal(find('.ag-side'), null)
-  assert.equal(stream.closed, true)
+  assert.equal(stream().closed, true)
   await click('[data-nav="settings"]')
   await click('[data-section="agent"]')
   await wait('.fx-settings section .fx-pref-row')

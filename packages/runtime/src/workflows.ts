@@ -399,6 +399,10 @@ export class RuntimeService implements WorkflowsService {
     return this.journal.activity()
   }
 
+  unfinished() {
+    return this.journal.unfinished()
+  }
+
   running() {
     return this.journal.running()
   }

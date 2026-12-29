@@ -1,11 +1,11 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 
 test('Agent lets readers copy during a run and edit a turn inline without overwriting composer drafts', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'project', bindings: {} }
   const chat = { id: 'c', project: project.id, provider: 'test', title: '消息', mode: 'ask' }
   const provider = { id: 'test', name: 'Test', canEditMessages: true, modes: [{ id: 'ask', name: '由我批准' }] }
@@ -17,13 +17,7 @@ test('Agent lets readers copy during a run and edit a turn inline without overwr
   first.input.images.push('data:image/png;base64,YQ==')
   first.items.push({ type: 'user', id: 'follow', text: '补充', sentAt: sentAt + 60000 })
   let turns = [first, turn('two', '后一条', 'queued')]
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-    sync() { this.dispatchEvent(new window.MessageEvent('refresh', { data: JSON.stringify({ started: chat.id }) })) }
-  }
-  Object.assign(window, { EventSource: Stream })
+  const stream = windowStream(t)
   let copied = ''
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (s: string) => { copied = s } }, configurable: true })
   const attempts: unknown[] = []
@@ -40,8 +34,7 @@ test('Agent lets readers copy during a run and edit a turn inline without overwr
     }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const wait = (selector: string) => waitFor(() => find(selector))
@@ -60,13 +53,13 @@ test('Agent lets readers copy during a run and edit a turn inline without overwr
   find('[aria-label="复制消息"]').click()
   assert.equal(copied, first.input.text)
   turns[1].status = 'running'
-  stream.sync()
+  stream().emit('refresh', { started: chat.id })
   await wait('.ag-working')
   assert.equal(find(edit), null)
   find('.ag-steer [aria-label="复制消息"]').click()
   assert.equal(copied, '补充')
   turns[1].status = 'completed'
-  stream.sync()
+  stream().emit('refresh', { started: chat.id })
   await wait(edit)
   assert.equal(document.querySelectorAll(edit).length, 2)
   fill(main, '保留草稿')
@@ -90,7 +83,7 @@ test('Agent lets readers copy during a run and edit a turn inline without overwr
   await wait('.ag-edit-message [role="alert"]')
   assert.equal(next.value, '新内容')
   turns.push(turn('three', '其他窗口发来'))
-  stream.sync()
+  stream().emit('refresh', { started: chat.id })
   await wait('.ag-edit-message [role="status"]')
   next.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   assert.equal(attempts.length, 1)
@@ -103,7 +96,7 @@ test('Agent lets readers copy during a run and edit a turn inline without overwr
 })
 
 test('Reply actions follow the latest turn and chat times apply only to the opening prompt and final reply', async t => {
-  const restore = installDom()
+  const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'project', bindings: {} }
   const chat = { id: 'c', project: project.id, provider: 'test', title: '消息', mode: 'ask' }
   const provider = { id: 'test', name: 'Test', modes: [{ id: 'ask', name: '由我批准' }] }
@@ -114,12 +107,7 @@ test('Reply actions follow the latest turn and chat times apply only to the open
     items: [{ id, type: 'message', phase: 'final_answer', text: '答复 **' + id + '**',
       sentAt: id === 'a' ? startedAt + 60000 : undefined }],
   }))
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-  }
-  Object.assign(window, { EventSource: Stream })
+  const stream = windowStream(t)
   let copied = ''
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (s: string) => { copied = s } }, configurable: true })
   t.mock.method(globalThis, 'fetch', async (url: string) => {
@@ -129,8 +117,7 @@ test('Reply actions follow the latest turn and chat times apply only to the open
     if (url === '/api/agent/chats/c/summary') return Response.json({ startedAt, lastMessageAt })
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   await waitFor(() => find('.ag-reply-actions.latest time'))
@@ -144,14 +131,12 @@ test('Reply actions follow the latest turn and chat times apply only to the open
   const feed = find('.ag-messages')!
   feed.scrollTop = 92
   turns.push({ ...turns[2], id: 'd', status: 'running', items: [] })
-  stream.dispatchEvent(new window.MessageEvent('refresh', { data: JSON.stringify({ started: chat.id }) }))
+  stream().emit('refresh', { started: chat.id })
   await waitFor(() => find('.ag-working'))
   assert.equal(find('.ag-reply-actions.latest'), null)
   assert.equal(document.querySelectorAll('.ag-reply-actions')[2], rows[2])
   const reply = { id: 'last', type: 'message', text: '新回复', sentAt: lastMessageAt + 60000 }
-  stream.dispatchEvent(new window.MessageEvent('turn', { data: JSON.stringify({
-    turn: { id: 'd', chat: 'c', status: 'completed', items: [reply] }, requests: [],
-  }) }))
+  stream().emit('turn', { turn: { id: 'd', chat: 'c', status: 'completed', items: [reply] }, requests: [] })
   assert.equal((await waitFor(() => find('.ag-reply-actions.latest time'))).textContent, '14:20')
   assert.equal(document.querySelectorAll('.ag-reply-actions').length, 4)
   assert.equal(rows[2].querySelector('time')?.textContent, '14:19')

@@ -1,3 +1,4 @@
+import { workflowState } from './state.js'
 import { clone } from './values.js'
 import { clearPendingRun } from './history.js'
 
@@ -24,23 +25,10 @@ export function viewWorkflow(workflow) {
 
 export function applyWorkflow(state, workflow = null) {
   clearPendingRun(state)
+  Object.assign(state, workflowState())
   state.selectedWorkflowId = workflow?.id ?? null
   state.workflow = workflow
   state.draft = workflow ? workflow.edit?.draft ?? clone(workflow.graph) : null
-  state.paletteQuery = ''
-  state.fitOnPanelClose = false
-  state.paletteOpen = false
-  state.selectedNodeId = null
-  state.selectedEdgeId = null
-  state.helpNodeId = null
-  state.runs = []
-  state.dismissedRunIds.clear()
-  state.latest = null
-  state.lastRunPanelSignature = null
-  state.runPanelOpen = false
-  state.resumeWaitId = null
-  state.resumeText = 'true'
-  state.fitPending = true
 }
 
 export function hasAutomaticTrigger(workflow) {

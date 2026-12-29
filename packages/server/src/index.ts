@@ -80,6 +80,11 @@ export class HttpError extends Error {
   }
 }
 
+export function objectBody(value: unknown, message = 'request body must be a JSON object', code = 'BAD_REQUEST') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, code, message)
+  return value as Record<string, unknown>
+}
+
 export type RouteHandler = (request: FlowxRequest) => unknown | Promise<unknown>
 export type AccessCheck = (request: FlowxRequest) => boolean | Promise<boolean>
 

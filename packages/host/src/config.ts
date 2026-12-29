@@ -66,15 +66,15 @@ function readJsonFile(path: string): unknown {
   }
 }
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+function isObject(value: unknown) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /** A distribution can supply a writable base for dataDir independently of bundled resources. */
 export function loadHostConfig(configPath?: string, appDataDir?: string): ResolvedHostConfig {
   const resolvedPath = resolve(configPath ?? join(process.cwd(), 'flowx.config.json'))
   const raw = readJsonFile(resolvedPath)
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (!isObject(raw)) {
     throw new Error(`flowx config at ${resolvedPath} must be a JSON object`)
   }
   const file = raw as HostConfigFile
@@ -83,22 +83,16 @@ export function loadHostConfig(configPath?: string, appDataDir?: string): Resolv
   if (file.dataDir !== undefined && typeof file.dataDir !== 'string') {
     throw new Error('flowx config: dataDir must be a string')
   }
-  if (file.externalPluginDirs !== undefined && !isStringArray(file.externalPluginDirs)) {
-    throw new Error('flowx config: externalPluginDirs must be an array of strings')
+  for (const key of ['externalPluginDirs', 'enabledPlugins'] as const) {
+    const value = file[key]
+    if (value !== undefined && (!Array.isArray(value) || value.some(item => typeof item !== 'string'))) {
+      throw new Error(`flowx config: ${key} must be an array of strings`)
+    }
   }
-  if (file.enabledPlugins !== undefined && !isStringArray(file.enabledPlugins)) {
-    throw new Error('flowx config: enabledPlugins must be an array of strings')
-  }
-  if (
-    file.plugins !== undefined &&
-    (typeof file.plugins !== 'object' || file.plugins === null || Array.isArray(file.plugins))
-  ) {
+  if (file.plugins !== undefined && !isObject(file.plugins)) {
     throw new Error('flowx config: plugins must be an object keyed by plugin name')
   }
-  if (
-    file.listen !== undefined &&
-    (typeof file.listen !== 'object' || file.listen === null || Array.isArray(file.listen))
-  ) {
+  if (file.listen !== undefined && !isObject(file.listen)) {
     throw new Error('flowx config: listen must be an object')
   }
   const host = file.listen?.host ?? '127.0.0.1'

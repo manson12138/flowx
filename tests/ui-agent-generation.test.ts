@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { resolveObjectURL } from 'node:buffer'
 import test from 'node:test'
-import { boot, clientPlugin, installDom } from './dom.ts'
-import { sleep, waitFor } from './helpers.ts'
+import { setupClient, windowStream } from './dom.ts'
+import { waitFor } from './helpers.ts'
 // @ts-expect-error browser client is a plain JS module
 import { estimatedProgress } from '../plugins/flowx-agent/client.modules/generation.js'
 
@@ -13,7 +13,7 @@ test('Image progress uses elapsed time and leaves completion to the provider', (
 })
 
 test('Agent shows generation progress, then the answer, natural-size result and actions in order', async t => {
-  const restore = installDom(undefined, true)
+  const mount = setupClient(t, { visual: true, unmountMs: 20 })
   const project = { id: 'p', name: 'flowx', cwd: '/repo', self: true, bindings: {} }
   const chat = { id: 'c', project: project.id, title: '画插画', mode: 'ask', provider: 'codex', running: true }
   const skill = { id: 'read', type: 'activity', text: 'cat SKILL.md', status: 'completed',
@@ -27,17 +27,8 @@ test('Agent shows generation progress, then the answer, natural-size result and 
   const update = { ...intro, id: 'update', text: '照片还在生成中。' }
   const final = { id: 'final', type: 'message', phase: 'final_answer', text: '**夏天的院子。**\n\n保留胶片颗粒。' }
   const turn = { id: 't', chat: chat.id, input: { text: '画一张头像' }, status: 'running', items: [skill, image] }
-  let stream!: Stream
-  class Stream extends window.EventTarget {
-    constructor() { super(); stream = this }
-    close() {}
-    send(items: object[], status = 'running') {
-      this.dispatchEvent(new window.MessageEvent('turn', {
-        data: JSON.stringify({ turn: { ...turn, items, status }, requests: [] }),
-      }))
-    }
-  }
-  Object.assign(window, { EventSource: Stream })
+  const stream = windowStream(t)
+  const send = (items: object[], status = 'running') => stream().emit('turn', { turn: { ...turn, items, status }, requests: [] })
   const requests: RequestInit[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
@@ -50,8 +41,7 @@ test('Agent shows generation progress, then the answer, natural-size result and 
     }
     throw Error(url)
   })
-  const kernel = await boot({ plugins: ['flowx-agent', 'ui-shell', 'flowx-media-preview'].map(clientPlugin) })
-  t.after(async () => { kernel.disposePlugins(); await sleep(20); restore() })
+  const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-media-preview'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   const get = (selector: string) => waitFor(() => find(selector), selector)
@@ -70,13 +60,13 @@ test('Agent shows generation progress, then the answer, natural-size result and 
   assert.ok(dots)
   find('.ag-group-toggle')!.click()
   await waitFor(() => !find('.ag-summary'))
-  stream.send([{ ...skill, activityLabel: { summary: '查看图片生成技能说明', past: '已查看图片生成技能说明' } }, { ...image }])
+  send([{ ...skill, activityLabel: { summary: '查看图片生成技能说明', past: '已查看图片生成技能说明' } }, { ...image }])
   await waitFor(() => parseInt(badge.textContent!) > initial)
   assert.ok(find('.ag-generation-dots') === dots)
   assert.equal(find('.ag-group-toggle')!.textContent, '制作图像')
   assert.equal(find('.ag-group-toggle')!.title, '已读取Imagegen 技能')
   assert.equal(find('.ag-group-toggle')!.getAttribute('aria-expanded'), 'false')
-  stream.send([skill, result])
+  send([skill, result])
   const thumb = await get('.ag-generation .fx-media-thumb:enabled')
   assert.equal(badge.isConnected, false)
   assert.deepEqual(JSON.parse(String(requests[0].body)), { turn: 't', item: 'gen', index: 0 })
@@ -93,7 +83,7 @@ test('Agent shows generation progress, then the answer, natural-size result and 
   thumb.focus()
   thumb.click()
   const viewer = await get('.fx-media-viewer')
-  stream.send([intro, skill, result, update, final], 'completed')
+  send([intro, skill, result, update, final], 'completed')
   await get('.ag-reply-actions')
   assert.ok(!find('.ag-steps,.ag-group-toggle'))
   assert.deepEqual(Array.from(document.querySelectorAll('article .ag-md,article .ag-summary,article .ag-generation,article .ag-reply-actions'),
@@ -108,7 +98,7 @@ test('Agent shows generation progress, then the answer, natural-size result and 
   assert.ok(document.activeElement === thumb)
   // A turn that also used unrelated tools still has collapsible work.
   const command = { id: 'command', type: 'activity', text: 'pwd', status: 'completed', action: { type: 'command' } }
-  stream.send([command, intro, skill, result, update, final], 'completed')
+  send([command, intro, skill, result, update, final], 'completed')
   const steps = await get('.ag-steps')
   steps.click()
   await get('.ag-process .ag-summary')
@@ -116,13 +106,13 @@ test('Agent shows generation progress, then the answer, natural-size result and 
   assert.equal(document.querySelectorAll('.ag-generation').length, 1)
   assert.equal(requests.length, 1)
   assert.equal(feed.scrollTop, 75)
-  stream.send([result, { ...image, id: 'another', action: { type: 'generate', startedAt: now - 600000 } }])
+  send([result, { ...image, id: 'another', action: { type: 'generate', startedAt: now - 600000 } }])
   assert.equal((await get('.ag-generation-percent')).textContent, '99%')
-  stream.send([result, { ...image, id: 'another', status: 'failed' }], 'failed')
+  send([result, { ...image, id: 'another', status: 'failed' }], 'failed')
   assert.equal((await get('.ag-activity-row')).textContent, '图像生成失败')
   assert.ok(!find('progress'))
   assert.ok(find('.ag-generation button') === thumb)
-  stream.send([result, { ...result, id: 'another' }, final], 'completed')
+  send([result, { ...result, id: 'another' }, final], 'completed')
   const second = await get('.ag-generation-strip button:last-child')
   const secondImage = await get('.ag-generated [hidden] img')
   assert.equal(requests.length, 2)
@@ -133,7 +123,7 @@ test('Agent shows generation progress, then the answer, natural-size result and 
   find('.ag-generation-strip button')!.click()
   await waitFor(() => !thumb.closest('[hidden]'))
   assert.equal(thumb.querySelector('img')!.src, src)
-  stream.send([skill, image], 'interrupted')
+  send([skill, image], 'interrupted')
   await waitFor(() => find('.ag-activity-row[role=status]')?.textContent === '图像生成已中断')
   assert.equal(find('.ag-group-toggle')!.textContent, '制作绘本风格头像')
   assert.equal(window.getComputedStyle(find('.ag-activity-row')!).alignItems, 'center')

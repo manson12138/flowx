@@ -335,7 +335,7 @@ test('a foreach branch waits for the same child through backoff, then continues 
   } })
   const trace: string[] = []
   let recover = false
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const h = coreFor(t, dir, { nodes: [
     { name: 'record', effect: 'external', input: z.object({ item: z.string() }), output: z.string(),
       execute({ item }) { trace.push(item); return item } },
     { name: 'query', effect: 'pure', input: z.object({}), output: z.string(),
@@ -345,7 +345,6 @@ test('a foreach branch waits for the same child through backoff, then continues 
         return 'ok'
       } },
   ] })
-  t.after(() => h.cleanup())
   h.ctx.plugin({ inject: ['nodes'], apply: applyFlowNodes })
   h.ctx.plugin({ inject: ['nodes', 'workflows'], apply: applyWorkflowCall })
   for (recover of [false, true]) {
@@ -382,8 +381,7 @@ test('collect continues past a failed child, but not a broken child definition o
   writeSteps(dir, 'bad', ['boom'])
   writeSteps(dir, 'broken', ['missing-node'])
   writeSteps(dir, 'ok', ['test.upper', { text: 'ok' }])
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [boomNode, upperNode] })
-  t.after(() => h.cleanup())
+  const h = coreFor(t, dir, { nodes: [boomNode, upperNode] })
   h.ctx.plugin({ inject: ['nodes', 'workflows'], apply: applyWorkflowCall })
   const scans = t.mock.method(h.workflows, 'listSummaries')
   const batch = async (input: string[]) => {
@@ -435,8 +433,7 @@ test('workflow.call rejects direct and indirect recursion, excessive depth and e
   writeSteps(dir, 'middle', call('leaf'))
   writeSteps(dir, 'leaf', ['test.upper', { text: 'ok' }])
   writeSteps(dir, 'many', call('leaf'), call('leaf'))
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [upperNode] })
-  t.after(() => h.cleanup())
+  const h = coreFor(t, dir, { nodes: [upperNode] })
   h.ctx.plugin({ inject: ['nodes', 'workflows'], apply: applyWorkflowCall }, { maxDepth: 1, maxCalls: 1 })
   const w = h.workflows
   const failure = async (id: string) => {

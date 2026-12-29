@@ -59,8 +59,7 @@ test('the shared React vendor exports React, React DOM, and JSX runtime from one
 })
 
 test('a client-only plugin installs hot, appears in the boot manifest, and edits push revisions over SSE', async (t) => {
-  const host = await startExampleHost({ enabledPlugins: null })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { enabledPlugins: null })
 
   const initial = (await (await host.url('/api/plugins')).json()) as {
     plugins: Array<{ name: string; source: string; hotReloadable: boolean }>

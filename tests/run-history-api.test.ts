@@ -57,7 +57,9 @@ test('run history filters before paging and leaves the full snapshot API intact'
   for (const [trigger, id] of [['schedule', 'timer'], ['workflow', 'child'], ['webhook', 'hook']]) {
     assert.deepEqual((await list(`&page=1&trigger=${trigger}`)).runs.map((run) => run.runId), [id])
   }
+  const summaries = t.mock.method(workflows, 'listSummaries')
   const overview = await list('&overview=1&pageSize=1')
+  assert.deepEqual(summaries.mock.calls.map(c => c.arguments[0]?.definitionId), ['daily'])
   assert.equal(overview.total, 6)
   assert.equal(overview.runs.length, 1)
   assert.deepEqual(overview.activeRuns.map((run) => run.runId), [runId])

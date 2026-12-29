@@ -399,6 +399,10 @@ export class RuntimeService implements WorkflowsService {
     return this.journal.activity()
   }
 
+  running() {
+    return this.journal.running()
+  }
+
   /** Schedule every run that can make progress after a host restart. */
   recover(): void {
     for (const { runId, status } of this.journal.recover()) {

@@ -72,7 +72,11 @@ function decode(event: JournalEvent, blobs?: BlobStore): JournalEvent {
 /** Storage projections and conditional writes share the same journal format. */
 export class RunJournal {
   private readonly counts = { running: 0, waiting: 0, retry_wait: 0, interrupted: 0 }
-  private readonly active = new Map<string, keyof typeof this.counts>()
+  private readonly active = new Map<string, {
+    status: keyof RunJournal['counts']
+    definitionId: string
+    createdAt?: string
+  }>()
   private readonly ctx: Context
   private readonly store: RunStore
   private readonly threshold: number
@@ -86,7 +90,7 @@ export class RunJournal {
   // Reuse the recovery pass. Only unfinished runs occupy memory.
   recover() {
     const runs = this.summaries()
-    for (const { runId, status } of runs) this.track(runId, status)
+    for (const run of runs) this.track(run.runId, run.status, run.definitionId, run.createdAt)
     return runs
   }
 
@@ -94,12 +98,22 @@ export class RunJournal {
     return { ...this.counts }
   }
 
-  private track(runId: string, status: RunStatus) {
+  running() {
+    const runs = []
+    for (const [runId, { status, definitionId, createdAt }] of this.active) {
+      if (status === 'running') runs.push({ runId, definitionId, createdAt })
+    }
+    return runs
+  }
+
+  private track(runId: string, status: RunStatus, definitionId: unknown, createdAt?: string) {
     const previous = this.active.get(runId)
-    if (previous === status) return false
-    if (previous) this.counts[previous]--
+    if (previous?.status === status) return false
+    if (previous) this.counts[previous.status]--
     if (status === 'running' || status === 'waiting' || status === 'retry_wait' || status === 'interrupted') {
-      this.active.set(runId, status)
+      // Only run/created carries the identity. Keep it through waits and retries.
+      this.active.set(runId, { status, definitionId: previous?.definitionId ?? String(definitionId),
+        createdAt: previous?.createdAt ?? createdAt })
       this.counts[status]++
       return true
     }
@@ -144,7 +158,9 @@ export class RunJournal {
       written = this.store.append(runId, [encoded])[0]
     }
     if (!written) return undefined
-    if (this.track(runId, statusFromTail(written.type))) this.ctx.emit('flowx/activity-changed')
+    if (this.track(runId, statusFromTail(written.type), written.data.definitionId, written.ts)) {
+      this.ctx.emit('flowx/activity-changed')
+    }
     this.ctx.emit('flowx/run-event', { runId, event: { ...written, data: event.data } })
     return written.seq
   }

@@ -54,6 +54,7 @@ export function apply(ctx: Context, config: unknown): void {
   const status = () => ({ workflows: total ??= count(), ...workflows.activity() })
   const broadcast = eventStream(ctx, '/api/status/events', status)
   ctx.on('flowx/definitions-changed', () => {
+    if (workflows.activity().running) ctx.emit('flowx/client-invalidate', 'running-workflows')
     if (total === undefined) return
     total = count()
     broadcast('status', status())
@@ -94,6 +95,11 @@ export function apply(ctx: Context, config: unknown): void {
   let scan: ReturnType<typeof storageUsage> | undefined
   add('GET', '/api/storage/usage', () =>
     scan ??= storageUsage(dataDir, definitions.list()).finally(() => { scan = undefined }))
+
+  add('GET', '/api/status/runs', () => {
+    const titles = new Map(definitions.list().map(item => [item.id, item.title]))
+    return { runs: workflows.running().map(run => ({ ...run, title: titles.get(run.definitionId) || run.definitionId })) }
+  })
 
   add('GET', '/api/definitions', () => ({ definitions: definitions.list() }))
 

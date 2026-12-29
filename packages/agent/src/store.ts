@@ -258,6 +258,14 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       if (pinned) db.prepare('INSERT OR IGNORE INTO agent_chat_pins(chat) VALUES (?)').run(id)
       else db.prepare('DELETE FROM agent_chat_pins WHERE chat=?').run(id)
     },
+    runningChats(ids: ReadonlySet<string>) {
+      // Keep launch order and use the same generated titles as the sidebar.
+      return db.prepare(`SELECT c.id,c.project,c.title,a.name AS channel,
+          CASE WHEN p.cwd=? THEN 'flowx' ELSE p.name END AS projectName
+        FROM json_each(?) j JOIN agent_named_chats c ON c.id=j.value
+        JOIN agent_projects p ON p.id=c.project LEFT JOIN agent_channels a ON a.chat=c.id
+        ORDER BY j.key`).all(selfCwd, JSON.stringify([...ids])).map(row => ({ ...row, id: String(row.id) }))
+    },
     chats(archived = false, canResume?: (chat: Chat) => boolean) {
       return db.prepare(`SELECT id,project,provider,title,definitionId,runId,model,effort,mode,updated,owner,session,
         pins.rowid AS pinOrder,${completed} FROM agent_named_chats c LEFT JOIN agent_chat_pins pins ON pins.chat=c.id

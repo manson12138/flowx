@@ -66,17 +66,32 @@ test('navigation streams running project, private channel and workflow chats ind
     { runningChats: 0, runningWorkflows: 0 })
   // Direct delivery must not emit even a transient increment before the local chat starts.
   await read(h, '/turns', { project, provider, chat: wx.chat, text: 'send as-is', direct: true })
-  await read(h, '/turns', { project, provider, text: 'local' })
+  const local = await read(h, '/turns', { project, provider, text: 'local' })
   await check(1, 0)
   const messages = [wx, tg].map(({ channel }) => channel.receive({ id: '1', text: 'private' }))
   await check(2, 0)
   await check(3, 0)
-  await workflows.start('work', {})
+  const first = await workflows.start('work', {})
   await check(3, 1)
   await check(4, 1)
   const second = await workflows.start('work', {})
   await check(4, 2)
   await until(async () => (await read(h)).tasks.some((task: any) => task.status === 'queued'))
+  const { chats } = await read(h, '/running')
+  assert.equal(chats.length, 4)
+  assert.deepEqual(chats.slice(0, 3).map((c: any) => [c.id, c.channel, c.project, c.projectName, c.workflow]), [
+    [local.chat, null, project, 'flowx', false], [wx.chat, '微信', project, 'flowx', false],
+    [tg.chat, 'Telegram', project, 'flowx', false],
+  ])
+  assert.equal(chats[3].workflow, true)
+  assert.equal(chats[3].project, '')
+  assert.match(chats[3].title, /^work · /)
+  assert.doesNotMatch(JSON.stringify(chats), /private task|send as-is|local|session|cwd/)
+  const running = async () => (await h.url('/api/status/runs')).json()
+  const { runs } = await running()
+  assert.deepEqual(runs, await Promise.all([first, second].map(async ({ runId }) => ({
+    runId, definitionId: 'work', title: 'work', createdAt: (await workflows.get(runId))!.createdAt,
+  }))))
   const other = await openSse(url)
   t.after(() => other.close())
   assert.deepEqual((await other.waitForEvent(e => e.event === 'hello', 'reconnect')).data.activity,
@@ -84,6 +99,7 @@ test('navigation streams running project, private channel and workflow chats ind
   assert.match(await (await h.url('/')).text(), /"activity":\{"runningChats":4,"runningWorkflows":2\}/)
   await workflows.cancel(second.runId)
   await check(4, 1)
+  assert.deepEqual((await running()).runs, runs.slice(0, 1))
   taskDone.resolve()
   await check(3, 1)
   await check(3, 0)
@@ -92,6 +108,8 @@ test('navigation streams running project, private channel and workflow chats ind
   await check(2, 0)
   await check(1, 0)
   await check(0, 0)
+  assert.deepEqual(await running(), { runs: [] })
+  assert.deepEqual(await read(h, '/running'), { chats: [] })
 })
 
 test('Agent nodes without a project keep their own directories, sessions and queue history', async t => {

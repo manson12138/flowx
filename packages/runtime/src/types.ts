@@ -117,6 +117,7 @@ export interface StartOptions extends RunRestrictions {
 
 export interface WorkflowsService {
   activity(): Record<'running' | 'waiting' | 'retry_wait' | 'interrupted', number>
+  running(): Pick<RunSummary, 'runId' | 'definitionId' | 'createdAt'>[]
   start(definitionId: string, input?: unknown, options?: StartOptions): Promise<{ runId: string }>
   resume(waitId: string, payload: unknown, key?: symbol, restrictions?: RunRestrictions): Promise<{ runId: string }>
   cancel(runId: string, reason?: string): Promise<void>

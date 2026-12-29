@@ -43,6 +43,7 @@
 |---|---|---|
 | GET | `/api/events` | SSE 流：`hello`、`run-event`、`nodes-changed`、`workflows-changed`。15s 注释心跳 |
 | GET | `/api/status/events` | SSE 首次连接和重连发 `hello`，数量变化发 `status`。完整快照含 `workflows`、`running`、`waiting`、`retry_wait` 和 `interrupted` 计数，不含运行内容。`bindings-changed` 通知面板清除订阅显示缓存 |
+| GET | `/api/status/runs` | 导航角标的运行列表 `{ runs }`。仅返回状态为 `running` 的执行，每项含 `runId`、`definitionId`、`title` 和 `createdAt`，同一工作流的多次执行各占一项 |
 | POST | `/api/runs` | body `{ definitionId, revision?, input?, target? }` → `{ runId }`。手动执行，跳过触发器。指定 revision 时仅允许启动匹配的当前版本，版本已变更或删除返回 412 |
 | GET | `/api/runs/:runId/terminal` | 当前 Bash 调用的 SSE 流。连接时和输出更新时发送 `terminal` 快照，字段为 `runId, callIndex, attempt, chunks`。每个片段含 `stream`（stdout 或 stderr）和 `chunk` 文本。最多保留 64 段、8192 个 UTF-16 码元。调用结束发送 `end` 并关闭，无在途 Bash 调用返回 204 |
 | GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的版本 `revision`、显示名 `title`、启用状态、在途状态、当前中断数量 `interrupted` 和下次定时时间。因依赖问题自动停用的工作流另带 `autoPaused: true`，是否已可开启以 `needsManualEnable` 为准 |
@@ -197,6 +198,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/agent/mascot.webp` | Agent 新聊天的默认吉祥物头像，透明 WebP，独立于节日插件 |
+| GET | `/api/agent/running` | 导航角标的会话列表 `{ chats }`。按当前轮次启动顺序返回 `id`、`title`、`project`、`projectName`、`channel`（非通讯会话为 `null`）和 `workflow`（是否由工作流调用）。不含消息正文、排队和直发任务 |
 | GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。`chats` 和 `channels` 的 `pinned` 表示是否置顶。`chats` 中的 `workflowRun` 提供创建会话的首轮 `definitionId` 和 `runId`，手动会话为 `null`。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
 | GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新。包含工具操作的成功轮次通过 `turn.durationMs` 返回执行用时（毫秒），从实际启动算起，不含排队时间。通讯会话额外返回 `workflowMessages`。SSE 的 `workflow-message` 按 `chat`、`id` 新增或替换同一条记录，`direction` 为 `sent` 或 `received`，`afterTurn` 为上一轮次 ID 或 `null`，`runs` 列出关联运行及工作流信息。`turn.steerable` 为真时可补充文字和文件，`turn.steerImages` 为真时还可补充图片。`requests` 中异步提问带 `async: true`、`itemId` 和 `questions`，其他请求使用 `reply` |
 | POST | `/api/agent/chats/:id/mode` | 需 `X-Flowx-Agent: 1`。仅已连接的通讯会话可提交 `{ previous, mode, confirmed? }`。模式须来自所属提供者。带 `confirmation` 的模式要求额外确认并传 `confirmed: true`。当前值与 `previous` 不符时返回 409。修改后清空会话授权，从下一轮起使用新权限。`GET /api/agent` 中的 `channels[].runningMode` 表示在途轮次的模式，`mode` 表示下一轮模式。不能通过发消息切换权限 |

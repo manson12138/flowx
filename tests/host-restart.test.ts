@@ -45,12 +45,15 @@ test('host restart: waiting run, journal and API wait survive; resume completes 
   const persisted = await second.host.ctx.workflows.get(runId)
   assert.equal(persisted?.status, 'waiting')
   assert.deepEqual(second.host.ctx.workflows.activity(), { running: 0, waiting: 1, retry_wait: 0, interrupted: 0 })
+  assert.deepEqual(second.host.ctx.workflows.running(), [])
   assert.equal(persisted?.wait?.waitId, waitId)
   const detail = await second.url(`/api/runs/${runId}`)
   assert.equal(detail.status, 200)
   const body = (await detail.json()) as { events: unknown[] }
   assert.deepEqual(body.events, eventsBefore)
 
+  const snapshots: unknown[] = []
+  second.host.ctx.on('flowx/activity-changed', () => snapshots.push(second.host.ctx.workflows.running()))
   const resumed = await second.url(`/api/waits/${waitId}/resume`, {
     method: 'POST',
     body: { payload: true },
@@ -60,6 +63,7 @@ test('host restart: waiting run, journal and API wait survive; resume completes 
   const after = await second.host.ctx.workflows.get(runId)
   assert.equal(after?.status, 'completed')
   assert.equal(second.host.ctx.workflows.activity().waiting, 0)
+  assert.deepEqual(snapshots, [[{ runId, definitionId: 'confirmation', createdAt: before!.createdAt }], []])
   assert.equal(after?.output, true)
   const eventsAfter = await second.host.ctx.workflows.getEvents(runId)
   assert.ok(eventsAfter.length > eventsBefore.length)

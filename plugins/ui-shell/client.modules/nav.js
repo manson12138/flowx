@@ -1,26 +1,8 @@
 import { h } from '@flowx/client-modules/ui'
 import { navIcon } from './icons.js'
+import { installRunning } from './running.js'
 
-export function watchRunning(ctx, id, field, unit) {
-  const badge = h('span', { class: 'fx-nav-running', role: 'status' })
-  let count = 0
-  function update(activity) {
-    const next = activity?.[field] ?? 0
-    if (count === next) return
-    const visible = count > 0
-    count = next
-    if (!count) return ctx.shell.setPageBadge(id, null)
-    badge.title = count + unit + '正在运行'
-    badge.setAttribute('aria-label', badge.title)
-    badge.classList.toggle('capped', count > 99)
-    badge.textContent = count > 99 ? '99+' : String(count)
-    if (!visible) ctx.shell.setPageBadge(id, badge)
-  }
-  update(ctx.manifest.activity)
-  ctx.on('activity', update)
-}
-
-export function installNavTabs(list, size, gap, select, onReorder) {
+export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
   const pitch = size + gap
   const more = h('button', {
     type: 'button', class: 'fx-nav-item fx-nav-more', 'aria-expanded': 'false', 'aria-controls': 'fx-nav-overflow',
@@ -41,6 +23,7 @@ export function installNavTabs(list, size, gap, select, onReorder) {
   function close() {
     clearTimeout(hideTimer)
     if (panel.hidden) return
+    if (panel.querySelector('.fx-running-panel')) running.close()
     if (panel.contains(document.activeElement)) more.focus({ preventScroll: true })
     panel.hidden = true
     more.setAttribute('aria-expanded', 'false')
@@ -74,6 +57,7 @@ export function installNavTabs(list, size, gap, select, onReorder) {
     close()
   }
   const lifetime = new window.AbortController()
+  const running = installRunning(list, lifetime.signal, onMenuOpen)
   const options = { signal: lifetime.signal }
   document.addEventListener('pointerdown', outside, { ...options, capture: true })
   document.addEventListener('focusin', outside, options)
@@ -90,6 +74,7 @@ export function installNavTabs(list, size, gap, select, onReorder) {
   // Keep one order for both grids. Only move buttons that changed slots, so
   // resizing, opening the panel and syncing preferences preserve the live nodes.
   function place(order) {
+    running.close()
     const limit = columns * 2
     visibleCount = order.length > limit ? limit - 1 : order.length
     if (visibleCount === order.length) {
@@ -165,6 +150,7 @@ export function installNavTabs(list, size, gap, select, onReorder) {
   list.onpointerdown = event => {
     if (cancel || event.button !== 0 || list.inert) return
     suppressClick = false
+    if (event.target.closest('.fx-nav-running')) return
     const button = event.target.closest('[data-nav]')
     const from = items.indexOf(button)
     if (from < 0) return
@@ -216,6 +202,7 @@ export function installNavTabs(list, size, gap, select, onReorder) {
     }
 
     function startDrag() {
+      running.close()
       suppressClick = true
       // Capture on the stationary list. The real button can change parents
       // while its floating copy follows the pointer outside the scroll area.
@@ -281,10 +268,12 @@ export function installNavTabs(list, size, gap, select, onReorder) {
     window.addEventListener('blur', cancel, options)
   }
   return {
-    setItems, highlight, close,
-    reset() { cancel?.(); close() },
+    setItems, highlight, watchRunning: running.watch,
+    close() { running.close(); close() },
+    reset() { cancel?.(); running.close(); close() },
     dispose() {
       cancel?.()
+      running.close()
       close()
       lifetime.abort()
       observer?.disconnect()

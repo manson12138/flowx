@@ -51,7 +51,8 @@ function answerModal(label: string) {
 
 function registerWorkbench(drafts = new Map<string, unknown>()) {
   let cleanup: (() => void) | undefined
-  type View = (props: { navigation: HTMLElement }) => { node: HTMLElement }
+  type Target = { definitionId: string; runId: string }
+  type View = (props: { navigation: HTMLElement; target?: Target }) => { node: HTMLElement }
   let viewFactory: View | undefined
   ;(applyWorkbench as (ctx: any) => void)({
     storage: {
@@ -73,7 +74,7 @@ function registerWorkbench(drafts = new Map<string, unknown>()) {
   const navigation = document.createElement('nav')
   document.body.append(navigation)
   return {
-    drafts, navigation, mount: () => viewFactory!({ navigation }).node,
+    drafts, navigation, mount: (target?: Target) => viewFactory!({ navigation, target }).node,
     dispose: () => { cleanup?.(); navigation.remove() },
   }
 }
@@ -927,6 +928,39 @@ test('finished live runs restore the editor while completed history stays open',
     assert.equal(root.querySelector('.fx-history-topbar, [data-playbar], [data-run-panel]'), null)
     action('toggle-runpanel').click()
     assert.ok(root.querySelector(`.fx-run-row .${status}`))
+  }
+})
+
+test('opening a specific run never presents the newest execution first, on mount or on return', async t => {
+  const restore = installDom(undefined, true)
+  const workflows = ['a', 'b'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
+  const runs = workflows.flatMap(({ id }) => ['new', 'chosen'].map(suffix => ({
+    definitionId: id, runId: id + suffix, status: 'running',
+  })))
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.startsWith('/api/workflows')) return Response.json({ workflows, workflow: workflows.at(-1) })
+    if (url.startsWith('/api/runs?')) {
+      const id = new URLSearchParams(url.split('?')[1]).get('definitionId')
+      return Response.json({ runs: runs.filter(run => run.definitionId === id) })
+    }
+    const run = runs.find(item => url === '/api/runs/' + item.runId)
+    return Response.json(run ? { run, workflow: workflows.find(item => item.id === run.definitionId) } : {})
+  })
+  const workbench = registerWorkbench()
+  const seen = new Set<string>()
+  const observe = new window.MutationObserver(() => {
+    const id = document.querySelector<HTMLElement>('[data-action="browse-runs"]')?.dataset.runId
+    if (id) seen.add(id)
+  })
+  observe.observe(document.body, { childList: true, subtree: true, attributeFilter: ['data-run-id'] })
+  t.after(() => { observe.disconnect(); workbench.dispose(); restore() })
+  for (const { id } of workflows) {
+    const runId = id + 'chosen'
+    const root = workbench.mount({ definitionId: id, runId })
+    if (!root.isConnected) document.body.append(root)
+    await waitFor(() => seen.has(runId), 'selected run ' + runId)
+    assert.deepEqual([...seen], [runId])
+    seen.clear()
   }
 })
 

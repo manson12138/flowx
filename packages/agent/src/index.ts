@@ -68,7 +68,7 @@ export function apply(ctx: Context, raw: unknown) {
   const attachments = attachmentStore(directory(dataDir))
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
-  const { active, enqueue, dispatchQueued, stopTurns, grants, runningCount } = turnQueue(
+  const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats } = turnQueue(
     store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'))
   const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
   // Keep waiting workflow requests independent of the connector's lifetime.
@@ -153,7 +153,7 @@ export function apply(ctx: Context, raw: unknown) {
   }
   const needsApproval = '请在此节点的权限模式中重新选择「完全访问」并手动确认'
   ctx.provide<AgentsService>('agents', {
-    runningCount,
+    runningCount: () => runningChats.size,
     sessions,
     requiredApp: id => providers.get(id)?.provider.requiresApp,
     checkWorkflow(config, dynamic, location) {
@@ -444,6 +444,9 @@ export function apply(ctx: Context, raw: unknown) {
     new HttpResult(readFileSync(new URL('./mascot.webp', import.meta.url)), {
       headers: { 'content-type': 'image/webp', 'cache-control': 'no-cache' },
     }))
+  ctx.server.route('GET', '/api/agent/running', () => ({
+    chats: store.runningChats(runningChats).map(row => ({ ...row, workflow: !!active.get(row.id)?.origin })),
+  }))
   ctx.server.route('GET', '/api/agent', () => ({
     tasks: store.tasks.queue().map(summary),
     settings: store.tasks.settings(),
@@ -757,6 +760,7 @@ export function apply(ctx: Context, raw: unknown) {
                 /\b(?:sk-|gh[pousr]_|github_pat_)[\w-]+/.test(title) ||
                 input.text.replace(/\s+/g, ' ').startsWith(prefix) || text.replace(/\s+/g, ' ').startsWith(prefix)) return false
             if (!store.suggestTitle(entry.id, turn.id, title)) return false
+            if (runningChats.has(entry.id)) ctx.emit('flowx/client-invalidate', 'running-chats')
             send('refresh')
             return true
           },

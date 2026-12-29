@@ -1,6 +1,7 @@
 import { el, h, scrollPane, themePalette } from '@flowx/client-modules/ui'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
-import { installNavTabs, installNavLayout, watchRunning } from './client.modules/nav.js'
+import { installNavTabs, installNavLayout } from './client.modules/nav.js'
+import { runningStyles } from './client.modules/running.js'
 import { installTitleScroll } from './client.modules/title-scroll.js'
 import { installFonts } from './client.modules/fonts.js'
 import { storageSettings, storageStyles } from './client.modules/storage.js'
@@ -241,6 +242,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   line-height: 15px; text-align: center; font-variant-numeric: tabular-nums;
 }
 .fx-nav-running.capped { top: 0; line-height: 13px; font-size: 9px; letter-spacing: -.4px; }
+${runningStyles}
 .fx-nav-item:is(.active, :hover) { color: var(--fx-ink); }
 .fx-nav-item:not(.active):hover { background: var(--fx-hover); }
 .fx-nav-list:has(.fx-nav-overflow:not([hidden])), .fx-nav-list.reordering { z-index: 39; }
@@ -1589,7 +1591,7 @@ export function apply(ctx) {
       // Only permute live pages. A temporarily absent plugin keeps its slot.
       let index = 0
       save('navOrder', navOrder().map(id => pages.has(id) ? ids[index++] : id))
-    })
+    }, () => pageTransition?.skipTransition())
     const highlight = el('span', 'fx-nav-highlight')
     highlight.setAttribute('aria-hidden', 'true')
     let slide
@@ -1964,7 +1966,6 @@ export function apply(ctx) {
       const icon = pageIcon(caller.pluginName, id, iconPath, textIcon)
       const unregister = views.declare(slot, meta.cache)
       pages.set(id, { id, label, icon, slot, order, sidebar: meta.sidebar === true })
-      if (caller.pluginName === 'flowx-agent' && id === 'agent') watchRunning(caller, id, 'runningChats', ' 个会话')
       caller.effect(() => () => {
         unregister()
         if (pages.get(id)?.slot === slot) pages.delete(id)
@@ -1978,6 +1979,7 @@ export function apply(ctx) {
         activeView = id
       }
       renderNav()
+      if (caller.pluginName === 'flowx-agent' && id === 'agent') tabs.watchRunning(caller, id, 'runningChats', ' 个会话')
       if (activeView === id) renderMain()
       return { id, slot }
     }
@@ -1998,8 +2000,8 @@ export function apply(ctx) {
       pages: () => [...pages.keys()],
     })
 
-    watchRunning(ctx, 'main', 'runningWorkflows', ' 个工作流实例')
     renderNav()
+    tabs.watchRunning(ctx, 'main', 'runningWorkflows', ' 个工作流实例')
     renderMain()
     const off = ctx.slots.onChange((name) => {
       if (desktopActions && name === 'desktop-actions') ctx.slots.renderInto(desktopActions, name)

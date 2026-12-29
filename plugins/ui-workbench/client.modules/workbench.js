@@ -133,14 +133,16 @@ export function createWorkbench(ctx) {
     const { definitionId, runId } = target
     if (definitionId && !app.state.workflows.some(item => item.id === definitionId)) {
       await discoverWorkflows(app)
-      if (!app.rootEl || app.target !== target) return
+      if (!app.rootEl?.isConnected || app.target !== target) return
     }
+    app.target = undefined
     if (definitionId && (!runId || definitionId !== app.state.selectedWorkflowId)) {
-      await selectWorkflow(app, definitionId)
+      // Pin the requested run before the workflow overview can open the newest one.
+      void selectWorkflow(app, definitionId)
     }
-    if (!app.rootEl || app.target !== target) return
-    if (runId) await openHistory(app, runId)
-    else if (app.state.selectedWorkflowId !== definitionId) showToast(app, '无法打开该工作流，请刷新后重试', 'error')
+    if (runId) {
+      if (runId !== app.state.history.runId) await openHistory(app, runId)
+    } else if (app.state.selectedWorkflowId !== definitionId) showToast(app, '无法打开该工作流，请刷新后重试', 'error')
   }
 
   function resume(target) {

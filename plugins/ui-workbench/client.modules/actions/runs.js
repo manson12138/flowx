@@ -28,6 +28,8 @@ export function trackManualRun(app, runId) {
 }
 
 function canShowLiveView(app) {
+  // On first mount the explicit navigation target waits for the initial overview.
+  if (app.target?.runId) return false
   return !app.state.busy && !app.state.workflow?.invalidFields?.size && !app.dragState && !app.connectState &&
     !document.querySelector('.fx-modal[open]') && !app.tree?.querySelector('[data-workflow-title]') &&
     !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid')

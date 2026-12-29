@@ -137,7 +137,7 @@ test('running badges follow the shared stream without opening pages or moving th
   assert.equal(badge('main'), previous)
   assert.equal(badge('agent'), chats)
   assert.equal(badge('agent').textContent, '99+')
-  assert.equal(badge('agent').title, '120 个会话正在运行')
+  assert.equal(badge('agent').getAttribute('aria-label'), '120 个会话正在运行')
   assert.equal(document.activeElement, tab)
   assert.equal(find('.fx-page-sidebar'), sidebar)
   assert.equal(sidebar.scrollTop, 218)
@@ -149,6 +149,101 @@ test('running badges follow the shared stream without opening pages or moving th
   assert.equal(badge('main'), null)
   update('hello', 0, 0)
   assert.equal(find('.fx-nav-running'), null)
+})
+
+test('running popups load on demand, preserve rows and navigate to the chosen channel or run', async t => {
+  const start = setupClient(t)
+  const sources = mockEventSource(t)
+  const kernel = await start(['ui-shell', 'flowx-agent'], { lastPage: 'plugins' }, '/flowx/client-events')
+  const visits: unknown[] = []
+  t.mock.method(kernel.get('shell'), 'navigate', (...args: unknown[]) => visits.push(args))
+  const chats = [
+    { id: 'wx', title: '微信', project: 'p', projectName: 'flowx', channel: '微信' },
+    { id: 'tg', title: 'Telegram', project: 'p', projectName: 'flowx', channel: 'Telegram' },
+  ]
+  const runs = ['first', 'second'].map(runId => ({ runId, definitionId: 'one', title: '早报' }))
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url)
+    return Response.json(url === '/api/agent/running' ? { chats } : { runs })
+  })
+  const update = () => sources[0].emit('activity', { activity: { runningChats: chats.length, runningWorkflows: runs.length } })
+  update()
+  assert.deepEqual(urls, [])
+  const agent = button('[data-nav="agent"]'), main = button('[data-nav="main"]')
+  const hover = (node: Element) => node.dispatchEvent(new window.PointerEvent('pointerenter', { pointerType: 'mouse' }))
+  const key = (node: Element, key: string) => node.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+  hover(agent.querySelector('.fx-nav-running')!)
+  const tg = await waitFor(() => button('[data-chat-id="tg"]'))
+  assert.equal(agent.getAttribute('aria-expanded'), 'true')
+  assert.match(tg.textContent, /Telegram.*私聊.*flowx/)
+  const list = find('.fx-running-list')
+  agent.dispatchEvent(new window.PointerEvent('pointerleave', { pointerType: 'mouse' }))
+  hover(find('.fx-running-panel'))
+  list.scrollTop = 70
+  chats.shift()
+  update()
+  await waitFor(() => !find('[data-chat-id="wx"]'))
+  assert.equal(button('[data-chat-id="tg"]'), tg)
+  assert.equal(list.scrollTop, 70)
+  chats[0].title = '手机'
+  sources[0].emit('invalidate', { key: 'running-chats' })
+  await waitFor(() => tg.textContent.includes('手机'))
+  assert.deepEqual(visits, [])
+  tg.click()
+  assert.equal(find('.fx-running-panel'), null)
+  assert.equal(agent.getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(visits, [['agent', { project: 'p', chat: 'tg' }]])
+
+  main.focus()
+  key(main, 'ArrowDown')
+  const first = await waitFor(() => button('[data-run-id="first"]'))
+  assert.equal(document.activeElement, first)
+  key(first, 'ArrowDown')
+  const second = button('[data-run-id="second"]')
+  assert.equal(document.activeElement, second)
+  assert.match(second.textContent, /早报.*second/)
+  key(second, 'Escape')
+  assert.equal(document.activeElement, main)
+  assert.equal(find('.fx-running-panel'), null)
+  button('[data-nav="main"] .fx-nav-running').click()
+  const chosen = await waitFor(() => button('[data-run-id="second"]'))
+  chosen.click()
+  assert.deepEqual(visits[1], ['main', { definitionId: 'one', runId: 'second' }])
+  assert.deepEqual(urls, ['/api/agent/running', '/api/agent/running', '/api/agent/running', '/api/status/runs', '/api/status/runs'])
+  hover(main.querySelector('.fx-nav-running')!)
+  runs.length = 0
+  update()
+  assert.equal(find('.fx-running-panel'), null)
+  assert.equal(main.hasAttribute('aria-expanded'), false)
+})
+
+test('running list coalesces changes during a request and drops late results after switching tabs', async t => {
+  const start = setupClient(t)
+  const sources = mockEventSource(t)
+  await start(['ui-shell', 'flowx-agent'], { lastPage: 'plugins' }, '/flowx/client-events')
+  const requests: { signal: AbortSignal; reply: (res: Response) => void }[] = []
+  t.mock.method(globalThis, 'fetch', (_: string, { signal }: RequestInit) =>
+    new Promise<Response>(reply => requests.push({ signal: signal!, reply })))
+  const update = (runningWorkflows: number) => sources[0].emit('activity', { activity: { runningChats: 1, runningWorkflows } })
+  update(1)
+  find('[data-nav="main"] .fx-nav-running').click()
+  update(2)
+  update(3)
+  assert.equal(requests[0].signal.aborted, false)
+  const run = { runId: 'older', definitionId: 'one', title: '早报' }
+  requests[0].reply(Response.json({ runs: [run] }))
+  await waitFor(() => requests.length === 2 && find('[data-run-id="older"]'))
+  find('[data-nav="agent"] .fx-nav-running').click()
+  assert.equal(requests[1].signal.aborted, true)
+  requests[2].reply(Response.json({ chats: [{ id: 'wx', title: '微信', channel: '微信' }] }))
+  await waitFor(() => find('[data-chat-id="wx"]'))
+  requests[1].reply(Response.json({ runs: [run] }))
+  await sleep(0)
+  assert.equal(find('.fx-running-panel [data-run-id]'), null)
+  assert.ok(find('[data-chat-id="wx"]'))
+  document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }))
+  assert.equal(find('.fx-running-panel'), null)
 })
 
 test('navigation moves one highlight, skips stale page updates and respects reduced motion', async t => {

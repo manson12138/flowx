@@ -1,6 +1,6 @@
 # 工作台使用指南
 
-[启动与示例](../README.md) · [画板连线规则](canvas-connections.md) · [运行时](runtime.md) · [插件管理](extensions.md)
+[下载与使用场景](../README.md) · [画板连线规则](canvas-connections.md) · [运行时](runtime.md) · [插件管理](extensions.md)
 
 ## 创建与分享
 

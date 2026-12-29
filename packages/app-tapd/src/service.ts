@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
 import { AppRequestError, invalidBinding, type Connection } from '@flowx/apps'
-import type { ProjectOptions, ProjectService } from '@flowx/projects'
+import type { IssueChange, ProjectOptions, ProjectService } from '@flowx/projects'
 import type { WebProjects } from './web.ts'
 import { profile } from './discovery.ts'
 import { getIssue, projects, read, source, sources, taskStates, type Kind } from './projects.ts'
@@ -13,9 +13,6 @@ declare module '@flowx/kernel' {
 
 type Selection = { project: string; kind: string }
 type Target = Selection & { issue: string }
-export type Change = { action: 'transition'; transition: string } | { action: 'assign'; assignee: string } |
-  { action: 'comment'; body: string }
-
 async function members(grant: Connection, project: string) {
   const users = await read<{ UserWorkspace: { user: string; name?: string } }[]>(
     grant, project, 'workspaces/users', { fields: 'user' })
@@ -89,7 +86,7 @@ export function tapdService(ctx: Context, directory: ProjectService, web?: WebPr
       current(grant, signal)
       return { ...issue, project: input.project, transitions: next, warnings }
     },
-    async change(input: Target, change: Change, signal: AbortSignal) {
+    async change(input: Target, change: IssueChange, signal: AbortSignal) {
       const grant = await active()
       if (grant.method === 'qr' && web) {
         const project = await web.projects.resolve(grant, '', input.project)

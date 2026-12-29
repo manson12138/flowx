@@ -10,6 +10,7 @@
     "@flowx/apps": "workspace:*",
     "@flowx/kernel": "workspace:*",
     "@flowx/projects": "workspace:*",
-    "@flowx/server": "workspace:*"
+    "@flowx/server": "workspace:*",
+    "@flowx/sdk": "workspace:*"
   }
 }

@@ -116,7 +116,7 @@ test('data management refreshes on demand and opens the selected workflow or plu
       workflows: [{ name: '工作流 A', id: 'wf', bytes: 1024 }], plugins: [{ name: 'demo', dir, bytes: 2048 }],
     })
   })
-  await start(['ui-shell', 'ui-plugins', 'flowx-file-picker', { name: 'ui-workbench', url: moduleUrl(`
+  await start(['ui-shell', 'flowx-plugins', 'flowx-file-picker', { name: 'ui-workbench', url: moduleUrl(`
     export const inject = ['slots']
     export function apply(ctx) {
       ctx.slots.register('main', props => props.target?.definitionId || 'initial')

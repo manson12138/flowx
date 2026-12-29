@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { clientPlugin, mockEventSource, moduleUrl, setupClient } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
-const marketPlugins = ['flowx-marketplace', 'ui-plugins', 'ui-shell']
+const marketPlugins = ['flowx-marketplace', 'flowx-plugins', 'ui-shell']
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
 
@@ -1208,7 +1208,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
       })
     }
   `) }
-  const kernel = await start(['ui-shell', mainPlugin, 'ui-plugins'])
+  const kernel = await start(['ui-shell', mainPlugin, 'flowx-plugins'])
 
   const brand = document.querySelector('.fx-nav-brand')!
   const wordmark = brand.querySelector('svg[role="img"]')!
@@ -1425,7 +1425,7 @@ test('plugin export uses a button and the shared host directory picker, with can
     }
     throw new Error('unexpected request ' + url)
   })
-  await start(['ui-shell', 'ui-plugins', 'flowx-file-picker'])
+  await start(['ui-shell', 'flowx-plugins', 'flowx-file-picker'])
   find('[data-nav="plugins"]').click()
   const row = await waitFor(() => find('.fx-plugin-row[data-plugin-name="demo-export"]'), 'plugin row')
   row.click()
@@ -1471,7 +1471,7 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
     }
     throw new Error(`unexpected request ${url}`)
   })
-  await start(['ui-shell', 'ui-plugins'])
+  await start(['ui-shell', 'flowx-plugins'])
   find('[data-nav="plugins"]').click()
   await waitFor(() => find('.fx-plugin-row[data-plugin-name="demo-hot"]'), 'plugins sidebar')
   assert.equal(document.querySelectorAll('[data-plugin-group="external"] .fx-plugin-row').length, 2)

@@ -25,8 +25,7 @@ flowchart TB
     registry --> call["agent.call"] --> agents["agents · 项目队列与会话"]
     agents --> provider["Agent 提供者"]
     weixin["flowx-app-weixin · 微信 ClawBot"] <-->|本人私聊、进度与最终回复| agents
-    weixin <-->|绑定期间提供 weixin 服务| wxNodes["flowx-node-weixin"]
-    wxNodes -->|注册收发节点| registry
+    weixin -->|注册收发节点| registry
     agents --> git["可选的本地 Git worktree 与合并审批"]
     plugins["脚本、人工确认、子流程、应用节点"] -->|注册| registry
     runtime --> store["runStore · 事件日志"]
@@ -67,7 +66,9 @@ flowchart TB
 | 浏览器 `filePicker` | [flowx-file-picker](../packages/file-picker/src/index.ts) 和[页面组件](../plugins/flowx-file-picker/client.js) | 按需列出主机目录，返回用户选择的文件或文件夹路径 |
 | 浏览器 `slots`、`shell` | [客户端内核](../packages/client-kernel/src/kernel.js)、[ui-shell](../plugins/ui-shell) | 管理视图挂载点、导航和页面 |
 
-内核和基础服务都不注册业务节点。`plugins/flowx-node-*` 和 `plugins/flowx-workflow-call` 通过 `ctx.nodes.register` 注册系统节点，并声明 `builtin: true`。外部节点使用同一入口。应用连接也与节点分开，例如 `flowx-app-jira` 提供授权后的接口，`flowx-node-jira` 才把查询、评论等操作放进画布。
+内核和基础服务不注册业务节点。通用节点由 `plugins/flowx-node-*` 和 `plugins/flowx-workflow-call` 提供。系统节点通过 `ctx.nodes.register` 注册并声明 `builtin: true`，外部节点使用同一入口。
+
+每个产品使用一个插件。Jira、TAPD、微信分别由 `flowx-app-jira`、`flowx-app-tapd`、`flowx-app-weixin` 管理连接和工作流节点，`flowx-agent` 管理会话和 Agent 节点。节点归属、服务和页面共用产品插件名。仅启用连接或会话服务时可以省略节点注册表。微信收发节点还需要工作流运行时。
 
 所有 [Apps 连接插件](apps.md#连接插件的架构) 必须声明 `category`、`view` 和连接方式。`icon` 可选，提供时 host 在注册阶段校验其 URL 是否指向本地 PNG 或 SVG。省略时，`GET /api/apps/:id/icon` 返回内置的默认 SVG。Apps 页面在提供绑定入口前检查客户端服务 `apps.view.<view>`。已连接的应用按分类显示，多个站点各有一个入口。微信插件的[分类视图](../plugins/flowx-app-weixin/client.js)通过 `agentChat` 定位绑定的项目和会话。
 
@@ -87,7 +88,7 @@ Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onl
 
 [微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开、卸载或主动检测失败时中止长轮询和在途轮次。检测失败保留授权、游标和工作流等待，只有最新一次检测可改变连接状态，避免接收节点撤下后把消息误交给 Agent。新授权创建新会话，重启沿用原会话。
 
-连接有效期间，连接插件通过子插件提供 `weixin` 服务。[flowx-node-weixin](../packages/node-weixin/src/index.ts) 注册 `weixin.send` 和 `weixin.receive`，在服务就绪时挂接收发会话。服务撤下时清理监听器，隐藏可添加入口，保留节点声明供已有卡片编辑。节点目录变化通过 `flowx/nodes-changed` 通知工作台。发送节点是 `external`，使用当前绑定的私聊地址和回复凭据。图片按 [iLink 媒体协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md#cdn-媒体流程) 加密上传，凭据、上传地址和媒体密钥不写入 journal。
+[flowx-app-weixin](../packages/app-weixin/src/nodes.ts) 在连接有效期间提供 `weixin` 服务。它注册 `weixin.send` 和 `weixin.receive`，在服务就绪时挂接收发会话。服务撤下时清理监听器，隐藏可添加入口，保留节点声明供已有卡片编辑。节点目录变化通过 `flowx/nodes-changed` 通知工作台。发送节点是 `external`，使用当前绑定的私聊地址和回复凭据。图片按 [iLink 媒体协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md#cdn-媒体流程) 加密上传，凭据、上传地址和媒体密钥不写入 journal。
 
 连接插件只轮询一次，校验私聊双方和消息类型后按顺序处理。收取节点用 `exec.suspend` 保存本地会话 ID、起始时间、顺序和筛选条件，重启只恢复同一绑定的未决等待。最早匹配的等待独占一条消息。下载附件和恢复运行前，连接插件在 `weixin_receipts` 中记录会话、消息和等待 ID。重复投递只能完成原等待。图片写入 blobs，运行历史保存附件引用。只有节点插件持有恢复密钥。
 
@@ -189,7 +190,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 ### 插件市场
 
-内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [ui-plugins](../plugins/ui-plugins/client.js) 放入插件侧栏。进入插件页时默认打开市场，从数据管理定位插件时优先打开对应详情。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场读取独立仓库 [wwog/flowx-marketplace](https://github.com/wwog/flowx-marketplace) 的 `main` 分支根目录。投稿与投稿管理入口仅在插件市场提供。启动和恢复工作流无需等待市场响应。
+内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [flowx-plugins](../plugins/flowx-plugins/client.js) 放入插件侧栏。进入插件页时默认打开市场，从数据管理定位插件时优先打开对应详情。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场读取独立仓库 [wwog/flowx-marketplace](https://github.com/wwog/flowx-marketplace) 的 `main` 分支根目录。投稿与投稿管理入口仅在插件市场提供。启动和恢复工作流无需等待市场响应。
 
 添加或刷新仓库时，[市场插件](../packages/marketplace/src/repository.ts) 在临时目录浅克隆仓库，读取 [index.jsonl](extensions.md#插件市场与仓库格式) 和仓库内的缩略图。主机通过 `ctx.storage` 按仓库 ID 将完整列表、来源和 revision 写入 `flowx.db`。添加和移除仓库时，配置和缓存随同一事务提交。移除仓库会取消待处理的刷新，保留已安装的插件。
 
@@ -211,7 +212,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 [安装队列](../packages/marketplace/src/index.ts)允许不同插件同时下载。每组用 Git `read-tree -u` 取回选中目录的文件，进入 `pluginInstaller` 后逐个预检和提交。页面按插件名跟踪进度与审批，同名操作不会重复提交。具体交互见[插件目录与详情](workbench.md#插件目录与详情)。
 
-市场、本机路径、文件夹上传和 Git 安装共用[安装审批窗](../plugins/ui-plugins/client.modules/approval.js)。主机在暂存副本上读取清单、静态提取入口中的注册信息，计算涵盖文件内容、路径、模式、本地版本和启用状态的指纹，随即清理暂存目录。预览不执行插件，也不在等待审批时持有安装锁。审批窗展示的注册项可能不完整，不能用于限制插件权限。
+市场、本机路径、文件夹上传和 Git 安装共用[安装审批窗](../plugins/flowx-plugins/client.modules/approval.js)。主机在暂存副本上读取清单、静态提取入口中的注册信息，计算涵盖文件内容、路径、模式、本地版本和启用状态的指纹，随即清理暂存目录。预览不执行插件，也不在等待审批时持有安装锁。审批窗展示的注册项可能不完整，不能用于限制插件权限。
 
 批准后，市场按仓库和 revision 分组重新下载。提交变化会使旧审批失效。安装锁内再次核对指纹、本地版本和启用状态。新装拒绝同名覆盖，升级要求目标版本更高。各项独立提交，单项失败不会撤销其他成功项。更新保留停用记录和按插件名分区的存储。
 

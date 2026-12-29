@@ -2,11 +2,9 @@ import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import type { JournalEvent } from '@flowx/runtime'
-import type { WeixinMessage } from '@flowx/app-weixin'
+import type { WeixinMessage } from './index.ts'
 import { isValidBlobId } from '@flowx/blobs'
 import { defineNode, z } from '@flowx/sdk'
-
-export const inject = ['nodes', 'workflows']
 
 const messageType = z.enum(['text', 'image'])
 const labels = { text: '文字', image: '图片' }
@@ -31,7 +29,7 @@ async function image(ctx: Context, path: string) {
   }
 }
 
-export function apply(ctx: Context) {
+export function registerNodes(ctx: Context) {
   const key = Symbol('weixin.receive')
   let live: ReturnType<typeof bind> | undefined
   function unavailable() {

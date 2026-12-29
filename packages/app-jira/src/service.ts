@@ -1,4 +1,4 @@
-import type { ProjectOptions } from '@flowx/projects'
+import type { IssueChange, ProjectOptions } from '@flowx/projects'
 import type { Context } from '@flowx/kernel'
 import { AppRequestError, invalidBinding, type Connection } from '@flowx/apps'
 import { getIssue, jiraApi, projects, read } from './projects.ts'
@@ -10,11 +10,6 @@ declare module '@flowx/kernel' {
 }
 
 type Target = { site?: string; project?: string; issue: string }
-type Change =
-  | { action: 'comment'; body: string }
-  | { action: 'transition'; transition: string }
-  | { action: 'assign'; assignee: string }
-
 async function transitions(grant: Connection, site: string, id: string) {
   const data = await read<{ transitions: { id: string; name: string; to: { name: string } }[] }>(
     grant, site, 'issue/' + id + '/transitions')
@@ -115,7 +110,7 @@ export function jiraService(ctx: Context) {
       await current(grant, signal)
       return { site, ...issue, transitions: options }
     },
-    async change(target: Target, change: Change, signal: AbortSignal) {
+    async change(target: Target, change: IssueChange, signal: AbortSignal) {
       const grant = await active()
       const site = selectSite(grant, target.site)
       if (grant.method !== 'token' && !grant.writableResourceIds?.includes(site)) {

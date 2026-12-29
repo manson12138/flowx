@@ -6,7 +6,7 @@ import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir, writeConfirmation, writeLoopWorkflow } from './helpers.ts'
 
 test('import checks this host without running steps, rewriting foreign references or rejecting templates', async t => {
-  const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+  const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const { projects } = await (await h.url('/api/agent')).json()
   const nodes = [
     { id: 'greet', type: 'agent.call', config: { project: 'other-machine', text: '{{input.weather}}' } },

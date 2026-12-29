@@ -69,7 +69,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
     }
     throw Error(path)
   })
-  const kernel = await mount(['flowx-marketplace', 'flowx-agent', 'ui-plugins', 'ui-shell'])
+  const kernel = await mount(['flowx-marketplace', 'flowx-agent', 'flowx-plugins', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const firstIcon = '.fx-market-card:first-of-type > img'

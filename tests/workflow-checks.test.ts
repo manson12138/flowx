@@ -61,8 +61,8 @@ test('only scheduled workflows require a clean check to enable, including new ca
 })
 
 test('all app nodes declare local binding checks, and dependent inputs follow the selected message type', async t => {
-  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira',
-    'flowx-app-tapd', 'flowx-node-tapd', 'flowx-node-weixin'] })
+  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira',
+    'flowx-app-tapd', 'flowx-agent', 'flowx-app-weixin'] })
   const catalog = await (await host.url('/api/nodes')).json()
   const types = [...catalog.nodes, ...catalog.unavailableNodes].map(n => n.name)
     .filter(name => /^(jira|tapd|weixin)\./.test(name))
@@ -109,7 +109,7 @@ test('unbinding a project app disables only its schedules, including shared cata
   writeSteps(workflowDir, 'both', schedule, ['jira.syncProjects'], ['tapd.list', { project: '42', kind: 'bug' }])
   writeSteps(workflowDir, 'manual', ['tapd.projects'])
   const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-schedule', 'flowx-apps',
-    'flowx-app-jira', 'flowx-node-jira', 'flowx-app-tapd', 'flowx-node-tapd'],
+    'flowx-app-jira', 'flowx-app-tapd'],
     plugins: { 'flowx-app-jira': { allowToken: true } } })
   const network = globalThis.fetch
   let offline = false

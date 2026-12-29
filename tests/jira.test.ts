@@ -4,7 +4,7 @@ import { connectionStore } from '../packages/apps/src/store.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 import { makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 
-const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira', 'flowx-node-js']
+const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-js']
 const owner = 'flowx-app-jira:jira'
 const grant = {
   method: 'oauth' as const, clientId: 'test', redirectUri: 'http://localhost/callback',

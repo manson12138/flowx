@@ -1,7 +1,6 @@
 import { invalidBinding, type Connection } from '@flowx/apps'
-import type { AppIssueSummary, ProjectConnector } from '@flowx/projects'
+import type { AppIssueSummary, IssueChange, ProjectConnector } from '@flowx/projects'
 import type { WebSession } from './session.ts'
-import type { Change } from './service.ts'
 
 type Bug = {
   id: string; project_id?: string; workspace_id?: string; title: string; status: string
@@ -132,7 +131,7 @@ export function webProjects(session: WebSession) {
     return [...choices].map(([id, to]) => ({ id, to }))
   }
 
-  async function change(grant: Connection, key: string, issue: AppIssueSummary, change: Change, signal: AbortSignal) {
+  async function change(grant: Connection, key: string, issue: AppIssueSummary, change: IssueChange, signal: AbortSignal) {
     const write = (path: string, body: object) =>
       session.write(grant, '/api/entity/' + path, { workspace_id: key, ...body }, signal)
     const id = issue.id

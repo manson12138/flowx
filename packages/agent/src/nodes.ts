@@ -1,8 +1,5 @@
 import type { Context } from '@flowx/kernel'
-import type {} from '@flowx/agent'
 import { defineNode, z } from '@flowx/sdk'
-
-export const inject = ['nodes', 'agents']
 
 function choice(title: string, ...depends: string[]) {
   return { title, agentOptions: { depends } }
@@ -20,7 +17,7 @@ const session = z.object({
   updated: z.number().describe('会话最近活动的毫秒时间戳'),
 })
 
-export function apply(ctx: Context) {
+export function registerNodes(ctx: Context) {
   ctx.nodes.register(defineNode({
     name: 'agent.call', title: 'Agent · 调用', builtin: true, effect: 'external',
     description: '发送消息并等待 Agent 回复。',

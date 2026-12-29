@@ -309,7 +309,7 @@ test('two plugins and an App share a single reminder after the last dependency a
   writeSteps(workflowDir, 'mixed', ['trigger.schedule', { cron: '0 8 * * *' }],
     ['demo.alpha'], ['jira.projects'], ['demo.beta'], ['delay', { durationMs: 0 }])
   const h = await hostFor(t, { workflowDir, externalPluginDirs: [external],
-    enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira', 'demo-alpha', 'demo-beta'],
+    enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'demo-alpha', 'demo-beta'],
     plugins: { 'flowx-app-jira': { allowToken: true } } })
   const network = globalThis.fetch
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {

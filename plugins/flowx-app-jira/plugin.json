@@ -1,6 +1,6 @@
 {
   "name": "flowx-app-jira",
   "version": "0.1.0",
-  "description": "Jira Cloud / Data Center 网页授权与令牌连接",
+  "description": "Jira 授权与令牌连接、项目同步和事项工作流节点",
   "entry": "./src/index.ts"
 }

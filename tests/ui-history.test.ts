@@ -345,7 +345,7 @@ test('reconnecting an app keeps every recovered workflow marked until individual
   for (const id of ['daily', 'weekly']) {
     writeSteps(workflowDir, id, ['trigger.schedule', { cron: '0 9 29 2 *' }], ['jira.projects'])
   }
-  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-workbench', 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira'],
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-workbench', 'flowx-apps', 'flowx-app-jira'],
     plugins: { 'flowx-app-jira': { allowToken: true } } })
   const { definitions } = host.host.ctx
   for (const id of ['daily', 'weekly']) definitions.setDisplayTitle(id, '项目进度')
@@ -1901,7 +1901,7 @@ test('workbench exports pending edits and opens a new workflow only after succes
 })
 
 test('import marks a foreign Agent project, explains a failed run and clears the warning on a local selection', async t => {
-  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const { root, workbench, domWindow } = mountWorkbench(t, host)
   const selected = JSON.stringify({ id: 'morning', graph: { nodes: [
     { id: 'greet', type: 'agent.call', title: '早安问候', config: { project: 'foreign', text: 'hello' } },
@@ -2960,7 +2960,7 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   writeSteps(workflowDir, 'receive', ['trigger.schedule', { cron: '0 9 * * *' }], ['weixin.receive'])
   writeSteps(workflowDir, 'other', ['delay', { durationMs: 5 }])
   const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-agent',
-    'flowx-app-weixin', 'flowx-node-weixin'] })
+    'flowx-app-weixin'] })
   const store = connectionStore(host.dataDir)
   const { ctx } = host.host
   const sources = mockEventSource(t)
@@ -3011,7 +3011,7 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
 test('an Apps disconnect refreshes existing project cards and the sidebar without removing the node type', async t => {
   const workflowDir = makeTempDir('ui-project-binding-')
   writeSteps(workflowDir, 'projects', ['trigger.schedule', { cron: '0 9 29 2 *' }], ['tapd.projects'])
-  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tapd', 'flowx-node-tapd'] })
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tapd'] })
   const { ctx } = host.host
   const store = connectionStore(host.dataDir)
   const bind = () => {

@@ -230,7 +230,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 
 ## 系统节点一览
 
-系统节点由随发行版提供的独立插件实现（实现放 `packages/`，`plugins/flowx-*` 只是标准包装），注册时标记 `builtin: true`，和第三方节点走同一个 `ctx.nodes.register` 入口。每个系统节点有简短的 `description` 和可选的 `help`。属性面板只用统一的 `?` 帮助图标承载长说明，不内联大段文本。
+系统节点由通用节点插件或对应的产品插件实现（实现放 `packages/`，`plugins/flowx-*` 只是标准包装），注册时标记 `builtin: true`，和第三方节点走同一个 `ctx.nodes.register` 入口。每个系统节点有简短的 `description` 和可选的 `help`。属性面板只用统一的 `?` 帮助图标承载长说明，不内联大段文本。
 
 | 节点 | 插件 | 语义与边界 |
 |---|---|---|
@@ -240,14 +240,15 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 | `flow.loop` | `flowx-node-flow` | **按次数循环**的图形解释器控制节点（不写 step 事件）。用 `count` 指定次数，可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1）。`body` 路径回到本节点算一轮，`done` 走结束。body 内可用 `loop.index` / `loop.results`，结束后 `{{loopId.count}}` / `{{loopId.results}}` 可用。`maxIterations` 默认 1000（上限 100000），超限报 `GRAPH_CONFIG_ERROR`。不接受 `items`（会提示改用 `flow.foreach`）。 |
 | `flow.foreach` | `flowx-node-flow` | **按数组迭代**的图形解释器控制节点（不写 step 事件）。用 `items` 指定数组，可填 JSON 数组或 `{{node.path}}` 变量模板。对数组每个元素执行一次 `body` 路径，最后走 `done`。body 内可用 `loop.index` / `loop.item` / `loop.results`，结束后 `{{loopId.count}}` / `{{loopId.results}}` 可用。`maxIterations` 默认 1000（上限 100000）。不接受 `count`。 |
 | `delay` | `flowx-node-delay` | 输入与输出均为 `{ durationMs }`，取值为 0 到 2147483647 的整数。effect=`idempotent`。运行保持 `running`，异步定时器响应 `exec.signal`。恢复时按当前 callIndex 的首次 `step/started` 时间戳扣除已过时间，到期立即继续。已完成的调用重放时复用输出。 |
-| `jira.syncProjects`、`jira.syncIssues`、`jira.projects`、`jira.issues` | `flowx-node-jira` | 使用 `projects:jira` 同步或分页查询本地列表。同步完成后才返回，部分失败返回警告，全部失败则报错。effect=`idempotent`。 |
-| `tapd.syncProjects`、`tapd.syncIssues`、`tapd.projects`、`tapd.issues` | `flowx-node-tapd` | 使用 `projects:tapd` 同步和查询。按需求、任务、缺陷分别记录进度，扫码绑定只同步缺陷。effect=`idempotent`。 |
-| `tapd.list`、`tapd.get` | `flowx-node-tapd` | 在线分页和单项读取。扫码绑定从网页接口读取缺陷和可用流转。按项目、类别、编号校验归属。使用[流转规则](https://open.tapd.cn/document/api-doc/API文档/api_reference/workflow/get_workflow_all_transitions.html)筛选需求和缺陷的目标状态，任务按任务状态表处理。effect=`idempotent`。 |
-| `tapd.transition`、`tapd.comment`、`tapd.assign` | `flowx-node-tapd` | 扫码绑定使用网页接口写入缺陷，流转前检查权限与表单默认值。个人令牌通过 `ctx.tapd` 校验当前授权、事项和目标状态或[项目成员](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/get_workspace_users.html)，按类型更新[需求](https://open.tapd.cn/document/api-doc/API文档/api_reference/story/update_story.html)、[任务](https://open.tapd.cn/document/api-doc/API文档/api_reference/task/update_task.html)、[缺陷](https://open.tapd.cn/document/api-doc/API文档/api_reference/bug/update_bug.html)或[添加评论](https://open.tapd.cn/document/api-doc/API文档/api_reference/comment/add_comment.html)。effect=`external`，中断后先核实再决定补录或人工重试。 |
-| `agent.call` | `flowx-node-agent` | 以 new、resume 或 reuse 策略启动轮次并等待结果，返回本地会话 ID、轮次 ID、是否复用及回复。effect=`external`。 |
-| `agent.sessions` | `flowx-node-agent` | 查询任务键最近关联的 50 条会话及占用状态，effect=`idempotent`。 |
-| `jira.list`、`jira.get` | `flowx-node-jira` | 依赖 `nodes`、`jira` 和 `projects:jira`。分页读取事项或获取单项详情及可用流转。effect=`idempotent`。 |
-| `jira.transition`、`jira.comment`、`jira.assign` | `flowx-node-jira` | 通过 `ctx.jira` 写入，effect=`external`。写入前核对事项键和连接，流转匹配当前允许的唯一操作。中断后先核实再决定补录或人工重试。应用凭据不进入节点输入、输出或 journal。 |
+| `jira.syncProjects`、`jira.syncIssues`、`jira.projects`、`jira.issues` | `flowx-app-jira` | 使用 `projects:jira` 同步或分页查询本地列表。同步完成后才返回，部分失败返回警告，全部失败则报错。effect=`idempotent`。 |
+| `tapd.syncProjects`、`tapd.syncIssues`、`tapd.projects`、`tapd.issues` | `flowx-app-tapd` | 使用 `projects:tapd` 同步和查询。按需求、任务、缺陷分别记录进度，扫码绑定只同步缺陷。effect=`idempotent`。 |
+| `tapd.list`、`tapd.get` | `flowx-app-tapd` | 在线分页和单项读取。扫码绑定从网页接口读取缺陷和可用流转。按项目、类别、编号校验归属。使用[流转规则](https://open.tapd.cn/document/api-doc/API文档/api_reference/workflow/get_workflow_all_transitions.html)筛选需求和缺陷的目标状态，任务按任务状态表处理。effect=`idempotent`。 |
+| `tapd.transition`、`tapd.comment`、`tapd.assign` | `flowx-app-tapd` | 扫码绑定使用网页接口写入缺陷，流转前检查权限与表单默认值。个人令牌通过 `ctx.tapd` 校验当前授权、事项和目标状态或[项目成员](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/get_workspace_users.html)，按类型更新[需求](https://open.tapd.cn/document/api-doc/API文档/api_reference/story/update_story.html)、[任务](https://open.tapd.cn/document/api-doc/API文档/api_reference/task/update_task.html)、[缺陷](https://open.tapd.cn/document/api-doc/API文档/api_reference/bug/update_bug.html)或[添加评论](https://open.tapd.cn/document/api-doc/API文档/api_reference/comment/add_comment.html)。effect=`external`，中断后先核实再决定补录或人工重试。 |
+| `agent.call` | `flowx-agent` | 以 new、resume 或 reuse 策略启动轮次并等待结果，返回本地会话 ID、轮次 ID、是否复用及回复。effect=`external`。 |
+| `agent.sessions` | `flowx-agent` | 查询任务键最近关联的 50 条会话及占用状态，effect=`idempotent`。 |
+| `jira.list`、`jira.get` | `flowx-app-jira` | 分页读取事项或获取单项详情及可用流转。effect=`idempotent`。 |
+| `jira.transition`、`jira.comment`、`jira.assign` | `flowx-app-jira` | 通过 `ctx.jira` 写入，effect=`external`。写入前核对事项键和连接，流转匹配当前允许的唯一操作。中断后先核实再决定补录或人工重试。应用凭据不进入节点输入、输出或 journal。 |
+| `weixin.send`、`weixin.receive` | `flowx-app-weixin` | 通过已绑定的微信私聊收发文字和图片。发送为 `external`，收取为 `idempotent`，等待匹配消息后恢复。详见[微信工作流](apps.md)。 |
 | `human.confirm` | `flowx-node-human` | 输入 `{ question }`，调用 `exec.suspend({ question })` 挂起并等待外部 resume 提交 boolean，输出 boolean。effect=`external`。用于人工审批/确认后续流程。 |
 | `workflow.call` | `flowx-workflow-call` | 同步调用子工作流、确定性子 run id、崩溃重挂、父取消传播、跳过子流程触发器。 |
 

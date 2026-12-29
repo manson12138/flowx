@@ -112,7 +112,7 @@ export function storageSettings({ node, inner }, ctx, navigate, agent) {
     const expanded = new Map(Array.from(body.querySelectorAll('details[open]'), item =>
       [item.dataset.breakdown, item.querySelector('.fx-scroll').scrollTop]))
     const main = ctx.slots.describePlugin('ui-workbench')?.views.includes('main')
-    const installed = ctx.slots.describePlugin('ui-plugins')?.views.includes('plugins')
+    const installed = ctx.slots.describePlugin('flowx-plugins')?.views.includes('plugins')
     const browse = ctx.get('browseDirectory')
     const copy = action('复制路径', async () => {
       try {

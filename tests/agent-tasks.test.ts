@@ -25,7 +25,7 @@ test('navigation streams running project, private channel and workflow chats ind
   const workflowDir = makeTempDir()
   const provider = 'fixture'
   writeSteps(workflowDir, 'work', ['agent.call', { provider, text: 'private task' }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent'] })
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const { agents, workflows } = h.host.ctx
   const project = agents.channelProjects()[0].id
   const messagesDone = Promise.withResolvers<void>(), taskDone = Promise.withResolvers<void>()
@@ -99,7 +99,7 @@ test('Agent nodes without a project keep their own directories, sessions and que
   const input = { ...query, strategy: 'reuse' as const, text: 'Hello' }
   writeSteps(workflowDir, 'greet', ['agent.call', input])
   writeSteps(workflowDir, 'lookup', ['agent.sessions', { ...query, project: '  ' }])
-  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent']
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins, workflowDir })
   t.after(() => h.host.stop())
   const dirs: string[] = []
@@ -493,7 +493,7 @@ test('Issue worktrees require review, restore the original chat and undo only th
   writeSteps(workflowDir, 'repair', ['agent.call', {
     project: '{{input.project}}', issue: '{{input.issue}}', text: 'fix 19', provider: 'fixture', worktree: true,
   }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent'] })
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const { cwd, git, project, file } = await gitProject(h)
   const paths: string[] = []
   register(h, async (prompt, sink) => {

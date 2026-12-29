@@ -1,6 +1,0 @@
-{
-  "name": "ui-plugins",
-  "version": "0.1.0",
-  "description": "从本地或 Git 仓库安装插件，查看插件功能、依赖关系与工作流引用。",
-  "client": "./client.js"
-}

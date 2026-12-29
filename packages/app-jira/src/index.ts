@@ -1,8 +1,10 @@
+import { registerCatalogNodes } from '@flowx/projects/nodes'
 import { registerProjects } from '@flowx/projects'
 import { projects } from './projects.ts'
 import { jiraService, options, selectSite, workspaces } from './service.ts'
 import type { Context } from '@flowx/kernel'
 import { fetchProfile, invalidBinding, type Connector, type OAuthMethod } from '@flowx/apps'
+import { registerNodes } from './nodes.ts'
 
 export const inject = ['apps', 'server']
 
@@ -149,9 +151,13 @@ export function apply(ctx: Context, raw?: unknown) {
   // A configured issuer must not implicitly enable a user-selected token destination.
   const fallback = config.baseUrl === undefined && config.allowToken === undefined
   ctx.provide('jira', jiraService(ctx))
-  registerProjects(ctx, config.dataDir, {
+  const directory = registerProjects(ctx, config.dataDir, {
     ...jira,
     token: fallback ? { ...jira.token, onlyWithoutOAuth: true } : config.allowToken === true ? jira.token : undefined,
     oauth: { ...oauth, callbackPort: config.callbackPort ?? 18782 },
   }, { ...projects, options })
+  if (ctx.nodes) {
+    registerCatalogNodes(ctx, directory, true)
+    registerNodes(ctx)
+  }
 }

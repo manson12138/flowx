@@ -8,6 +8,23 @@ const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
 const enabled = [...BASE_ENABLED, 'flowx-apps']
 const names = ['syncProjects', 'syncIssues', 'projects', 'issues', 'list', 'get', 'comment', 'assign', 'transition']
 
+test('the distribution has one plugin per product, including nodes hidden until binding', async t => {
+  const h = await hostFor(t, { enabledPlugins: null })
+  const { plugins } = await (await h.url('/api/plugins')).json()
+  const products = {
+    'flowx-app-jira': names.map(name => 'jira.' + name),
+    'flowx-app-tapd': names.map(name => 'tapd.' + name),
+    'flowx-app-weixin': ['weixin.send', 'weixin.receive'],
+    'flowx-agent': ['agent.call', 'agent.sessions'],
+  }
+  const ids = plugins.map((p: { name: string }) => p.name)
+    .filter((name: string) => /^flowx-(?:app-|node-)?(?:jira|tapd|weixin|agent)$/.test(name))
+  assert.deepEqual(ids.sort(), Object.keys(products).sort())
+  for (const [id, types] of Object.entries(products)) {
+    assert.deepEqual(h.host.ctx.nodes.pluginTypes(id), new Set(types), id)
+  }
+})
+
 test('Apps alone owns no project endpoints, tables or workflow nodes', async t => {
   const h = await hostFor(t, { enabledPlugins: enabled })
   const { nodes } = await (await h.url('/api/nodes')).json()
@@ -20,12 +37,12 @@ test('Apps alone owns no project endpoints, tables or workflow nodes', async t =
 
 for (const id of ['jira', 'tapd']) {
   test(id + ' has a standalone palette with provider-specific inputs and no app selector', async t => {
-    const h = await hostFor(t, { enabledPlugins: [...enabled, 'flowx-app-' + id, 'flowx-node-' + id] })
+    const h = await hostFor(t, { enabledPlugins: [...enabled, 'flowx-app-' + id] })
     const { nodes } = await (await h.url('/api/nodes')).json()
     const owned = nodes.filter((n: { name: string }) => /^(apps|jira|tapd)\./.test(n.name))
     assert.deepEqual(owned.map((n: { name: string }) => n.name).sort(), names.map(name => id + '.' + name).sort())
     for (const node of owned) {
-      assert.equal(node.plugin, 'flowx-node-' + id)
+      assert.equal(node.plugin, 'flowx-app-' + id)
       assert.ok(node.builtin)
       assert.equal('app' in node.inputSchema.properties, false)
       assert.equal('site' in node.inputSchema.properties, id === 'jira')
@@ -45,7 +62,7 @@ test('TAPD selects workflow targets and project members, validates live writes, 
     ['tapd.transition', { ...target, transition: '{{step2.transitions.0.to}}' }],
     ['tapd.comment', { ...target, body: '{{step2.title}}' }],
     ['tapd.assign', { ...target, kind: 'bug', assignee: 'alex' }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...enabled, 'flowx-app-tapd', 'flowx-node-tapd'] })
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...enabled, 'flowx-app-tapd'] })
   const network = globalThis.fetch
   const writes: [string, Record<string, string>][] = []
   const ok = (data: unknown) => Response.json({ status: 1, data })

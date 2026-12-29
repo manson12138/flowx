@@ -279,19 +279,19 @@ test('browser imports share a revision and only resolve published plugin sources
 })
 
 test('client KV persists JSON by plugin, streams invalidations and keeps host keys private', async t => {
-  const options = { enabledPlugins: ['flowx-server', 'flowx-client-modules', 'ui-shell', 'ui-plugins'] }
+  const options = { enabledPlugins: ['flowx-server', 'flowx-client-modules', 'ui-shell', 'ui-projects'] }
   let h = await startExampleHost(options)
   const sse = await openSse(h.base + '/flowx/client-events')
   t.after(async () => { await sse.close(); await h.host.stop() })
   const fiber = h.host.ctx.plugin({
-    name: 'ui-plugins',
+    name: 'ui-projects',
     apply(ctx) {
       assert.throws(() => ctx.storage.set('secret', 'bad'), /during registration/)
     },
   })
   const storage = fiber.ctx.storage
   storage.set('secret', 'private')
-  const path = '/flowx/storage/ui-plugins'
+  const path = '/flowx/storage/ui-projects'
   const key = '?key=' + encodeURIComponent('a:&/城市')
   const value = { nested: [1, false, null, '</script>'] }
   assert.deepEqual(await (await h.url(path + '?key=secret')).json(), {})
@@ -302,7 +302,7 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   assert.equal((await h.url(path + '?key=', { method: 'DELETE' })).status, 400)
   assert.equal((await h.url(path + key, { method: 'PUT', body: {} })).status, 400)
   const event = await sse.waitForEvent(e => e.event === 'storage', 'storage invalidation')
-  assert.deepEqual(event.data, { plugin: 'ui-plugins', key: 'a:&/城市' })
+  assert.deepEqual(event.data, { plugin: 'ui-projects', key: 'a:&/城市' })
   const theme = '/flowx/storage/ui-shell?key=theme'
   await h.url(theme, { method: 'PUT', body: { value: 'dark' } })
   const change = await sse.waitForEvent(e => e.data.preferences?.theme === 'dark', 'theme change')
@@ -327,7 +327,7 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   assert.match(html, /"uiFont":"Inter"/)
   assert.match(html, /"codeFont":"Menlo"/)
   assert.deepEqual(await (await h.url(path + key)).json(), { value })
-  assert.equal(h.host.ctx.plugin({ name: 'ui-plugins', apply() {} }).ctx.storage.get('secret'), 'private')
+  assert.equal(h.host.ctx.plugin({ name: 'ui-projects', apply() {} }).ctx.storage.get('secret'), 'private')
   await h.url(path + key, { method: 'PUT', body: { value: null } })
   assert.deepEqual(await (await h.url(path + key)).json(), { value: null })
   await h.url(path + key, { method: 'DELETE' })

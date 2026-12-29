@@ -24,6 +24,11 @@ export interface AppIssue extends AppIssueSummary {
   description: string
 }
 
+export type IssueChange =
+  | { action: 'comment'; body: string }
+  | { action: 'transition'; transition: string }
+  | { action: 'assign'; assignee: string }
+
 export interface IssuePage {
   items: AppIssueSummary[]
   next?: string

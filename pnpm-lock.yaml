@@ -312,6 +312,9 @@ importers:
       '@flowx/projects':
         specifier: workspace:*
         version: link:../projects
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
 
   packages/app-tapd:
     dependencies:
@@ -324,6 +327,9 @@ importers:
       '@flowx/projects':
         specifier: workspace:*
         version: link:../projects
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
       '@flowx/server':
         specifier: workspace:*
         version: link:../server
@@ -336,9 +342,18 @@ importers:
       '@flowx/apps':
         specifier: workspace:*
         version: link:../apps
+      '@flowx/blobs':
+        specifier: workspace:*
+        version: link:../blobs
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
       '@flowx/server':
         specifier: workspace:*
         version: link:../server
@@ -455,18 +470,6 @@ importers:
         specifier: workspace:*
         version: link:../sqlite
 
-  packages/node-agent:
-    dependencies:
-      '@flowx/agent':
-        specifier: workspace:*
-        version: link:../agent
-      '@flowx/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@flowx/sdk':
-        specifier: workspace:*
-        version: link:../sdk
-
   packages/node-bash:
     dependencies:
       '@flowx/kernel':
@@ -503,59 +506,11 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
-  packages/node-jira:
-    dependencies:
-      '@flowx/app-jira':
-        specifier: workspace:*
-        version: link:../app-jira
-      '@flowx/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@flowx/projects':
-        specifier: workspace:*
-        version: link:../projects
-      '@flowx/sdk':
-        specifier: workspace:*
-        version: link:../sdk
-
   packages/node-js:
     dependencies:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@flowx/sdk':
-        specifier: workspace:*
-        version: link:../sdk
-
-  packages/node-tapd:
-    dependencies:
-      '@flowx/app-tapd':
-        specifier: workspace:*
-        version: link:../app-tapd
-      '@flowx/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@flowx/projects':
-        specifier: workspace:*
-        version: link:../projects
-      '@flowx/sdk':
-        specifier: workspace:*
-        version: link:../sdk
-
-  packages/node-weixin:
-    dependencies:
-      '@flowx/app-weixin':
-        specifier: workspace:*
-        version: link:../app-weixin
-      '@flowx/blobs':
-        specifier: workspace:*
-        version: link:../blobs
-      '@flowx/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@flowx/runtime':
-        specifier: workspace:*
-        version: link:../runtime
       '@flowx/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -766,12 +721,6 @@ importers:
         specifier: workspace:*
         version: link:../../packages/marketplace
 
-  plugins/flowx-node-agent:
-    dependencies:
-      '@flowx/node-agent':
-        specifier: workspace:*
-        version: link:../../packages/node-agent
-
   plugins/flowx-node-bash:
     dependencies:
       '@flowx/node-bash':
@@ -796,29 +745,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/node-human
 
-  plugins/flowx-node-jira:
-    dependencies:
-      '@flowx/node-jira':
-        specifier: workspace:*
-        version: link:../../packages/node-jira
-
   plugins/flowx-node-js:
     dependencies:
       '@flowx/node-js':
         specifier: workspace:*
         version: link:../../packages/node-js
-
-  plugins/flowx-node-tapd:
-    dependencies:
-      '@flowx/node-tapd':
-        specifier: workspace:*
-        version: link:../../packages/node-tapd
-
-  plugins/flowx-node-weixin:
-    dependencies:
-      '@flowx/node-weixin':
-        specifier: workspace:*
-        version: link:../../packages/node-weixin
 
   plugins/flowx-nodes:
     dependencies:

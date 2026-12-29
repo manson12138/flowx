@@ -9,7 +9,10 @@
     "@flowx/kernel": "workspace:*",
     "@flowx/server": "workspace:*",
     "@flowx/sqlite": "workspace:*",
-    "qrcode-generator": "2.0.4"
+    "qrcode-generator": "2.0.4",
+    "@flowx/blobs": "workspace:*",
+    "@flowx/runtime": "workspace:*",
+    "@flowx/sdk": "workspace:*"
   },
   "exports": {
     ".": "./src/index.ts"

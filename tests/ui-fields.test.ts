@@ -6,9 +6,9 @@ import { runSnapshot } from '../plugins/ui-workbench/client.modules/model/trace.
 import { installDom } from './dom.ts'
 import type { Context } from '@flowx/kernel'
 import type { WorkflowGraphNode } from '@flowx/sdk'
-import { apply as jira } from '../packages/node-jira/src/index.ts'
-import { apply as tapd } from '../packages/node-tapd/src/index.ts'
-import { apply as agent } from '../packages/node-agent/src/index.ts'
+import { registerNodes as jira } from '../packages/app-jira/src/nodes.ts'
+import { registerNodes as tapd } from '../packages/app-tapd/src/nodes.ts'
+import { registerNodes as agent } from '../packages/agent/src/nodes.ts'
 import { apply as js } from '../packages/node-js/src/index.ts'
 import type { AnyNodeDefinition } from '../packages/runtime/src/nodes.ts'
 // @ts-expect-error browser JS

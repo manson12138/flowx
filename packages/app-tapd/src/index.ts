@@ -2,11 +2,13 @@ import { webSession } from './session.ts'
 import { webProjects } from './web.ts'
 import { desktopBrowser, type OpenBrowser } from './browser.ts'
 import { options, tapdService } from './service.ts'
+import { registerCatalogNodes } from '@flowx/projects/nodes'
 import { registerProjects } from '@flowx/projects'
 import { profile } from './discovery.ts'
 import { projects } from './projects.ts'
 import type { Context } from '@flowx/kernel'
 import type { Connector } from '@flowx/apps'
+import { registerNodes } from './nodes.ts'
 
 export const inject = ['apps', 'server']
 
@@ -95,4 +97,8 @@ export function registerTapd(ctx: Context, raw: unknown, open?: OpenBrowser) {
   const directory = registerProjects(ctx, config.dataDir, connector, grant =>
     grant.method === 'qr' && web ? web.projects : api)
   ctx.provide('tapd', tapdService(ctx, directory, web))
+  if (ctx.nodes) {
+    registerCatalogNodes(ctx, directory)
+    registerNodes(ctx)
+  }
 }

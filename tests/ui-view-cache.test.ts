@@ -48,7 +48,7 @@ test('a window keeps four first-party pages plus the four most recently visited 
     throw new Error(url)
   })
   const kernel = await boot({ plugins: [
-    ...['ui-shell', 'ui-workbench', 'flowx-apps', 'flowx-agent', 'ui-plugins'].map(clientPlugin),
+    ...['ui-shell', 'ui-workbench', 'flowx-apps', 'flowx-agent', 'flowx-plugins'].map(clientPlugin),
     ...['one', 'two', 'three', 'four', 'five', 'six'].map(id => fixture(id)),
   ] })
   t.after(async () => { kernel.disposePlugins(); await sleep(25); restore() })
@@ -288,9 +288,9 @@ test('plugin details and search filter live view policies, including downgrades 
       ctx.slots.define('other')
       ctx.slots.register('other', () => 'other')
     }`) }
-  const plugins = [clientPlugin('ui-shell'), clientPlugin('ui-plugins'), shared,
+  const plugins = [clientPlugin('ui-shell'), clientPlugin('flowx-plugins'), shared,
     ...['alpha','beta','gamma','delta'].map(id => fixture(id, 'pinned'))]
-  const names = ['host-only', 'ui-plugins', 'mixed-views', ...plugins.slice(3).map(p => p.name)]
+  const names = ['host-only', 'flowx-plugins', 'mixed-views', ...plugins.slice(3).map(p => p.name)]
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     assert.equal(url, '/api/plugins')
     return Response.json({ plugins: names.map(name => ({ name, version: '1', source: 'system', enabled: true, active: true })) })
@@ -324,7 +324,7 @@ test('plugin details and search filter live view policies, including downgrades 
   assert.equal(document.querySelectorAll('.fx-plugin-views li').length, 3)
   assert.match(document.querySelector('[data-view-slot="other"]')!.textContent!, /不参与页面缓存/)
   choose('常驻')
-  assert.deepEqual(rows(), ['ui-plugins', 'fixture-alpha', 'fixture-beta', 'fixture-gamma'])
+  assert.deepEqual(rows(), ['flowx-plugins', 'fixture-alpha', 'fixture-beta', 'fixture-gamma'])
   choose('普通缓存（LRU）')
   assert.equal(filter.textContent, 'LRU')
   assert.deepEqual(rows(), ['mixed-views', 'fixture-delta'])

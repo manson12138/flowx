@@ -62,7 +62,7 @@ test('market submissions retain draft edits, require public confirmation and pre
     }
     return Response.json({})
   })
-  const kernel = await start(['flowx-marketplace', 'ui-plugins', 'ui-shell'])
+  const kernel = await start(['flowx-marketplace', 'flowx-plugins', 'ui-shell'])
   find('[data-nav=plugins]').click()
   await waitFor(() => find('[data-plugin-name=demo]'))
   find('[data-plugin-name=demo]').click()
@@ -171,7 +171,7 @@ test('only the owner sees the delisting action in My submissions and has to prev
     }
     return Response.json({})
   })
-  const kernel = await start(['flowx-marketplace', 'ui-plugins', 'ui-shell'])
+  const kernel = await start(['flowx-marketplace', 'flowx-plugins', 'ui-shell'])
   find('[data-nav=plugins]').click()
   await waitFor(() => button('我的投稿'))
   button('我的投稿').click()
@@ -267,7 +267,7 @@ test('review is private to the owner, keeps drafts during AI review and confirms
     if (url.endsWith('/merge')) { merged = true; writes.push('merge') }
     return Response.json({ ok: true })
   })
-  const kernel = await start(['flowx-marketplace', 'ui-plugins', 'ui-shell'])
+  const kernel = await start(['flowx-marketplace', 'flowx-plugins', 'ui-shell'])
   find('[data-nav=plugins]').click()
   await waitFor(() => button('我的投稿'))
   await waitFor(() => checks > 0)

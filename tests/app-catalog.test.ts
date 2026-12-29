@@ -167,7 +167,7 @@ test('TAPD workflow nodes wait for sync, query locally, keep kind identity and s
     ['tapd.issues', { project: '{{step3.project}}', type: '需求' }],
     ['tapd.get', { project: '{{step4.project}}', kind: '{{step4.items.0.kind}}', issue: '{{step4.items.0.id}}' }])
   writeSteps(workflowDir, 'local', ['tapd.issues', { project: '42', limit: 1 }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-tapd', 'flowx-app-tapd'] })
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tapd'] })
   const network = globalThis.fetch
   let calls = 0
   let offline = false

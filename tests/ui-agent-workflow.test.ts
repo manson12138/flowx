@@ -9,7 +9,7 @@ test('the node picker confirms full access, saves it once and clears it when cha
   const workflowDir = makeTempDir()
   writeSteps(workflowDir, 'daily', ['agent.call', { text: 'hello', mode: 'ask' }])
   const h = await hostFor(t, {
-    workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-shell', 'ui-workbench', 'flowx-agent', 'flowx-node-agent', 'flowx-agent-codex'],
+    workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-shell', 'ui-workbench', 'flowx-agent', 'flowx-agent-codex'],
   })
   const { agents, definitions } = h.host.ctx
   const project = agents.channelProjects()[0]

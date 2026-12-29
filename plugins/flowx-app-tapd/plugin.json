@@ -1,6 +1,6 @@
 {
   "name": "flowx-app-tapd",
   "version": "0.1.0",
-  "description": "TAPD 企业微信扫码与个人令牌连接",
+  "description": "TAPD 扫码与令牌连接、项目同步和事项工作流节点",
   "entry": "./src/index.ts"
 }

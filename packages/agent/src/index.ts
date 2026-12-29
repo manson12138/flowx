@@ -18,6 +18,7 @@ import { attachmentStore, filePrompt, type Attachment } from './attachments.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
 import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
+import { registerNodes } from './nodes.ts'
 export type * from './provider.ts'
 
 export const inject = ['server']
@@ -346,6 +347,7 @@ export function apply(ctx: Context, raw: unknown) {
       })
     },
   })
+  if (ctx.nodes) registerNodes(ctx)
   ctx.effect(() => {
     archive()
     attachments.recover()

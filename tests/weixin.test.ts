@@ -89,7 +89,7 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
     return Response.json({ ret: 0 })
   })
   async function start(dataDir?: string) {
-    const plugins = workflowDir ? [...BASE_ENABLED, ...enabledPlugins.slice(1), 'flowx-node-weixin', ...extraPlugins] : enabledPlugins
+    const plugins = workflowDir ? [...BASE_ENABLED, ...enabledPlugins.slice(1), ...extraPlugins] : enabledPlugins
     const h = await startExampleHost({ enabledPlugins: plugins, dataDir, workflowDir })
     h.host.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
       ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages',
@@ -163,7 +163,7 @@ test('Weixin exposes only send and receive while bound and never sends without a
   assert.deepEqual(await check(), [])
   const nodes = await catalog()
   assert.deepEqual(nodes.map((n: any) => n.name), ['weixin.send', 'weixin.receive'])
-  assert.ok(nodes.every((n: any) => n.builtin && n.plugin === 'flowx-node-weixin' && n.help))
+  assert.ok(nodes.every((n: any) => n.builtin && n.plugin === 'flowx-app-weixin' && n.help))
   assert.deepEqual(nodes[0].inputSchema.properties.messageType.enum, ['text', 'image'])
   assert.equal(nodes[0].effect, 'external')
   assert.equal(nodes[1].effect, 'idempotent')
@@ -694,7 +694,7 @@ test('Weixin workflow receipts during an approval leave the same request active 
 })
 
 test('a pending workflow approval reaches the bound Weixin owner after the first message and stays out of chat history', async t => {
-  const f = await fixture(t, makeTempDir(), ['flowx-node-agent'])
+  const f = await fixture(t, makeTempDir())
   const { chat } = await f.bind()
   const { definitions, workflows } = f.host.host.ctx
   definitions.saveGraph({ id: 'daily', nodes: [{ id: 'step', type: 'agent.call',

@@ -1992,7 +1992,7 @@ test('Codex preserves empty, structured and long results and excludes media data
 
 for (const mode of [undefined, 'full-access']) test('Codex saves, edits, enables and runs without prompting in ' + (mode ?? 'default mode'), async t => {
   const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
-    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const project = (await json(host)).projects[0].id
   const { chat } = await json(host, '/turns', { ...prompt, project, mode, confirmed: mode === 'full-access', text: 'manage workflow' })
   const result = await until(host, chat, s => s.requests.length || s.turns[0].status !== 'running')
@@ -2027,7 +2027,7 @@ test('automatic review still delivers Codex escalations and respects a refusal b
 
 test('Codex reads node parameters and waits for a single Flowx approval before saving a workflow', async t => {
   const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
-    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const project = (await json(host)).projects[0].id
   const { definitions } = host.host.ctx
   let chat
@@ -2237,7 +2237,7 @@ test('SQLite recent history follows waiting, resumed, interrupted and retried ru
 test('Agent workflow nodes associate tasks across runs, resume local chats and respect project boundaries', async t => {
   const workflowDir = makeTempDir('agent-nodes-')
   const config = options()
-  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent']
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex']
   const scope = { project: '{{input.project}}', taskKey: 'tapd:42:bug:{{input.id}}:fix' }
   const call = { ...scope, model: 'test', effort: 'high', text: '{{input.text}}' }
   writeSteps(workflowDir, 'find', ['agent.sessions', scope])
@@ -2251,7 +2251,7 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   t.after(() => h.host.stop())
   const meta = (await (await h.url('/api/nodes')).json()).nodes.filter((n: { name: string }) => n.name.startsWith('agent.'))
   assert.equal(meta.length, 2)
-  assert.ok(meta.every((n: any) => n.builtin && n.plugin === 'flowx-node-agent'))
+  assert.ok(meta.every((n: any) => n.builtin && n.plugin === 'flowx-agent'))
   assert.equal(meta.find((n: any) => n.name === 'agent.call').effect, 'external')
   const project = (await json(h)).projects[0].id
   const other = (await json(h, '/projects', { cwd: workflowDir })).id
@@ -2312,7 +2312,7 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
 test('Agent task reuse fails when busy, cancellation interrupts the matching workflow turn', async t => {
   const workflowDir = makeTempDir('agent-interrupt-')
   const config = options()
-  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent']
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex']
   writeSteps(workflowDir, 'wait', ['agent.call', { ...prompt, project: '{{input.project}}', strategy: 'reuse',
     taskKey: 'case', text: 'wait' }])
   const h = await hostFor(t, { ...config, enabledPlugins, workflowDir })
@@ -2425,7 +2425,7 @@ test('Codex isolates independent data directories and never resumes legacy share
 
 test('local Codex app checks access, never stores credentials and keeps Agent nodes available after disconnect', async t => {
   const config = options()
-  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps', 'flowx-node-agent']
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps']
   const workflowDir = makeTempDir('codex-app-')
   writeSteps(workflowDir, 'chat', ['agent.call', { ...prompt, project: '{{input.project}}', text: 'work' }])
   const timer: [string, Record<string, string>] = ['trigger.schedule', { cron: '0 9 29 2 *' }]

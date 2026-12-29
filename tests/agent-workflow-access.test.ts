@@ -4,7 +4,7 @@ import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
 import { agentJson as read, agentRequest as request, codexOptions } from './agent-helpers.ts'
 import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 
-const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent']
+const enabledPlugins = [...BASE_ENABLED, 'flowx-agent']
 const signal = () => AbortSignal.timeout(6000)
 
 test('one workflow grant survives repeated runs and restart, with Codex guards and no elevation of follow-ups', async t => {

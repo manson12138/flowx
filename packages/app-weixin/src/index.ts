@@ -7,6 +7,7 @@ import { openFlowxDatabase } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import { client, login, SessionExpired, type Grant, type Message } from './ilink.ts'
 import { loadImages, readImages } from './images.ts'
+import { registerNodes } from './nodes.ts'
 
 export const inject = ['apps', 'agents']
 
@@ -50,6 +51,7 @@ function incoming(msg: Message, fields: Grant['fields']) {
 }
 
 export function apply(ctx: Context, config: unknown) {
+  if (ctx.nodes && ctx.workflows) registerNodes(ctx)
   const db = openFlowxDatabase((config as { dataDir: string }).dataDir)
   db.exec(`CREATE TABLE IF NOT EXISTS weixin_receipts (
     chat TEXT NOT NULL, message TEXT NOT NULL, wait_id TEXT NOT NULL, PRIMARY KEY(chat, message)

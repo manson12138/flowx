@@ -1,7 +1,7 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
-import { createContext, createElement as h, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { createContext, createElement as h, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useCallback, useRef, useState } from 'react'
 
 export const PreviewContext = createContext(null)
 
@@ -26,25 +26,108 @@ export function api(path = '', data, signal) {
   })
 }
 
+// One submission per form. Lock synchronously, including a second submit before React renders.
+export function useAction() {
+  const pending = useRef(false)
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState()
+  async function execute(action) {
+    if (pending.current) return
+    pending.current = true
+    wait(true)
+    fail('')
+    try { await action() }
+    finally {
+      pending.current = false
+      wait(false)
+    }
+  }
+  // Inline editors display the error themselves and keep the draft open on failure.
+  const run = action => execute(action).catch(e => fail(e.message))
+  return { busy, error, fail, run, execute }
+}
+
 // Read-only endpoints also use POST for structured parameters. Keep the last
 // result while refreshing the same resource, never across chats or projects.
-export function useAgentRead(path, body, version) {
-  const [attempt, retry] = useReducer(n => n + 1, 0)
+export function useAgentRead(path, { body, version, visit } = {}) {
   const [result, set] = useState({})
+  const active = useRef()
+  const pending = useRef()
   const key = JSON.stringify([path, body])
+  const retry = useCallback(async () => {
+    if (active.current !== retry || typeof path !== 'string' || visit?.aborted) return
+    pending.current?.controller.abort()
+    const controller = new AbortController()
+    const request = pending.current = { key, controller, updates: new Map() }
+    set(old => ({ key, version, loading: true, data: old.key === key ? old.data : undefined }))
+    try {
+      let data = await api(path, body, controller.signal)
+      if (controller.signal.aborted) return
+      for (const apply of request.updates.values()) data = apply(data, false)
+      set({ key, version, data })
+    } catch (error) {
+      if (!controller.signal.aborted) set(old => ({ ...old, loading: false, error: error.message }))
+    } finally {
+      if (request === pending.current) pending.current = null
+    }
+  }, [key, version, visit])
   useEffect(() => {
-    if (!path) return
-    const request = new AbortController()
-    const { signal } = request
-    api(path, body, signal).then(data => {
-      if (!signal.aborted) set({ key, version, attempt, data })
-    }, error => {
-      if (!signal.aborted) set(old => ({ key, version, attempt, error: error.message, data: old.key === key ? old.data : undefined }))
-    })
-    return () => request.abort()
-  }, [key, version, attempt])
-  const current = result.key === key && result.version === version && result.attempt === attempt
-  return { data: result.key === key ? result.data : undefined, error: current ? result.error : '', retry, loading: !!path && !current }
+    active.current = retry
+    void retry()
+    const cancel = () => pending.current?.controller.abort()
+    visit?.addEventListener('abort', cancel)
+    return () => {
+      active.current = null
+      visit?.removeEventListener('abort', cancel)
+      cancel()
+    }
+  }, [retry])
+  // A snapshot may lag the stream. Replay only the last update per record over it.
+  function update(id, apply) {
+    if (pending.current?.key === key) pending.current.updates.set(id, apply)
+    set(old => old.key === key && old.data ? { ...old, data: apply(old.data, true) } : old)
+  }
+  const current = result.key === key && result.version === version
+  return {
+    data: result.key === key ? result.data : undefined, error: current && result.error, retry, update,
+    loading: typeof path === 'string' && (!current || result.loading),
+  }
+}
+
+// Keep one stream for the lifetime of the view, even as the selected chat or issue changes.
+export function useAgentEvents(refresh, onMessage, visit) {
+  const [offline, disconnect] = useState(false)
+  const sync = useEffectEvent(refresh)
+  const update = useEffectEvent(event => onMessage?.(event))
+  useEffect(() => {
+    if (visit?.aborted) return
+    let timer
+    const events = window.EventSource && new window.EventSource('/api/agent/events')
+    function poll() {
+      timer ??= setInterval(sync, 2500)
+      disconnect(!!events)
+    }
+    if (events) {
+      events.addEventListener('hello', event => {
+        clearInterval(timer)
+        timer = undefined
+        disconnect(false)
+        sync(event)
+      })
+      events.addEventListener('refresh', sync)
+      events.addEventListener('turn', update)
+      events.addEventListener('workflow-message', update)
+      events.onerror = poll
+    } else poll()
+    function stop() {
+      visit?.removeEventListener('abort', stop)
+      clearInterval(timer)
+      events?.close()
+    }
+    visit?.addEventListener('abort', stop)
+    return stop
+  }, [visit])
+  return offline
 }
 
 export function previewImage(chat, resource, fields, alt, index = 0) {

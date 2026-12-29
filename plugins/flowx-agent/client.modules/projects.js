@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
-import { ActionMenu, api, button, Dropdown, icon, Reveal, useAgentRead } from './ui.js'
+import { ActionMenu, api, button, Dropdown, icon, Reveal, useAction, useAgentRead } from './ui.js'
 
 export function scrollTitle(text) {
   return h('span', { 'data-scroll-title': '' }, h('bdi', null, text))
@@ -189,23 +189,18 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
 
 function Binding({ source, project, update, connect }) {
   const { data: rows = [], loading, error: readError } = useAgentRead('/sources/' + source.id)
-  const [error, fail] = useState()
-  const [busy, wait] = useState(false)
+  const { error, busy, run } = useAction()
   const binding = project.bindings[source.id]
   const [key, setKey] = useState(binding?.key || '')
   const [site, setSite] = useState(binding?.site || '')
   const message = error ?? readError
-  async function save(value) {
-    wait(true)
-    fail('')
-    try {
-      const result = await api('/projects/' + project.id + '/binding', { app: source.id, key: value, site })
-      update(result)
-      setKey(result.bindings[source.id]?.key ?? '')
-      setSite(result.bindings[source.id]?.site ?? '')
-    } catch (e) { fail(e.message) }
-    finally { wait(false) }
-  }
+  const save = value => run(async () => {
+    const result = await api('/projects/' + project.id + '/binding', { app: source.id, key: value, site })
+    const next = result.bindings[source.id]
+    update(result)
+    setKey(next?.key ?? '')
+    setSite(next?.site ?? '')
+  })
   return h('form', { onSubmit: e => { e.preventDefault(); save(key) } },
     h('div', { className: 'ag-line' }, h('strong', null, source.name),
       binding && h('span', null, binding.name + ' · ' + binding.key),
@@ -233,21 +228,10 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
   const [project, setProject] = useState(dialog.project)
   const [value, set] = useState(chat?.title ?? '')
   const [browsing, browse] = useState(false)
-  const [error, fail] = useState('')
-  const [busy, wait] = useState(false)
+  const { error, busy, run, fail } = useAction()
   const bindings = Object.keys(project?.bindings ?? {})
   const [source, setSource] = useState(bindings[0])
   const { data: archive, error: archiveError } = useAgentRead(type === 'archive' && '/archive')
-  async function restore(entry) {
-    wait(true)
-    try {
-      await api('/chats/' + entry.id + '/restore', {})
-      await update()
-      select(entry.project, entry)
-      close()
-    } catch (e) { fail(e.message) }
-    finally { wait(false) }
-  }
   useEffect(() => {
     const el = ref.current
     el.showModal()
@@ -263,28 +247,22 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
     project: ['项目设置'], rename: ['重命名会话', '会话标题', '保存'], archive: ['已归档对话'], channels: ['通讯会话历史'],
     issue: ['引用工作项', source === 'tapd' ? '缺陷 ID' : '工作项键，如 FLOW-123', '插入输入框'],
   }[type]
-  async function submit() {
-    wait(true)
-    fail('')
-    try {
-      if (type === 'issue') {
-        const issue = await api('/projects/' + project.id + '/issue', { app: source, id: value })
-        insert('[' + source + ' ' + issue.id + '] ' + issue.title + '\n' + issue.description + '\n')
-      } else if (type === 'add') {
-        const { id } = await api('/projects', { cwd: value })
-        await update()
-        select(id)
-      } else if (type === 'rename') {
-        await api('/chats/' + encodeURIComponent(chat.id) + '/edit', { title: value })
-        await update()
-      } else {
-        await api('/projects/' + project.id + '/hide', {})
-        await update()
-      }
-      close()
-    } catch (e) { fail(e.message) }
-    finally { wait(false) }
-  }
+  const submit = entry => run(async () => {
+    if (type === 'issue') {
+      const issue = await api('/projects/' + project.id + '/issue', { app: source, id: value })
+      insert('[' + source + ' ' + issue.id + '] ' + issue.title + '\n' + issue.description + '\n')
+    } else {
+      let added
+      if (type === 'add') added = await api('/projects', { cwd: value })
+      else if (type === 'archive') await api('/chats/' + encodeURIComponent(entry.id) + '/restore', {})
+      else if (type === 'rename') await api('/chats/' + encodeURIComponent(chat.id) + '/edit', { title: value })
+      else await api('/projects/' + project.id + '/hide', {})
+      await update()
+      if (added) select(added.id)
+      if (type === 'archive') select(entry.project, entry)
+    }
+    close()
+  })
   return h('dialog', { className: 'ag-dialog', ref, onCancel: close },
     h('header', null, labels[0], button('关闭', close, icon('close'))),
     type === 'channels' ? h('div', null,
@@ -295,14 +273,14 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
     : type === 'archive' ? h('div', null,
       archive?.length === 0 && h('p', null, '暂无已归档对话'),
       archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, workflowLink(shell, entry), scrollTitle(entry.title),
-        button('恢复', () => restore(entry), undefined, { disabled: busy }))))
+        button('恢复', () => submit(entry), undefined, { disabled: busy }))))
     : type === 'project' ? h('div', null, h('p', null, project.cwd),
       data.sources.map(s => h(Binding, { key: s.id, source: s, project,
         connect: shell.pages().includes('apps') ? () => shell.navigate('apps') : null,
         update: p => { setProject(p); update() },
       })),
       !data.sources.length && h('p', null, '启用 Apps 和项目连接插件后即可绑定。'),
-      h('footer', null, button('从列表移除', submit, undefined, { className: 'ag-danger', disabled: busy }),
+      h('footer', null, button('从列表移除', () => submit(), undefined, { className: 'ag-danger', disabled: busy }),
         button('完成', close, undefined, { className: 'ag-primary' })))
     : h('form', { onSubmit: e => { e.preventDefault(); submit() } },
       type === 'issue' && h(Dropdown, {

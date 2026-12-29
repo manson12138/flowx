@@ -1,7 +1,7 @@
 import { confirmModal } from '@flowx/client-modules/modal'
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, button, Dropdown, useAgentRead } from './ui.js'
+import { api, button, Dropdown, useAction, useAgentEvents, useAgentRead } from './ui.js'
 
 const css = `
 .ag-queue { flex:1; padding:clamp(20px,4vw,50px) 18px }
@@ -58,26 +58,18 @@ function taskLabel(task) {
 }
 
 function TaskRow({ task, shell, open, projectName }) {
-  const [busy, wait] = useState(false)
-  const [error, fail] = useState('')
+  const { busy, error, run } = useAction()
   const { issue, workspace: ws, undoOf, canUndo } = task
   const status = task.waiting ? 'waiting' : task.status
   async function act(action, owner) {
-    if (busy) return
     if (action === 'undo' && !await confirmModal(owner, {
       title: 'Agent 撤回', action: '发起撤回', danger: true,
       message: '让 Agent 从 ' + ws.branch.slice(11) + ' 最新提交创建独立 worktree，撤回 ' +
         ws.merged.slice(0, 10) + ' 的修复？你可以在会话中审查并决定是否合并。',
     })) return
-    wait(true)
-    fail('')
-    try {
-      if (action === 'stop') return await api('/chats/' + task.chat + '/interrupt', { turn: task.turn })
-      if (open && action === 'open') return open(task)
-      const target = await api('/tasks/' + task.turn + '/' + action, {})
-      shell.navigate('agent', target)
-    } catch (e) { fail(e.message) }
-    finally { wait(false) }
+    if (open && action === 'open') return open(task)
+    if (action === 'stop') return run(() => api('/chats/' + task.chat + '/interrupt', { turn: task.turn }))
+    return run(async () => shell.navigate('agent', await api('/tasks/' + task.turn + '/' + action, {})))
   }
   return h('section', { className: 'ag-task' },
     h('div', { className: 'ag-task-line' },
@@ -122,14 +114,8 @@ export function Queue({ data, shell, open }) {
 }
 
 function IssueTasks({ issue, shell }) {
-  const { data: tasks, error, retry } = useAgentRead('/tasks/issue', issue)
-  useEffect(() => {
-    if (!window.EventSource) return
-    const events = new window.EventSource('/api/agent/events')
-    events.addEventListener('hello', retry)
-    events.addEventListener('refresh', retry)
-    return () => events.close()
-  }, [retry])
+  const { data: tasks, error, retry } = useAgentRead('/tasks/issue', { body: issue })
+  useAgentEvents(retry)
   return h('div', null, h('style', null, css),
     error ? h('p', { role: 'alert' }, error) : !tasks ? h('p', null, '正在读取任务…') :
       !tasks.length ? h('p', null, '此事项暂未关联 Agent 任务。') :

@@ -1,6 +1,6 @@
-import { createElement as h, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { api, button, icon, Menu, useAgentRead } from './ui.js'
+import { api, button, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
 import { Sidebar, Dialog, scrollTitle } from './projects.js'
 import { Queue } from './tasks.js'
 import { Messages } from './messages.js'
@@ -10,8 +10,7 @@ import { uploadFiles } from './files.js'
 
 const empty = { projects: [], providers: [], chats: [], channels: [], sources: [] }
 
-function merge(history, change, live = false) {
-  if (!change || history?.id !== change.turn.chat) return history
+function mergeTurn(history, change, live) {
   const index = history.turns.findLastIndex(turn => turn.id === change.turn.id)
   if (index < 0) return history
   const turns = history.turns.slice()
@@ -19,104 +18,39 @@ function merge(history, change, live = false) {
   return { ...history, turns, requests: change.requests }
 }
 
-function mergeWorkflow(history, messages) {
-  if (!messages?.length) return history
+function mergeWorkflow(history, message) {
   const rows = new Map(history.workflowMessages?.map(m => [m.id, m]))
-  for (const message of messages) rows.set(message.id, message)
+  rows.set(message.id, message)
   return { ...history, workflowMessages: [...rows.values()] }
 }
 
-// The stream belongs to the page. Changing chats replaces only the pending
-// history request, keeping the project list and reconnect timer alive.
-function useChatStream(id, refresh, fail, visit) {
-  const [history, setHistory] = useState(null)
-  const [revision, reload] = useReducer(n => n + 1, 0)
-  const [offline, disconnect] = useState(false)
-  const pending = useRef()
-  const snapshot = useEffectEvent(async () => {
-    if (!id || visit.aborted) return
-    pending.current?.controller.abort()
-    const controller = new AbortController()
-    const request = pending.current = { id, controller, workflowMessages: [] }
-    try {
-      const result = await api('/chats/' + encodeURIComponent(id), undefined, controller.signal)
-      if (!controller.signal.aborted) setHistory(mergeWorkflow(merge({ ...result, id }, request.latest), request.workflowMessages))
-    } catch (e) {
-      if (!controller.signal.aborted) fail(e.message)
-    } finally {
-      if (pending.current === request) pending.current = null
-    }
-  })
-  const sync = useEffectEvent(event => {
+function useChatStream(id, refresh, visit) {
+  const { data, retry, error, update, loading } = useAgentRead(id && '/chats/' + encodeURIComponent(id), { visit })
+  const offline = useAgentEvents(event => {
     refresh()
-    if (!event && pending.current) return
-    if (!event || event.type === 'hello' || JSON.parse(event.data).started === id) snapshot()
-  })
-  // A snapshot already in flight must include newer stream events when it lands.
-  const update = useEffectEvent(event => {
+    if (!event ? !loading : event.type === 'hello' || JSON.parse(event.data).started === id) retry()
+  }, event => {
     const change = JSON.parse(event.data)
-    const turn = event.type === 'turn'
-    if ((turn ? change.turn.chat : change.chat) !== id) return
-    const request = pending.current
-    if (request?.id === id && !request.controller.signal.aborted) {
-      if (turn) request.latest = change
-      else request.workflowMessages.push(change)
+    if (event.type === 'turn') {
+      if (change.turn.chat === id) update(change.turn.id, (history, live) => mergeTurn(history, change, live))
+    } else if (change.chat === id) {
+      update(change.id, history => mergeWorkflow(history, change))
     }
-    setHistory(old => {
-      if (old?.id !== id) return old
-      return turn ? merge(old, change, true) : mergeWorkflow(old, [change])
-    })
-  })
-  useEffect(() => {
-    snapshot()
-    return () => pending.current?.controller.abort()
-  }, [id, visit, revision])
-  useEffect(() => {
-    if (visit.aborted) return
-    refresh()
-    let timer
-    const events = window.EventSource && new window.EventSource('/api/agent/events')
-    function poll() {
-      timer ??= setInterval(sync, 2500)
-      disconnect(!!events)
-    }
-    if (events) {
-      events.addEventListener('hello', event => {
-        clearInterval(timer)
-        timer = undefined
-        disconnect(false)
-        sync(event)
-      })
-      events.addEventListener('refresh', sync)
-      events.addEventListener('turn', update)
-      events.addEventListener('workflow-message', update)
-      events.onerror = poll
-    } else poll()
-    function stop() {
-      visit.removeEventListener('abort', stop)
-      pending.current?.controller.abort()
-      clearInterval(timer)
-      if (events) events.close()
-    }
-    visit.addEventListener('abort', stop)
-    return stop
-  }, [visit])
-  return { history, offline, reload }
+  }, visit)
+  return { history: data, offline, reload: retry, error }
 }
 
 export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePicker, cardView, visit }) {
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
-  const [data, setData] = useState(empty)
+  const { data = empty, error: listError, retry: refresh } = useAgentRead('', { visit })
   const selection = state.selection || {}
   const [dialog, open] = useState(null)
-  const [busy, wait] = useState(false)
+  const { busy, error, fail, run, execute } = useAction()
   const [branching, setBranching] = useState(null)
   const [upload, setUpload] = useState(null)
-  const [error, fail] = useState('')
   const [, edit] = useState(0)
   const input = useRef(null)
   const main = useRef(null)
-  const version = useRef(0)
   const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
   const disconnected = chat?.connected === false
   const channelId = chat?.channel && chat.id
@@ -135,8 +69,10 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   // A provider may withdraw a mode. Never replace an existing choice with broader permissions.
   const mode = provider && (provider.modes.find(m => m.id === selectedMode)
     ?? (selectedMode ? { name: '选择权限' } : provider.modes[0]))
-  const { history, offline, reload } = useChatStream(chat?.id, refresh, fail, visit)
-  const turns = chat && history?.id === chat.id ? history.turns : []
+  const { history, offline, reload, error: historyError } = useChatStream(chat?.id, refresh, visit)
+  const readError = listError || historyError
+  useEffect(() => { if (readError) fail(readError) }, [readError])
+  const turns = history?.turns ?? []
   const latest = turns.at(-1)
   const running = ['queued', 'running'].includes(latest?.status)
   const steerable = running && latest.steerable
@@ -163,82 +99,60 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       input.current?.focus()
     }
   }
-  async function refresh() {
-    const rev = ++version.current
-    try {
-      const result = await api()
-      if (rev === version.current) setData(result)
-    } catch (e) { if (rev === version.current) fail(e.message) }
-  }
   async function updateChat(chat, action, fields) {
-    try {
-      await api('/chats/' + encodeURIComponent(chat.id) + '/' + action, fields)
-      await refresh()
-    } catch (e) { fail(e.message) }
+    try { await api('/chats/' + encodeURIComponent(chat.id) + '/' + action, fields) }
+    catch (e) { fail(e.message) }
+    finally { await refresh() }
   }
-  async function changeChannelMode({ mode, confirmed }) {
-    if (busy || mode === chat.mode) return
-    wait(true)
-    fail('')
-    try {
-      await api('/chats/' + encodeURIComponent(chat.id) + '/mode', { mode, previous: chat.mode, confirmed })
-    } catch (e) { fail(e.message) }
-    finally { await refresh(); wait(false) }
+  function changeChannelMode({ mode, confirmed }) {
+    if (mode !== chat.mode) return run(() => updateChat(chat, 'mode', { mode, previous: chat.mode, confirmed }))
   }
 
   const query = channelId ? '?channel=' + encodeURIComponent(channelId)
     : modelProject ? '?project=' + encodeURIComponent(modelProject) : ''
   const modelsPath = provider && !queue && !disconnected && '/models/' + provider.id + query
-  const { data: models = [], loading, error: loadError, retry } = useAgentRead(modelsPath)
+  const { data: models = [], loading, error: loadError, retry } = useAgentRead(modelsPath, { visit })
   const modelError = loadError || (modelsPath && !loading && !models.length && '没有可用模型')
 
-  async function submit(payload, question) {
-    if (busy) return
+  const submit = (payload, question) => run(async () => {
     if (!steerable && !mode?.id) return fail('请在输入框下方重新选择权限模式')
     const initial = state.selection
     const controller = payload.files?.some(ref => !ref.path) ? new AbortController() : null
-    wait(true)
-    fail('')
-    try {
+    let files
+    if (payload.files?.length) {
       if (controller) setUpload({ key, controller })
-      const files = payload.files?.length ? await uploadFiles(payload.files, controller?.signal) : undefined
-      if (controller) {
-        if (controller.signal.aborted) return
-        setUpload(null)
-      }
-      const result = steerable
-        ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, answers: payload.answers,
-          images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
-        : await api('/turns', { ...payload, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
-          ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
-      if (state.drafts.get(key) === draft) {
-        if (steerable) {
-          if (!question) change({ text: '', images: [], files: [] })
-        } else if (question) change({ mode: undefined, confirmed: undefined })
-        else state.drafts.delete(key)
-      }
-      if (steerable) return
-      await refresh()
-      if (state.selection === initial) select(project.id, { id: result.chat, provider: provider.id }, provider.id, initial?.section)
-    } catch (e) {
-      if (!controller?.signal.aborted) fail(e.message)
-    } finally { setUpload(null); wait(false) }
-  }
+      try { files = await uploadFiles(payload.files, controller?.signal) }
+      catch (e) { if (!controller?.signal.aborted) throw e }
+      finally { setUpload(null) }
+      if (controller?.signal.aborted) return
+    }
+    const result = steerable
+      ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, answers: payload.answers,
+        images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
+      : await api('/turns', { ...payload, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
+        ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
+    if (state.drafts.get(key) === draft) {
+      if (steerable) {
+        if (!question) change({ text: '', images: [], files: [] })
+      } else if (question) change({ mode: undefined, confirmed: undefined })
+      else state.drafts.delete(key)
+    }
+    if (steerable) return
+    await refresh()
+    if (!visit.aborted && state.selection === initial) select(project.id, { id: result.chat }, provider.id, initial?.section)
+  })
 
   const settings = project?.id && !project.self ? () => open({ type: 'project', project }) : null
   function suggest(text) {
     change({ text: text + (draft.text || '') })
     input.current?.focus()
   }
-  async function editMessage(fields) {
-    wait(true)
-    try {
-      await api('/chats/' + chat.id + '/edit-message', fields)
-      reload()
-      await refresh()
-    } finally { wait(false) }
-  }
-  const canBranch = provider && history?.id === chat?.id && history?.canBranch && !chat.channel
+  const editMessage = fields => execute(async () => {
+    await api('/chats/' + chat.id + '/edit-message', fields)
+    reload()
+    await refresh()
+  })
+  const canBranch = provider && history?.canBranch && !chat.channel
   const branchDisabled = running || chat?.running || busy || !!branching
   const actions = useMemo(() => ({
     visit, fail, pending: branching, branchDisabled,
@@ -270,7 +184,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       editMessage: provider?.canEditMessages && !chat.channel && !chat.running && !busy ? editMessage : undefined,
-      workflowMessages: history?.id === chat.id ? history.workflowMessages : undefined,
+      workflowMessages: history?.workflowMessages,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
         change({ text })
         input.current?.focus()
@@ -304,7 +218,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       settings, select, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); select(project.id, null, id) },
       greeting: !chat && festival?.greeting,
-      busy: busy || (chat?.running && !steerable) || (chat && history?.id !== chat.id),
+      busy: busy || (chat?.running && !steerable) || (chat && !history),
       running, steerable, submit, stop, fail, chat, input, main }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell, FilePicker,
       insert: text => change({ text: (draft.text ? draft.text + '\n' : '') + text }) }))

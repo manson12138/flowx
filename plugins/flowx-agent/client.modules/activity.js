@@ -95,7 +95,7 @@ function ToolBlock({ label, text, children }) {
 function ToolPayload({ chat, turn, item, version, error }) {
   const Preview = useContext(PreviewContext)
   const { data, error: failed, retry, loading } = useAgentRead(
-    '/chats/' + encodeURIComponent(chat) + '/tool-details', { turn, item }, version)
+    '/chats/' + encodeURIComponent(chat) + '/tool-details', { body: { turn, item }, version })
   const loaded = useMemo(() => data && {
     args: pretty(data.arguments), result: pretty(data.result), omitted: data.omittedImages,
     images: previewImages(chat, 'tool-image', { turn, item }, '工具截图', data.imageCount),

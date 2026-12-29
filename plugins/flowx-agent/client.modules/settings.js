@@ -1,31 +1,20 @@
-import { createElement as h, useEffect, useState } from 'react'
-import { api } from './ui.js'
+import { createElement as h, useState } from 'react'
+import { api, useAction, useAgentRead } from './ui.js'
 import { Dialog } from './projects.js'
 
 export function AgentSettings({ shell, css, FilePicker }) {
-  const [data, setData] = useState()
+  const { data, error: readError, retry: refresh } = useAgentRead('')
+  const { busy, error, run } = useAction()
   const [dialog, open] = useState(null)
-  const [values, set] = useState()
-  const [busy, wait] = useState(false)
-  const [error, fail] = useState('')
+  const [draft, set] = useState()
   const [saved, save] = useState(false)
-  async function refresh() {
-    const result = await api()
-    setData(result)
-    return result
-  }
-  useEffect(() => {
-    refresh().then(result => set(result.settings)).catch(e => fail(e.message))
-  }, [])
-  async function submit(e) {
+  const values = draft ?? data?.settings
+  function submit(e) {
     e.preventDefault()
-    wait(true)
-    fail('')
-    try {
+    return run(async () => {
       set(await api('/settings', { archiveDays: Number(values.archiveDays), concurrency: Number(values.concurrency) }))
       save(true)
-    } catch (e) { fail(e.message) }
-    finally { wait(false) }
+    })
   }
   function setting(key, label, hint, min, max) {
     return h('label', { className: 'fx-pref-row' },
@@ -55,5 +44,5 @@ export function AgentSettings({ shell, css, FilePicker }) {
     dialog && h('div', { className: 'fx-agent', style: { height: 0 } }, h('style', null, css),
       h(Dialog, { dialog, data, shell, FilePicker, update: refresh, close: () => open(null),
         select: (project, chat) => shell.navigate('agent', { project, chat: chat?.id }) })),
-    error && h('div', { className: 'fx-error', role: 'alert' }, error)))
+    (error || readError) && h('div', { className: 'fx-error', role: 'alert' }, error || readError)))
 }

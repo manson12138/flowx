@@ -14,7 +14,7 @@ interface Receipt {
 
 // Anchor receipts to the last started turn without manufacturing a user
 // message or changing the chat's current question.
-export function channelHistory(db: FlowxDatabase) {
+export function channelHistory(db: FlowxDatabase, touch: (chat: string, time: number) => void) {
   db.exec(`CREATE TABLE IF NOT EXISTS agent_channel_workflow_messages (
     id INTEGER PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_channels(chat),
     direction TEXT NOT NULL, message TEXT NOT NULL, after_turn TEXT REFERENCES agent_turns(id),
@@ -63,7 +63,7 @@ export function channelHistory(db: FlowxDatabase) {
       const row = db.prepare(`INSERT INTO ${table}(chat,direction,message,after_turn,created,data)
         VALUES (?,?,?,(SELECT id FROM agent_turns WHERE chat=? ORDER BY rowid DESC LIMIT 1),?,?)
         RETURNING ${columns}`).get(chat, direction, id, chat, now, JSON.stringify(data))!
-      db.prepare('UPDATE agent_chat_times SET last_message_at=? WHERE chat=?').run(now, chat)
+      touch(chat, now)
       db.prepare('UPDATE agent_chats SET updated=? WHERE id=?').run(now, chat)
       return view(row)
     })

@@ -48,8 +48,12 @@ async function models(rpc: Connection) {
   return available
 }
 
+type Generation = Pick<Prompt, 'cwd' | 'text' | 'effort'> & {
+  model: string
+  policy: 'marketplace-review' | 'chat-title' | 'activity-label'
+}
 type CodexInput = Omit<Prompt, 'mode' | 'policy'> & {
-  policy: Prompt['policy'] | 'marketplace-review' | 'chat-title' | 'activity-label'
+  policy: Prompt['policy'] | Generation['policy']
   supportsImages?: boolean
 }
 
@@ -69,17 +73,19 @@ const activityLabel = {
     required: ['summary', 'past'], additionalProperties: false },
 }
 
-async function generate(rpc: Connection, cwd: string, model: string, policy: 'chat-title' | 'activity-label', text: string,
-  signal: AbortSignal, ctx: Context, options: ChannelOptions) {
+// These background requests never inherit a conversation, tools or interactive approvals.
+async function generate(rpc: Connection, input: Generation, signal: AbortSignal, ctx: Context, options: ChannelOptions) {
+  const review = input.policy === 'marketplace-review'
+  if (!review) signal = AbortSignal.any([signal, AbortSignal.timeout(input.policy === 'chat-title' ? 30_000 : 6000)])
   let result = ''
-  await run(rpc, { cwd, model, text, images: [], policy }, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(policy === 'chat-title' ? 30_000 : 6000)]), session() {},
+  await run(rpc, { ...input, images: [] }, {
+    signal, session() {},
     item(item) {
-      if (item.type === 'message' && (!item.phase || item.phase === 'final_answer')) result = item.text
+      if (item.type === 'message' && (review || !item.phase || item.phase === 'final_answer')) result = item.text
     },
     async ask() { return { accept: false, answers: {} } },
   }, ctx, options)
-  return JSON.parse(result)
+  return result
 }
 
 async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Context, options: ChannelOptions) {
@@ -88,7 +94,8 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
   const approvals = new Map<string | number, AbortController>()
   const model = input.projectChat && input.model
   const { record, items, changes, labels } = transcript(sink, input.mcp, model
-    ? (text, signal) => generate(rpc, input.cwd, model, 'activity-label', text, signal, ctx, options) : undefined)
+    ? (text, signal) => generate(rpc, { cwd: input.cwd, model, policy: 'activity-label', text }, signal, ctx, options)
+      .then(JSON.parse) : undefined)
   let threadId: string | undefined
   let turnId: string | undefined
   let named = false
@@ -243,8 +250,9 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     queued.length = 0
     // Keep structured title generation off the user's turn.
     if (sink.chatTitle && !named && !signal.aborted) {
-      void generate(rpc, input.cwd, result.model, 'chat-title', sink.chatTitle.text, signal, ctx, options)
-        .then(result => sink.chatTitle?.suggest(result.title))
+      const title: Generation = { cwd: input.cwd, model: result.model, policy: 'chat-title', text: sink.chatTitle.text }
+      void generate(rpc, title, signal, ctx, options)
+        .then(text => sink.chatTitle?.suggest(JSON.parse(text).title))
         .catch(() => { /* Keep the local placeholder if naming fails. */ })
     }
     const end = await done.promise
@@ -389,13 +397,9 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.provide('marketplaceReviewAI', (text: string, signal: AbortSignal) => withCodex(async (rpc, models) => {
     const model = models.find(m => m.default) ?? models[0]
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'flowx-review-')))
-    let result = ''
     try {
-      await run(rpc, { cwd, text, images: [], policy: 'marketplace-review', model: model.id, effort: model.defaultEffort }, {
-        signal, session() {},
-        item(item) { if (item.type === 'message') result = item.text },
-        async ask() { return { accept: false, answers: {} } },
-      }, ctx, options)
+      const result = await generate(rpc, { cwd, text, policy: 'marketplace-review', model: model.id,
+        effort: model.defaultEffort }, signal, ctx, options)
       if (!result.trim()) throw new Error('Codex 没有返回审核建议')
       return result
     } finally {

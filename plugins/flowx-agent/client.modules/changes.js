@@ -50,7 +50,7 @@ const Diff = memo(function Diff({ preview, path }) {
 
 function Preview({ id, file, chat, turn, index, close }) {
   const ref = useRef(null)
-  const { data: preview, error } = useAgentRead('/chats/' + encodeURIComponent(chat) + '/file-preview', { turn, index })
+  const { data: preview, error } = useAgentRead('/chats/' + encodeURIComponent(chat) + '/file-preview', { body: { turn, index } })
   useLayoutEffect(() => {
     const panel = ref.current
     const row = panel.previousElementSibling

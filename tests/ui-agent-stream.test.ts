@@ -115,6 +115,33 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   assert.equal(feed.scrollTop, feed.scrollHeight)
 })
 
+test('Agent cancels superseded sidebar requests and discards their results after leaving the page', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const reads: RequestInit[] = []
+  const pending = Promise.withResolvers<Response>()
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url !== '/api/agent') throw Error(url)
+    reads.push(init)
+    if (reads.length === 3) return Response.json({ projects: [], chats: [], channels: [], providers: [] })
+    return pending.promise
+  })
+  const shell = (await mount(['ui-shell', 'flowx-agent'])).get('shell')
+  shell.navigate('agent')
+  await waitFor(() => reads.length === 1)
+  stream().emit('refresh', {})
+  await waitFor(() => reads.length === 2)
+  assert.equal(reads[0].signal?.aborted, true)
+  assert.equal(reads[1].signal?.aborted, false)
+  shell.navigate('main')
+  assert.equal(reads[1].signal?.aborted, true)
+  pending.reject(new Error('stale sidebar'))
+  shell.navigate('agent')
+  await waitFor(() => reads.length === 3)
+  assert.equal(reads[2].signal?.aborted, false)
+  assert.equal(document.body.textContent?.includes('stale sidebar'), false)
+})
+
 test('Agent releases superseded history reads on reconnect and page deactivation', async t => {
   const mount = setupClient(t, { unmountMs: 25 })
   const stream = windowStream(t)
@@ -141,4 +168,31 @@ test('Agent releases superseded history reads on reconnect and page deactivation
   shell.navigate('plugins')
   assert.equal(reads[1].signal?.aborted, true)
   pending.resolve(Response.json({ turns: [], requests: [] }))
+})
+
+test('late history keeps the last streamed revision of each turn, including the previous turn finishing', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const snapshot = Promise.withResolvers<Response>()
+  const turn = (id: string, text: string) => ({
+    id, chat: 'c', status: 'completed', input: { text: '问题' + id, images: [] },
+    items: [{ id: 'reply', type: 'message', phase: 'final_answer', text }],
+  })
+  let reading = false
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [{ id: 'p', name: '项目', bindings: {} }],
+      chats: [{ id: 'c', project: 'p', title: '消息', provider: 'fixture' }], channels: [], providers: [] })
+    if (url !== '/api/agent/chats/c') throw Error(url)
+    reading = true
+    return snapshot.promise
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: 'p', chat: 'c' })
+  await waitFor(() => reading)
+  for (const item of [turn('one', '首轮结束'), turn('two', '草稿'), turn('two', '次轮结束')]) {
+    stream().emit('turn', { turn: item, requests: [] })
+  }
+  snapshot.resolve(Response.json({ turns: [turn('one', '过期回复'), turn('two', '草稿')], requests: [] }))
+  await waitFor(() => document.body.textContent?.includes('次轮结束'))
+  assert.deepEqual(Array.from(document.querySelectorAll('.ag-md'), node => node.textContent), ['首轮结束', '次轮结束'])
 })

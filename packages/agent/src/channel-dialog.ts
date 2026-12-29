@@ -50,48 +50,42 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
   // Keep the private conversation and every workflow turn in separate slots.
   // Only the front slot can receive unquoted replies.
   const queue = new Map<string, ChannelPrompt>()
-  let current: ChannelPrompt | undefined
+  const front = () => queue.values().next().value
   let answers: string[] = []
-  let shownAt = 0
-  let messageIds: string[] = []
+  let receipt: { at: number; ids: string[] } | undefined
   let delivery: AbortController | undefined
   let switching = false
 
-  function hint(text: string) {
-    void send(text, signal).catch(() => {})
+  async function hint(text: string) {
+    try { await send(text, signal) } catch {}
   }
-  function show(prompt: ChannelPrompt) {
+  async function show(prompt: ChannelPrompt) {
     const controller = delivery = new AbortController()
-    shownAt = 0
-    messageIds = []
-    void send(describe(prompt, answers.length), AbortSignal.any([signal, controller.signal])).then(ids => {
-      if (controller.signal.aborted) return
-      messageIds = ids || []
-      shownAt = performance.timeOrigin + performance.now()
-    }).catch(() => {
+    const sending = AbortSignal.any([signal, controller.signal])
+    receipt = undefined
+    try {
+      const ids = await send(describe(prompt, answers.length), sending)
+      if (!sending.aborted) receipt = { ids: ids || [], at: performance.timeOrigin + performance.now() }
+    } catch {
       // A failed delivery stays actionable locally and must not block other turns.
-      if (controller.signal.aborted || signal.aborted) return
-      update(undefined, prompt.workflow ? prompt.turn : 'private')
-    })
+      if (!sending.aborted) update(undefined, prompt.workflow ? prompt.turn : 'private')
+    }
   }
   function update(next?: ChannelPrompt, slot = 'private') {
     if (signal.aborted) return
+    const current = front()
     if (next) queue.set(slot, next)
     else queue.delete(slot)
-    const prompt = queue.values().next().value
-    const same = current?.turn === prompt?.turn && current?.request.id === prompt?.request.id
-    current = prompt
-    if (same) return
+    const prompt = front()
+    if (current?.turn === prompt?.turn && current?.request.id === prompt?.request.id) return
     delivery?.abort()
     answers = []
-    shownAt = 0
-    messageIds = []
     switching = false
     if (prompt) show(prompt)
   }
 
   function respond(message: ChannelMessage, { queued, approvalOnly }: { queued?: boolean; approvalOnly?: boolean } = {}) {
-    const prompt = queued || message.loadImages ? undefined : current
+    const prompt = queued || message.loadImages ? undefined : front()
     const text = message.text.trim()
     if (!text || signal.aborted) return false
     const command = text === once || text === session || text === auto || text === reject
@@ -99,7 +93,8 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
     if (!command && !prompt?.request.questions?.length) return false
     // Only an explicit quote binds a second-precision Telegram timestamp
     // to this exact prompt. A delayed, unquoted reply must not grant it.
-    const wrongQuote = message.replyTo !== undefined && !messageIds.includes(message.replyTo)
+    const shownAt = receipt?.at ?? 0
+    const wrongQuote = message.replyTo !== undefined && !receipt?.ids.includes(message.replyTo)
     const coarseTime = message.createdAt !== undefined && message.createdAt % 1000 === 0
     const earliest = coarseTime && (!command || message.replyTo !== undefined)
       ? Math.floor(shownAt / 1000) * 1000 : Math.floor(shownAt)
@@ -114,27 +109,19 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
     const { request, turn, reply, autoReview } = prompt
     const { questions } = request
     message.onAccept?.()
-    const save = () => record(message.id, turn, request.id)
+    function acknowledge(note?: string) {
+      record(message.id, turn, request.id)
+      if (note) hint(note)
+      return true
+    }
     if (questions?.length) {
-      if (command) {
-        save()
-        hint('当前正在提问，请回复选项或答案。')
-        return true
-      }
-      if (questions.some(q => q.secret)) {
-        save()
-        hint('请在 Flowx 中回答私密问题。')
-        return true
-      }
+      if (command) return acknowledge('当前正在提问，请回复选项或答案。')
+      if (questions.some(q => q.secret)) return acknowledge('请在 Flowx 中回答私密问题。')
       const q = questions[answers.length]
       const answer = /^[1-9]\d*$/.test(text) ? q.options?.[Number(text) - 1] ?? text : text
-      if (answer.length > 8192) {
-        save()
-        hint('回答过长，请缩短到 8192 个字符以内。')
-        return true
-      }
+      if (answer.length > 8192) return acknowledge('回答过长，请缩短到 8192 个字符以内。')
       if (answers.length + 1 < questions.length) {
-        save()
+        acknowledge()
         answers.push(answer)
         show(prompt)
         return true
@@ -144,10 +131,11 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
         const result = answerMessage(questions, values)
         followup({ id: message.id, text: result.text }, result.responses)
       } else {
-        save()
-        shownAt = 0
+        acknowledge()
+        receipt = undefined
         void Promise.resolve(reply({ accept: true, answers: values })).catch(() => {
           hint('未能确认回答已送达，请核对对话后重试。')
+          const current = front()
           if (current?.request.id === request.id) {
             answers = []
             show(current)
@@ -156,16 +144,16 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
       }
       return true
     }
-    save()
+    acknowledge()
     if (text === reject) {
       reply!({ accept: false, answers: {} })
     } else if (text === auto && autoReview) {
       if (switching) return true
       switching = true
       void autoReview().then(() => {
-        hint((prompt.workflow ? '本次节点调用已切换到「帮我审批」。' : '已切换到「帮我审批」。') + (current?.request.id === request.id ? '当前请求仍需单独允许或拒绝。' : ''))
+        hint((prompt.workflow ? '本次节点调用已切换到「帮我审批」。' : '已切换到「帮我审批」。') + (front()?.request.id === request.id ? '当前请求仍需单独允许或拒绝。' : ''))
       }, () => hint('未能确认切换，当前请求仍需单独处理。')).finally(() => {
-        if (current?.request.id === request.id) switching = false
+        if (front()?.request.id === request.id) switching = false
       })
     } else if (text === once && request.once !== false || text === session && request.sessionHint) {
       reply!({ accept: true, scope: text === once ? 'once' : 'session', answers: {} })

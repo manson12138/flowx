@@ -18,6 +18,8 @@ interface Active {
   done: Promise<void>
   origin?: TaskOrigin
   launch(): void
+  approvalChat?: string
+  syncDialog(): void
   revokeChannelPermissions(): void
   turn: Turn
   controller: AbortController
@@ -39,7 +41,6 @@ export interface TurnOptions {
   message?: ChannelMessage
   direct?: boolean
   approvalChat?: string
-  workflowApproval?(turn: string, prompt?: ChannelPrompt): void
   dialog?: ReturnType<typeof channelDialog>
   progress?: ReturnType<typeof channelProgress>
 }
@@ -51,8 +52,11 @@ export function requests(job?: Active) {
 }
 
 export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType<typeof eventStream>,
-  blobs: () => BlobStore | undefined, activityChanged: () => void) {
+  blobs: () => BlobStore | undefined, activityChanged: () => void,
+  routeApproval: (chat: string, turn: string, prompt?: ChannelPrompt) => void) {
   const active = new Map<string, Active>()
+  // Private chats reserve their chat ID but never compete for a workflow slot.
+  const projects = new Map<string, Set<Active>>()
   // One job per chat. Queued jobs and direct deliveries don't run an Agent.
   const runningChats = new Set<string>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
@@ -62,20 +66,26 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     for (const [id, grant] of grants) if (!providerId || grant.provider === providerId) grants.delete(id)
     // Detach the whole batch before finish() can promote another job in it.
     const stopped = [...active.values()].filter(job => !providerId || job.entry.provider === providerId)
-    for (const job of stopped) active.delete(job.entry.id)
+    for (const job of stopped) detach(job)
     for (const job of stopped) {
       job.controller.abort()
       job.finish()
     }
   }
 
+  function detach(job: Active) {
+    const { id, project } = job.entry
+    active.delete(id)
+    const queue = projects.get(project)
+    if (queue?.delete(job) && !queue.size) projects.delete(project)
+  }
+
   // Jobs for one project are in FIFO order. A blocked job holds its place.
-  function dispatch(project: string, limit = store.tasks.settings().concurrency) {
+  function dispatch(queue: Set<Active>, limit = store.tasks.settings().concurrency) {
     let occupied = 0
     const issues = new Set<string>()
-    for (const job of active.values()) {
-      if (job.entry.project !== project || !job.origin) continue
-      const { issue, worktree } = job.origin
+    for (const job of queue) {
+      const { issue, worktree } = job.origin!
       const key = issue && issueKey(issue)
       if (occupied >= limit || (!worktree && occupied) || (key && issues.has(key))) break
       if (job.turn.status === 'queued') job.launch()
@@ -86,14 +96,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
   }
 
   function dispatchQueued(limit: number) {
-    const projects = new Set<string>()
-    for (const job of active.values()) if (job.turn.status === 'queued') projects.add(job.entry.project)
-    for (const project of projects) dispatch(project, limit)
+    for (const queue of projects.values()) dispatch(queue, limit)
   }
 
   function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; clearSession?: boolean },
     execute: (turn: Turn, sink: TurnSink) => Promise<void>) {
-    const { origin } = options
+    const { origin, approvalChat, dialog, progress } = options
+    const queue = origin && (projects.get(entry.project) ?? new Set<Active>())
     const done = Promise.withResolvers<void>()
     // Provider deltas replace an item by id without disturbing transcript order.
     const items = new Map<string, Item>()
@@ -115,32 +124,27 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     let sending = false
     let messageAt: number | undefined
     let autoReview: (() => Promise<void>) | undefined
-    let permissionsChanged = false
     // Session grants from an unattended job cannot authorize another run or a personal chat.
-    const keys = (!origin && grants.get(entry.id)?.keys) || new Set<string>()
+    let keys: Set<string> | undefined = (origin ? undefined : grants.get(entry.id)?.keys) ?? new Set()
     function syncDialog() {
-      const first = job.pending.values().next().value
-      if (origin && options.workflowApproval) {
-        // Never forward model questions, conversation content, or the final reply.
+      if (!dialog && !approvalChat) return
+      const first = running() ? job.pending.values().next().value : undefined
+      if (approvalChat && origin) {
+        // Workflow traffic exposes only the current approval, never questions or the conversation.
+        if (!first || first.request.questions) return routeApproval(approvalChat, turn.id)
         const workflow = safeText(origin.workflowTitle || origin.definitionId || '工作流').replace(/[\r\n]/g, ' ').slice(0, 100)
         const node = safeText(origin.nodeId || '步骤 ' + origin.callIndex).replace(/[\r\n]/g, ' ')
-        options.workflowApproval(turn.id, running() && first && !first.request.questions ? {
-          turn: turn.id, ...first, autoReview,
-          workflow: '工作流 · ' + workflow + ' · ' + node + ' · ' + origin.runId.slice(0, 8),
-        } : undefined)
+        return routeApproval(approvalChat, turn.id, { turn: turn.id, ...first, autoReview,
+          workflow: '工作流 · ' + workflow + ' · ' + node + ' · ' + origin.runId.slice(0, 8) })
       }
-      if (!options.dialog) return
-      options.progress?.waiting(!!job.pending.size || !!job.question)
-      if (first && running()) {
-        options.dialog.update({ turn: turn.id, ...first, autoReview: first.request.questions ? undefined : autoReview })
-        return
+      progress?.waiting(!!first || !!job.question)
+      if (first) return dialog?.update({ turn: turn.id, ...first, autoReview: first.request.questions ? undefined : autoReview })
+      const { question, steer } = job
+      if (question && ((steer && running()) || turn.status === 'completed')) {
+        return dialog?.update({ turn: turn.id, request: question,
+          reply: steer && (async answer => steer(answerMessage(question.questions, answer.answers))) })
       }
-      const request = job.question
-      if (request && ((job.steer && running()) || turn.status === 'completed')) {
-        const steer = job.steer
-        options.dialog.update({ turn: turn.id, request, reply: steer && (async answer =>
-          steer(answerMessage(request.questions, answer.answers))) })
-      } else options.dialog.update()
+      dialog?.update()
     }
     function flush(refresh = false, reloadInput = false) {
       clearTimeout(timer)
@@ -156,10 +160,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     }
     const job: Active = {
       replacing: options.recordPosition ? edit?.turn : undefined,
-      turn, controller, pending: new Map(), pendingDetails, entry, origin, done: done.promise,
+      turn, controller, approvalChat, syncDialog, pending: new Map(), pendingDetails, entry, origin, done: done.promise,
       revokeChannelPermissions() {
         // A switch back to the same mode must not revive an old approval.
-        permissionsChanged = true
+        keys = undefined
         autoReview = undefined
         for (const { request } of job.pending.values()) delete request.sessionHint
         flush(true)
@@ -174,13 +178,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           runningChats.add(entry.id)
           activityChanged()
         }
-        options.progress?.start(turn)
+        progress?.start(turn)
         void Promise.resolve().then(() => execute(turn, sink))
           .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
       },
       finish(error) {
         if (turn.status !== 'running' && turn.status !== 'queued') return
-        options.progress?.stop()
+        progress?.stop()
         if (changes?.length) turn.changes = changes.map(({ path, added, removed }) => ({ path, added, removed }))
         turn.status = signal.aborted ? 'interrupted' : error ? 'failed' : 'completed'
         const transcript = turn.items
@@ -191,36 +195,37 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (turn.status === 'failed') turn.error = error
         job.steer = undefined
         const last = transcript.findLast(i => i.type === 'user' || i.type === 'message')
-        if (!options.dialog || turn.status !== 'completed' || last?.id !== job.question?.itemId) job.question = undefined
+        if (!dialog || turn.status !== 'completed' || last?.id !== job.question?.itemId) job.question = undefined
         turn.steerable = false
         turn.steerImages = false
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
-        active.delete(entry.id)
+        detach(job)
         if (runningChats.delete(entry.id)) activityChanged()
         flush(true, !!job.replacing)
         done.resolve()
-        if (origin && active.size) dispatch(entry.project)
+        if (queue?.size) dispatch(queue)
       },
     }
     signal.addEventListener('abort', () => {
-      options.progress?.stop()
-      options.dialog?.update()
-      options.workflowApproval?.(turn.id)
+      progress?.stop()
+      syncDialog()
       if (turn.status === 'queued') job.finish()
     }, { once: true })
     const sink: TurnSink = {
       signal,
       setAutoReview(enable) {
         const { autoMode } = options
-        if ((!options.dialog && !options.workflowApproval) || !running() || permissionsChanged || !autoMode ||
+        if ((!dialog && !approvalChat) || !running() || !keys || !autoMode ||
             options.policy === 'auto' || options.policy === 'full-access') return
         autoReview = async () => {
-          if (permissionsChanged || !running()) throw new Error('权限已变化')
+          if (!keys || !running()) throw new Error('权限已变化')
           await enable()
-          if (!running() || permissionsChanged) throw new Error('轮次或权限已变化')
+          if (!running() || !keys) throw new Error('轮次或权限已变化')
           // The reviewer changed live. Keep this turn's original sandbox and discovery scope.
-          if (!origin) store.channelMode(entry.id, autoMode)
-          if (!origin) grants.delete(entry.id)
+          if (!origin) {
+            store.channelMode(entry.id, autoMode)
+            grants.delete(entry.id)
+          }
           job.revokeChannelPermissions()
         }
       },
@@ -295,9 +300,9 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         }
         items.set(item.id, item)
         if (item.type === 'message' && item.phase === 'commentary' && item.status === 'completed' &&
-            previous?.status !== 'completed' && !item.questions?.length) options.progress?.commentary(item.text)
+            previous?.status !== 'completed' && !item.questions?.length) progress?.commentary(item.text)
         // A provider may replay the same question at completion, even after a reply.
-        if ((job.steer || options.dialog) && item.type === 'message' && item.questions?.length && !previous?.questions) {
+        if ((job.steer || dialog) && item.type === 'message' && item.questions?.length && !previous?.questions) {
           job.question = { id: randomUUID(), async: true, itemId: item.id, questions: item.questions,
             title: '需要你的回答', detail: '' }
           return flush(true)
@@ -307,34 +312,32 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (!sending && item.type === 'message' && item.text && !previous?.text) return flush()
         timer ??= setTimeout(flush, 80)
       },
-      ask({ session, command, toolInput, ...value }, requestSignal) {
+      async ask({ session, command, toolInput, ...value }, requestSignal) {
         const cancelled = AbortSignal.any([signal, requestSignal])
+        if (cancelled.aborted || !running()) return { accept: false, answers: {} }
         // Answer only the single operation. Never synthesize input, a reusable
         // grant or an approval that the provider does not support.
         if (options.policy === 'full-access' && !value.questions) {
-          const accept = running() && !cancelled.aborted && value.once !== false &&
+          const accept = value.once !== false &&
             (value.kind !== 'command' || !!command) && (command === undefined || !blockedCommand(command)) &&
             !blockedToolCommand(toolInput)
-          return Promise.resolve({ accept, answers: {} })
+          return { accept, answers: {} }
         }
-        return new Promise(resolve => {
+        const grant = keys && !value.questions && session?.key && session.hint ? session : undefined
+        if (grant && keys?.has(grant.key)) return { accept: true, scope: 'session', answers: {} }
+        return new Promise<Answer>(resolve => {
           const id = randomUUID()
-          const grant = !permissionsChanged && !value.questions && session?.key && session.hint ? session : undefined
           const decline = () => reply({ accept: false, answers: {} })
           function reply(answer: Answer) {
             cancelled.removeEventListener('abort', decline)
             if (job.pending.delete(id) && turn.status === 'running') {
-              if (grant && !permissionsChanged && answer.accept && answer.scope === 'session') {
+              if (grant && keys && answer.accept && answer.scope === 'session') {
                 keys.add(grant.key)
                 if (!origin) grants.set(entry.id, { provider: entry.provider, project: entry.project, keys })
               }
               flush(true)
             }
             resolve(answer)
-          }
-          if (cancelled.aborted || !running()) return decline()
-          if (grant && keys.has(grant.key)) {
-            return resolve({ accept: true, scope: 'session', answers: {} })
           }
           cancelled.addEventListener('abort', decline, { once: true })
           job.pending.set(id, { request: { ...value, id, sessionHint: origin && grant ? '仅本次节点调用，' + grant.hint : grant?.hint }, reply })
@@ -344,10 +347,12 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     }
 
     active.set(entry.id, job)
-    options.dialog?.update()
+    dialog?.update()
     send('refresh', { started: entry.id })
-    if (origin) dispatch(entry.project)
-    else job.launch()
+    if (queue) {
+      projects.set(entry.project, queue.add(job))
+      dispatch(queue)
+    } else job.launch()
     return job
   }
 

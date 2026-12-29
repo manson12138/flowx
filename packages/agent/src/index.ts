@@ -74,13 +74,9 @@ export function apply(ctx: Context, raw: unknown) {
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
   const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats } = turnQueue(
-    store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'))
+    store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'), routeApproval)
   const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
-  // Keep waiting workflow requests independent of the connector's lifetime.
-  const approvals = new Map<string, { chat: string; prompt: ChannelPrompt }>()
   function routeApproval(chat: string, turn: string, prompt?: ChannelPrompt) {
-    if (prompt) approvals.set(turn, { chat, prompt })
-    else approvals.delete(turn)
     const linked = channels.get(chat)
     if (!linked) return
     // A connector failure must not interrupt the local agent turn.
@@ -121,9 +117,9 @@ export function apply(ctx: Context, raw: unknown) {
     if (agent.history === 'messages') return !!entry.completed
     return !!entry.session && agent.canResume?.(entry.session) !== false
   }
-  function branchMode(entry: Chat, worktree: boolean) {
+  function branchMode(entry: Chat) {
     const agent = chatAgent(entry)
-    if (!entry.project || entry.channel || worktree || agent?.history !== 'messages') return
+    if (!entry.project || entry.channel || entry.worktreeTurn || agent?.history !== 'messages') return
     const { modes } = agent
     const selected = modes.find(mode => mode.id === entry.mode)
     // A confirmation or session grant belongs only to the original chat.
@@ -240,9 +236,7 @@ export function apply(ctx: Context, raw: unknown) {
         const text = !message.text && message.loadImages ? '[图片]' : message.text
         return continueChat(chat(id), text, [], { message, responses })
       }
-      const dialog = channelDialog((text, signal) => {
-        try { return channel.send(text, signal) } catch (error) { return Promise.reject(error) }
-      }, signal,
+      const dialog = channelDialog(channel.send.bind(channel), signal,
         (message, turn, request) => store.recordReply(id, message, turn, request), launch)
       function respond(message: ChannelMessage, options?: { queued?: boolean; approvalOnly?: boolean }) {
         signal.throwIfAborted()
@@ -257,7 +251,8 @@ export function apply(ctx: Context, raw: unknown) {
         send: (text, turn) => channel.send(text, AbortSignal.any([signal, turn])),
       })
       function refresh() {
-        for (const [turn, pending] of approvals) if (pending.chat === id) routeApproval(id, turn, pending.prompt)
+        // Rebuild this connector's queue from live turns. No second copy of an approval survives cancellation.
+        for (const job of active.values()) if (job.approvalChat === id) job.syncDialog()
         send('refresh')
       }
       refresh()
@@ -308,7 +303,7 @@ export function apply(ctx: Context, raw: unknown) {
         }
       }
       // Lookup and reservation are synchronous on this single host.
-      const { turn, done } = start({ ...input, chat: id }, {
+      const job = start({ ...input, chat: id }, {
         signal, approvalChat: input.approvalChat,
         origin: {
           nodeId: origin.nodeId, runId: origin.runId, callIndex: origin.callIndex, attempt: origin.attempt,
@@ -316,11 +311,12 @@ export function apply(ctx: Context, raw: unknown) {
           taskKey: input.taskKey, issue: input.issue, worktree: input.worktree,
         },
       })
-      await done
+      await job.done
       signal.throwIfAborted()
+      const { turn } = job
       if (turn.status !== 'completed') throw new Error(turn.error || 'Agent 轮次已中断')
       const text = turn.items.findLast(item => item.type === 'message')?.text ?? ''
-      return { chat: turn.chat, turn: turn.id, text, reused: !!id }
+      return { ...turnRef(job), text, reused: !!id }
     },
     register(value: AgentProvider) {
       const caller = ctx.kernel.applyingFiber('ctx.agents.register')
@@ -436,9 +432,9 @@ export function apply(ctx: Context, raw: unknown) {
       '只撤销这次修复的代码语义，保留之后的提交和其他功能。请检查原始差异和当前实现，运行相关测试并报告结果。',
       '原始差异请查看 git diff ' + ws.before + ' ' + ws.merged + '。',
     ].join('\n')
-    const { turn } = start({ project: task.project, provider: original.provider, model: original.model,
+    const job = start({ project: task.project, provider: original.provider, model: original.model,
       effort: original.effort, text }, { origin: { ...worktreeOrigin(task), undoOf: task.turn } })
-    return { chat: turn.chat, turn: turn.id, project: task.project }
+    return { ...turnRef(job), project: task.project }
   })
   function activity(id: string) {
     const job = active.get(id)
@@ -472,7 +468,7 @@ export function apply(ctx: Context, raw: unknown) {
     const id = req.query.get('channel')
     const projectId = req.query.get('project')
     const binding = id && channels.get(id)?.binding
-    if (id !== null && (!binding || chat(id).provider !== entry.provider.id)) invalid('请选择已连接的通讯会话')
+    if (id !== null && (!binding || chatAgent(chat(id)) !== entry.provider)) invalid('请选择已连接的通讯会话')
     if (id !== null && projectId !== null) invalid('不能同时选择项目和通讯会话')
     const cwd = projectId === null ? undefined : project(string(projectId)).cwd
     if (cwd) checkedDirectory(cwd)
@@ -611,7 +607,7 @@ export function apply(ctx: Context, raw: unknown) {
       const index = turns.findIndex(turn => turn.id === job.replacing)
       if (index >= 0) turns.splice(index, turns.length - index - 1)
     }
-    return { turns, requests: requests(job), canBranch: !!branchMode(entry, !!records[0]?.worktree),
+    return { turns, requests: requests(job), canBranch: !!branchMode(entry),
       workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
@@ -706,11 +702,10 @@ export function apply(ctx: Context, raw: unknown) {
     const dialog = deliver && !direct ? channel?.dialog : undefined
     const progress = deliver && !direct ? channelProgress(deliver) : undefined
     const autoMode = agent.modes.find(m => m.policy === 'auto' && !m.confirmation)?.id
-    const remote = origin && input.policy !== 'full-access' && options.approvalChat
     return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
       recordPosition: input.projectChat && agent.projectEdits,
       clearSession: !!origin && agent.projectSessions,
-      workflowApproval: remote ? (turn, prompt) => routeApproval(remote, turn, prompt) : undefined }, execute)
+      approvalChat: origin && input.policy !== 'full-access' ? options.approvalChat : undefined }, execute)
 
     async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
@@ -832,10 +827,10 @@ export function apply(ctx: Context, raw: unknown) {
     }
   }
 
-  function start(data: Record<string, unknown>, options: TurnOptions = {}) {
+  function start(data: Record<string, unknown>, options: TurnOptions,
+    existing = data.chat ? chat(string(data.chat)) : undefined) {
     let { origin } = options
     const { direct, message } = options
-    const existing = data.chat ? chat(string(data.chat)) : undefined
     if ((direct || message) && !existing?.channel) invalid('请选择已连接的通讯应用会话')
     if (existing) idle(existing.id)
     if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在 Apps 重新连接')
@@ -850,10 +845,9 @@ export function apply(ctx: Context, raw: unknown) {
     if (origin && existing && !canResume(existing)) {
       invalid('此会话没有可复用的独立 Agent 上下文，请新建会话')
     }
-    const previous = existing && !existing.channel ? store.tasks.latest(existing.id) : undefined
-    if (previous?.worktree) {
-      // Opening an archived repair must never silently switch writes to the original checkout.
-      if (!origin) origin = { ...worktreeOrigin(previous), followup: true }
+    if (existing?.worktreeTurn) {
+      // A manual follow-up must never silently switch writes to the original checkout.
+      if (!origin) origin = { ...worktreeOrigin(taskById(existing.worktreeTurn)), followup: true }
       else if (!origin.worktree) invalid('独立 worktree 会话续聊时需继续启用 worktree')
     }
     if (value && origin?.issue) checkBinding(value, origin.issue)
@@ -901,36 +895,37 @@ export function apply(ctx: Context, raw: unknown) {
   }
 
   function continueChat(entry: Chat, text: unknown, images: string[], options: TurnOptions) {
-    const { id, project, provider, mode, model, effort } = entry
-    return start({ chat: id, project, provider, mode, model, effort, text, images }, options)
+    return start({ ...entry, text, images }, options, entry)
   }
 
   post('/chats/:id/edit-message', (data, id) => {
     const entry = chat(id)
     idle(id)
     const agent = chatAgent(entry, true)
-    if (entry.channel || agent?.history !== 'messages' || store.tasks.latest(id)?.worktree) {
+    if (entry.channel || agent?.history !== 'messages' || entry.worktreeTurn) {
       invalid('此对话不支持编辑消息')
     }
     if (store.latestTurn(id) !== string(data.after)) throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查后重新发送')
     const target = string(data.turn)
     const { input: original, session } = store.editInput(id, target)
     const edit = { turn: target, session: agent.projectEdits && entry.session ? session ?? undefined : undefined }
-    return attachments.submit(original.files, files => {
-      const { turn } = continueChat(entry, data.text, original.images, { edit, files })
-      return { chat: id, turn: turn.id }
-    })
+    return attachments.submit(original.files, files =>
+      turnRef(continueChat(entry, data.text, original.images, { edit, files })))
   })
   post('/chats/:id/branch', (data, id) => {
     const entry = chat(id)
     idle(id)
-    const mode = branchMode(entry, !!store.tasks.latest(id)?.worktree)
+    const mode = branchMode(entry)
     if (!mode) invalid('当前对话不支持创建分支')
     project(entry.project)
     const branch = store.branch(entry, string(data.turn), mode)
     send('refresh')
     return { chat: branch, project: entry.project, provider: entry.provider }
   })
+
+  function turnRef({ turn }: { turn: Turn }) {
+    return { chat: turn.chat, turn: turn.id }
+  }
 
   post('/turns', data => {
     if (data.after !== undefined && store.latestTurn(string(data.chat)) !== string(data.after)) {
@@ -939,12 +934,8 @@ export function apply(ctx: Context, raw: unknown) {
     if (data.answers !== undefined) {
       if (!data.after || data.direct || data.text !== undefined || data.images || data.files) invalid('请单独提交提问面板的回答')
       const { text, responses } = answerMessage(store.finalQuestions(string(data.after)), data.answers)
-      const { turn } = start({ ...data, text }, { responses })
-      return { chat: turn.chat, turn: turn.id }
+      return turnRef(start({ ...data, text }, { responses }))
     }
-    return attachments.submit(data.files, files => {
-      const { turn } = start(data, { direct: data.direct === true, files })
-      return { chat: turn.chat, turn: turn.id }
-    })
+    return attachments.submit(data.files, files => turnRef(start(data, { direct: data.direct === true, files })))
   })
 }

@@ -766,6 +766,11 @@ test('A provider belongs to its registering plugin, including cancellation and s
     },
   })
   const original = register('original-provider')
+  const { agents } = host.host.ctx
+  const channel = agents.prepareChannel({ provider: 'another', name: '手机', title: '私聊', project })()
+  agents.attachChannel(channel, new AbortController().signal, { async send() {} })
+  const models = '/models/another?channel=' + channel
+  assert.equal((await api(host, models)).status, 200)
   const input = { provider: 'another', project, text: 'one' }
   const { chat } = await json(host, '/turns', input)
   original.dispose()
@@ -773,6 +778,7 @@ test('A provider belongs to its registering plugin, including cancellation and s
   assert.deepEqual((await json(host)).providers, [])
   assert.equal((await json(host, '/chats/' + chat)).turns[0].status, 'interrupted')
   register('different-provider')
+  assert.equal((await api(host, models)).status, 400)
   assert.equal((await api(host, '/turns', { ...input, chat })).status, 400)
 })
 
@@ -2335,6 +2341,20 @@ test('Agent task reuse fails when busy, cancellation interrupts the matching wor
   const { turns } = await json(h, '/chats/' + entry.chat)
   assert.equal(turns.length, 1)
   assert.equal(turns[0].status, 'interrupted')
+})
+
+test('a buffered Agent reply cannot backdate a newer workflow message in the same channel', () => {
+  const dir = makeTempDir('agent-receipts-')
+  const store = agentStore(dir, dir)
+  const entry = { id: 'peer', project: store.projects()[0].id, provider: 'test', owner: 'p', title: 'peer', mode: 'ask', updated: 100 }
+  store.createChannel(entry, 'demo')
+  const turn = { id: 't', chat: entry.id, status: 'running' as const, items: [] }
+  store.start(entry, turn, { text: 'hello', images: [] })
+  store.workflowMessages.record(entry.id, { id: 'notice', action: 'sent', runId: 'r', definitionId: 'w' })
+  const latest = store.chatSummary(entry.id).lastMessageAt
+  assert.ok(Number(latest) > 200)
+  store.save({ ...turn, items: [{ id: 'reply', type: 'message', text: 'buffered' }] }, 200)
+  assert.equal(store.chatSummary(entry.id).lastMessageAt, latest)
 })
 
 test('chat summaries track messages independently of activity, retries, archive and restore', async t => {

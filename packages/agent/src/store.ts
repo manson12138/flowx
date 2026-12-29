@@ -27,6 +27,7 @@ export interface Chat {
   title: string
   session?: string
   completed?: number
+  worktreeTurn?: string
   channel?: string
   model?: string
   effort?: string
@@ -167,8 +168,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   // can resume a personal chat, and a user can give any chat a custom title.
   db.exec(`
     CREATE TEMP VIEW IF NOT EXISTS agent_named_chats AS
-    SELECT c.id,c.project,c.provider,c.owner,c.session,c.model,c.effort,c.mode,c.updated,c.archived,
-      a.definition_id AS definitionId,w.run_id AS runId,
+    SELECT c.rowid AS position,c.id,c.project,c.provider,c.owner,c.session,c.model,c.effort,c.mode,c.updated,c.archived,
+      a.definition_id AS definitionId,w.run_id AS runId,channel.name AS channel,pins.rowid AS pinOrder,
+      EXISTS (SELECT 1 FROM agent_current_turns WHERE chat=c.id AND status='completed') AS completed,
       CASE WHEN c.title<>'' THEN c.title
         WHEN a.turn IS NOT NULL
         THEN coalesce(nullif(trim(a.workflow_title),''),a.definition_id,'工作流') || ' · ' ||
@@ -176,6 +178,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         ELSE '新聊天 · ' || strftime('%m-%d %H:%M:%S',times.started_at/1000,'unixepoch','localtime') END AS title
     FROM agent_chats c
     JOIN agent_chat_times times ON times.chat=c.id
+    LEFT JOIN agent_channels channel ON channel.chat=c.id
+    LEFT JOIN agent_chat_pins pins ON pins.chat=c.id
     LEFT JOIN agent_turns t ON t.rowid=(SELECT rowid FROM agent_turns WHERE chat=c.id ORDER BY rowid LIMIT 1)
     LEFT JOIN agent_tasks a ON a.turn=t.id
     LEFT JOIN agent_workflow_turns w ON w.turn=t.id
@@ -192,10 +196,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(selfCwd)
   // The empty key groups unbound chats for queueing and history. It is never a selectable directory.
   db.exec("INSERT OR IGNORE INTO agent_projects(id,cwd,name,bindings) VALUES ('','','未绑定项目','{}')")
-  const completed = `EXISTS (SELECT 1 FROM agent_current_turns WHERE chat=c.id AND status='completed') AS completed`
-  const channel = '(SELECT name FROM agent_channels WHERE chat=c.id) AS channel'
-  const messageTime = db.prepare(`INSERT INTO agent_chat_times(chat,last_message_at) VALUES (?,?)
-    ON CONFLICT(chat) DO UPDATE SET last_message_at=excluded.last_message_at`)
+  // Delayed turn writes and workflow receipts share the same message clock.
+  const messageTime = db.prepare(`UPDATE agent_chat_times SET last_message_at=?
+    WHERE chat=? AND (last_message_at IS NULL OR last_message_at<?)`)
+  function touch(chat: string, time: number) {
+    messageTime.run(time, chat, time)
+  }
   const saveTool = db.prepare(`INSERT INTO agent_tool_details(turn,item,arguments,result) VALUES (?,?,?,?)
     ON CONFLICT(turn,item) DO UPDATE SET arguments=coalesce(excluded.arguments,arguments), result=coalesce(excluded.result,result)`)
   const saveImages = db.prepare(`INSERT INTO agent_tool_images(turn,item,images) VALUES (?,?,?)
@@ -217,7 +223,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         chat.mode, chat.updated)
   }
   return {
-    add, tasks, selfCwd, workflowMessages: channelHistory(db),
+    add, tasks, selfCwd, workflowMessages: channelHistory(db, touch),
     recordReply(chat: string, message: string, turn?: string, request?: string) {
       db.prepare('INSERT INTO agent_channel_replies(chat,message,turn,request) VALUES (?,?,?,?)')
         .run(chat, message, turn ?? null, request ?? null)
@@ -260,16 +266,16 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     runningChats(ids: ReadonlySet<string>) {
       // Keep launch order and use the same generated titles as the sidebar.
-      return db.prepare(`SELECT c.id,c.project,c.title,a.name AS channel,
+      return db.prepare(`SELECT c.id,c.project,c.title,c.channel,
           CASE WHEN p.cwd=? THEN 'flowx' ELSE p.name END AS projectName
         FROM json_each(?) j JOIN agent_named_chats c ON c.id=j.value
-        JOIN agent_projects p ON p.id=c.project LEFT JOIN agent_channels a ON a.chat=c.id
+        JOIN agent_projects p ON p.id=c.project
         ORDER BY j.key`).all(selfCwd, JSON.stringify([...ids])).map(row => ({ ...row, id: String(row.id) }))
     },
     chats(archived = false, canResume?: (chat: Chat) => boolean) {
       return db.prepare(`SELECT id,project,provider,title,definitionId,runId,model,effort,mode,updated,owner,session,
-        pins.rowid AS pinOrder,${completed} FROM agent_named_chats c LEFT JOIN agent_chat_pins pins ON pins.chat=c.id
-        WHERE archived=? AND id NOT IN (SELECT chat FROM agent_channels)
+        pinOrder,completed FROM agent_named_chats
+        WHERE archived=? AND channel IS NULL
           AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY pinOrder DESC,updated DESC`).all(Number(archived))
         .map(row => {
           const { owner, session, completed, definitionId, runId, pinOrder, ...summary } = row
@@ -281,9 +287,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     channels() {
       // Channel history belongs to the binding even after the project is hidden.
       return db.prepare(`SELECT c.id,c.project,p.name AS projectName,c.provider,c.title,c.model,c.effort,c.mode,c.updated,
-          a.name AS channel,pins.rowid AS pinOrder FROM agent_channels a JOIN agent_chats c ON c.id=a.chat
-          LEFT JOIN agent_chat_pins pins ON pins.chat=c.id
-          JOIN agent_projects p ON p.id=c.project ORDER BY pinOrder DESC, c.updated DESC, c.rowid DESC`).all()
+          c.channel,c.pinOrder FROM agent_named_chats c JOIN agent_projects p ON p.id=c.project
+          WHERE c.channel IS NOT NULL ORDER BY pinOrder DESC,c.updated DESC,c.position DESC`).all()
         .map(({ pinOrder, ...row }) => ({ ...row, id: String(row.id), pinned: pinOrder != null }))
     },
     restore(id: string) {
@@ -291,8 +296,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         AND id NOT IN (SELECT chat FROM agent_channels)`).run(Date.now(), id).changes
     },
     chat(id: string, includeArchived = false) {
-      return db.prepare(`SELECT *,${completed},${channel} FROM agent_named_chats c
-        WHERE id=? AND (archived=0 OR ? OR id IN (SELECT chat FROM agent_channels))`).get(id, Number(includeArchived)) as unknown as Chat | undefined
+      // The latest workflow task decides whether manual follow-ups need a new worktree.
+      return db.prepare(`SELECT c.*,
+        (SELECT CASE WHEN a.worktree THEN a.turn END FROM agent_turns t JOIN agent_tasks a ON a.turn=t.id
+         WHERE t.chat=c.id ORDER BY t.rowid DESC LIMIT 1) AS worktreeTurn
+        FROM agent_named_chats c WHERE id=? AND (archived=0 OR ? OR channel IS NOT NULL)`)
+        .get(id, Number(includeArchived)) as unknown as Chat | undefined
     },
     // Only inspect the requested transcript. Deltas replace the same message in items.
     chatSummary(id: string, format?: MessageText) {
@@ -305,7 +314,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       for (const row of rows.iterate(id)) {
         for (const item of replay(String(row.items), format)) if (item.type === 'user' || item.text) messageCount++
       }
-      return { ...summary, messageCount }
+      return { startedAt: summary.startedAt, lastMessageAt: summary.lastMessageAt, messageCount }
     },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
@@ -330,7 +339,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
           copy.run(turn, id, row.id)
           link.run(turn, row.source_turn)
         }
-        messageTime.run(id, updated)
+        touch(id, updated)
         return id
       })
     },
@@ -370,7 +379,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")
           .run(turn.id, chat.id, JSON.stringify({ ...input, sentAt: chat.updated, source: message ? chat.channel : undefined }), turn.status)
         if (edit) replace(turn, edit)
-        messageTime.run(chat.id, chat.updated)
+        touch(chat.id, chat.updated)
         if (message) db.prepare('INSERT INTO agent_channel_messages(chat,message,turn) VALUES (?,?,?)')
           .run(chat.id, message, turn.id)
         if (origin) tasks.create(turn.id, origin, chat.updated)
@@ -422,7 +431,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
           saveTool.run(turn.id, id, value.arguments ?? null, value.result ?? null)
           if (value.images) saveImages.run(turn.id, id, JSON.stringify(value.images))
         }
-        if (messageAt !== undefined) messageTime.run(turn.chat, messageAt)
+        if (messageAt !== undefined) touch(turn.chat, messageAt)
         if (turn.status !== 'running' && turn.status !== 'queued') {
           if (turn.durationMs != null) {
             db.prepare('INSERT INTO agent_turn_times(turn,duration_ms) VALUES (?,?)').run(turn.id, turn.durationMs)

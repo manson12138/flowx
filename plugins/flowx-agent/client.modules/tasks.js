@@ -26,7 +26,6 @@ const css = `
 .ag-task-actions button:hover { background:var(--fx-hover) }
 .ag-task-actions button.ag-undo { margin-left:auto; color:var(--fx-red) }
 .ag-task details { font-size:12px; margin-top:9px; color:var(--fx-muted) }
-.ag-task summary { cursor:pointer }
 .ag-task details div { padding:4px 0; font-family:var(--fx-mono); word-break:break-all }
 .ag-task-error { color:var(--fx-red); font-size:13px; margin-top:8px }
 `

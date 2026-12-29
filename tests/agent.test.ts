@@ -321,6 +321,36 @@ test('Codex async questions accept text in the same turn and preserve user roles
   assert.equal((await api(host, '/turns', { ...prompt, project, chat, after: turn })).status, 409)
 })
 
+test('Agent keeps panel answers paired in live and completed turns while sending plain text', async t => {
+  const host = await hostFor(t, options())
+  const project = (await json(host)).projects[0].id
+  const { chat, turn } = await json(host, '/turns', { ...prompt, text: 'questions', project })
+  const path = '/chats/' + chat + '/steer'
+  const { requests } = await until(host, chat, s => s.requests.length)
+  const request = requests[0].id
+  const answers = { 0: '杭州 西湖', 1: '微信' }
+  const responses = [{ question: '城市？', answer: '杭州 西湖' }, { question: '渠道？', answer: '微信' }]
+  const text = '城市？ 杭州 西湖\n渠道？ 微信'
+  assert.equal((await api(host, path, { turn, request, answers: 'ab' })).status, 400)
+  assert.equal((await api(host, path, { turn, request, answers: { 0: '杭州' } })).status, 400)
+  assert.equal((await api(host, path, { turn, answers })).status, 400)
+  await json(host, path, { turn, request, answers })
+  await json(host, path, { turn, text: '继续' })
+  const end = await until(host, chat, s => s.turns[0].status === 'completed')
+  const users = end.turns[0].items.filter((i: Item) => i.type === 'user')
+  assert.deepEqual(users[0].responses, responses)
+  assert.equal(users[0].text, text)
+  assert.equal(users[1].responses, undefined)
+  const next = { provider: prompt.provider, project, chat }
+  assert.equal((await api(host, '/turns', { ...next, after: turn, answers })).status, 409)
+  const { turn: after } = await json(host, '/turns', { ...next, text: 'finished questions' })
+  await until(host, chat, s => s.turns[1]?.status === 'completed')
+  await json(host, '/turns', { ...next, after, answers })
+  const resumed = await until(host, chat, s => s.turns[2]?.status === 'completed')
+  assert.deepEqual(resumed.turns[2].input.responses, responses)
+  assert.equal(resumed.turns[2].input.text, text)
+})
+
 async function processInfo(host: TestHost, project: string, chat?: string) {
   const result = await json(host, '/turns', { ...prompt, project, chat, text: 'process info', channel: { name: 'forged' } })
   const state = await until(host, result.chat, s => s.turns.at(-1).status !== 'running')
@@ -1035,6 +1065,7 @@ test('private questions collect numbered and free-form answers during a turn and
   await channel.receive({ id: '2', text: '2' })
   const updated = await until(host, chat, s => s.turns[0].items.some((i: any) => i.type === 'user'))
   assert.equal(updated.turns[0].items.find((i: any) => i.type === 'user').text, '城市？ 成都\n渠道？ 邮件')
+  assert.equal(updated.turns[0].items.find((i: Item) => i.type === 'user').responses[1].answer, '邮件')
   assert.deepEqual(updated.requests, [])
   await json(host, '/chats/' + chat + '/steer', { turn, text: '继续' })
   await until(host, chat, s => s.turns[0].status === 'completed')
@@ -1048,6 +1079,7 @@ test('private questions collect numbered and free-form answers during a turn and
   await channel.receive({ id: '4', text: '1' })
   const done = await until(host, chat, s => s.turns[2]?.status === 'completed')
   assert.equal(done.turns[2].input.text, '城市？ 广州\n渠道？ 微信')
+  assert.deepEqual(done.turns[2].input.responses[0], { question: '城市？', answer: '广州' })
   assert.equal(done.turns[2].input.source, '手机')
 })
 

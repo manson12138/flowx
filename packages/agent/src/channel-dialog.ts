@@ -133,19 +133,20 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
         hint('回答过长，请缩短到 8192 个字符以内。')
         return true
       }
-      if (!reply && answers.length + 1 === questions.length) {
-        const all = [...answers, answer]
-        const result = answerMessage(questions, Object.fromEntries(questions.map((q, i) => [q.id, all[i]])))
-        followup({ id: message.id, text: result.text }, result.responses)
+      if (answers.length + 1 < questions.length) {
+        save()
+        answers.push(answer)
+        show(prompt)
         return true
       }
-      save()
-      answers.push(answer)
-      if (answers.length < questions.length) show(prompt)
-      else {
-        const values = Object.fromEntries(questions.map((q, i) => [q.id, answers[i]]))
+      const values = Object.fromEntries(questions.map((q, i) => [q.id, answers[i] ?? answer]))
+      if (!reply) {
+        const result = answerMessage(questions, values)
+        followup({ id: message.id, text: result.text }, result.responses)
+      } else {
+        save()
         shownAt = 0
-        void Promise.resolve(reply!({ accept: true, answers: values })).catch(() => {
+        void Promise.resolve(reply({ accept: true, answers: values })).catch(() => {
           hint('未能确认回答已送达，请核对对话后重试。')
           if (current?.request.id === request.id) {
             answers = []

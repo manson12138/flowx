@@ -21,7 +21,7 @@ interface Active {
   revokeChannelPermissions(): void
   turn: Turn
   controller: AbortController
-  steer?(message: Pick<TurnInput, 'text' | 'responses' | 'files'> & { images?: string[] }): Promise<void>
+  steer?(message: TurnInput): Promise<void>
   question?: Request & { async: true }
   pending: Map<string, { request: Request; reply(answer: Answer): void }>
   pendingDetails: Map<string, StoredDetails>
@@ -134,7 +134,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       const request = job.question
       if (request && ((job.steer && running()) || turn.status === 'completed')) {
         const steer = job.steer
-        options.dialog.update({ turn: turn.id, request, reply: steer && (answer =>
+        options.dialog.update({ turn: turn.id, request, reply: steer && (async answer =>
           steer(answerMessage(request.questions, answer.answers))) })
       } else options.dialog.update()
     }
@@ -219,7 +219,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (!running() || origin || options.direct) return
         turn.steerable = !!send
         turn.steerImages = !!send && !!supportsImages
-        job.steer = send && (async ({ text, images = [], files, responses }) => {
+        job.steer = send && (async ({ text, images, files, responses }) => {
           if (!running() || sending) throw new HttpError(409, 'BUSY', '请等待当前消息发送完成')
           const question = job.question
           const position = items.size

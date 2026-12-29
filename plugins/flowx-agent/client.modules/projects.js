@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
-import { ActionMenu, api, button, Dropdown, icon } from './ui.js'
+import { ActionMenu, api, button, Dropdown, icon, Reveal } from './ui.js'
 
 export function scrollTitle(text) {
   return h('span', { 'data-scroll-title': '' }, h('bdi', null, text))
@@ -98,6 +98,8 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
     !chat.channel && item('归档', 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
+const projectChatLimit = 5
+
 export function Sidebar({ data, project, chatId, section, select, open, showQueue, shell, updateChat, visit }) {
   const spin = useMemo(() => progressMotion(visit), [visit])
   const [search, filter] = useState('')
@@ -122,10 +124,11 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
     const current = project?.id === p.id
     const chats = data.chats.filter(c => c.project === p.id && (matches(p.name) || matches(c.title)))
     const expanded = !!search || !(fold[p.id] ?? !current)
-    const visible = expanded ? chats.slice(0, more[p.id] || search ? undefined : 5) : []
-    return { p, current, chats, expanded, visible }
+    const showAll = !!search || !!more[p.id]
+    return { p, current, chats, expanded, showAll }
   })
-  const inProject = groups.some(group => group.visible.some(c => c.id === chatId))
+  const inProject = groups.some(({ expanded, chats, showAll }) =>
+    expanded && chats.some((c, i) => (showAll || i < projectChatLimit) && c.id === chatId))
   const selected = !inProject || (section === 'recent' && (pinned.some(c => c.id === chatId) || recent.some(c => c.id === chatId))) ? 'recent' : 'project'
   const row = source => chat => h('div', { key: chat.id, onContextMenu: e => showMenu(e, chat),
     onKeyDown: e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e, chat) },
@@ -151,7 +154,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       !!pinned.length && h('div', { className: 'ag-section' }, '置顶'),
       pinned.map(row('recent')),
       h('div', { className: 'ag-section' }, '项目', button('添加项目', () => open({ type: 'add' }), icon('plus'))),
-      groups.map(({ p, current, chats, expanded, visible }) => {
+      groups.map(({ p, current, chats, expanded, showAll }) => {
         if (!matches(p.name) && !chats.length) return null
         return h('div', { key: p.id, className: 'ag-group' },
           h('div', { className: 'ag-row' + (current && !chatId && section !== 'queue' ? ' selected' : '') },
@@ -166,10 +169,11 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
             !p.self && button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
             button('在 ' + p.name + ' 新建聊天', () => { collapse({ ...fold, [p.id]: false }); select(p.id) },
               icon('new', 15), { className: 'ag-hover' })),
-          expanded && h('div', { className: 'ag-nested' },
-            visible.map(row('project')),
-            !search && chats.length > 5 && button(more[p.id] ? '收起' : '展开显示',
-              () => expand({ ...more, [p.id]: !more[p.id] }), undefined, { className: 'ag-more' })))
+          chats.length > 0 && h(Reveal, { open: expanded }, () => h('div', { className: 'ag-nested' },
+            chats.slice(0, projectChatLimit).map(row('project')),
+            chats.length > projectChatLimit && h(Reveal, { open: showAll }, () => chats.slice(projectChatLimit).map(row('project'))),
+            !search && chats.length > projectChatLimit && button(showAll ? '收起' : '展开显示',
+              () => expand({ ...more, [p.id]: !showAll }), undefined, { className: 'ag-more', 'aria-expanded': showAll }))))
       }),
       !!recent.length && h('div', { className: 'ag-section' }, '最近'),
       recent.map(row('recent')),

@@ -96,10 +96,16 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   assert.equal((other as HTMLInputElement).value, '自定义渠道')
   await click(submit + ':enabled')
   assert.deepEqual(posts[1], { url: '/api/agent/chats/c/steer',
-    data: { request: 'ask1', turn: 'one', text: '城市？ 杭州\n渠道？ 自定义渠道' } })
-  const user = { type: 'user', id: 'follow', text: posts[1].data.text }
+    data: { request: 'ask1', turn: 'one', answers: { city: '杭州', where: '自定义渠道' } } })
+  const user = { type: 'user', id: 'follow', text: '城市？ 杭州\n渠道？ 自定义渠道',
+    responses: [{ question: '城市？', answer: '杭州' }, { question: '渠道？', answer: '自定义渠道' }] }
   events.update({ items: [item, user] }, [])
-  await wait('.ag-followup')
+  await wait('.ag-followup .ag-responses')
+  const pairs = Array.from(document.querySelectorAll('.ag-responses > div'), pair =>
+    [pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent])
+  assert.deepEqual(pairs, [['城市？', '杭州'], ['渠道？', '自定义渠道']])
+  assert.ok(find('.ag-steer [aria-label="复制消息"]'))
+  assert.equal(thread.scrollTop, 241)
   assert.equal(composer.value, '草稿')
   assert.equal(find('.ag-questions'), null)
   await click('[aria-label$="权限模式"]')
@@ -131,6 +137,11 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   assert.equal(posts[4].url, '/api/agent/turns')
   assert.equal(posts[4].data.after, 'one')
   assert.equal(posts[4].data.mode, 'assistant')
-  assert.equal(posts[4].data.text, '城市？ 苏州\n渠道？ 微信')
+  assert.deepEqual(posts[4].data.answers, { city: '苏州', where: '微信' })
+  events.update({ status: 'completed', input: { text: user.text, responses: user.responses, images: [] },
+    items: [{ type: 'user', id: 'plain', text: user.text }] }, [])
+  await wait('.ag-user:not(.ag-followup) .ag-responses')
+  assert.equal(find('.ag-followup').textContent, user.text)
+  assert.equal(find('.ag-followup dl'), null)
   assert.ok(!posts.some(p => p.url.endsWith('/interrupt')))
 })

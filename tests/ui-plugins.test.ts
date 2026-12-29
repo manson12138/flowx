@@ -44,6 +44,31 @@ test('only vertical scroll panes reserve space, including the fallback for older
   assert.equal(style(dialog).overflowY, 'auto')
 })
 
+test('only the workflow canvas uses special mouse cursors', async t => {
+  await setupClient(t)(['ui-shell'])
+  find('.fx-shell-main').innerHTML = `
+    <section class="fx-canvas-wrap">
+      <div class="fx-canvas"><div class="fx-node"><span class="fx-port"></span></div>
+        <button class="fx-next-step"></button></div>
+      <div class="fx-zoom-bar"><button></button></div>
+    </section>
+    <a href="#">链接</a><textarea></textarea><input type="range"><details><summary>设置</summary></details>`
+  const dialog = document.createElement('dialog')
+  dialog.innerHTML = '<button>确认</button><input type="search">'
+  document.body.append(dialog)
+  dialog.open = true
+  const cursor = (selector: string) => window.getComputedStyle(find(selector)).cursor
+  for (const selector of ['.fx-theme-picker', '.fx-nav-resizer', '.fx-zoom-bar button', 'a[href="#"]',
+    'textarea', 'input[type=range]', 'summary', 'dialog button', 'dialog input']) {
+    assert.equal(cursor(selector), 'default', selector)
+  }
+  assert.equal(cursor('.fx-canvas'), 'grab')
+  assert.equal(cursor('.fx-port'), 'crosshair')
+  assert.equal(cursor('.fx-next-step'), 'pointer')
+  find('.fx-node').classList.add('dragging')
+  assert.equal(cursor('.fx-node'), 'grabbing')
+})
+
 test('the shell shows focus indicators only for keyboard navigation, including top-level dialogs', async t => {
   const kernel = await setupClient(t)(['ui-shell'])
   const root = document.documentElement

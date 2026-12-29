@@ -28,7 +28,7 @@ export function retryFields(schema, node, meta) {
       h('span', { class: 'fx-field-error', 'data-field-error': '', role: 'alert' }))
   })
   const panel = h('details', { 'data-retry-policy': '', open: !!node.retry },
-    h('summary', { style: { cursor: 'pointer' } }),
+    h('summary'),
     h('div', { class: 'fx-fields', style: { marginTop: '10px' } },
       h('div', { class: 'fx-field-desc', text: '次数包含首次执行。填 1 关闭自动重试，留空使用默认值。' }),
       fields,

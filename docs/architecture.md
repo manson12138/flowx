@@ -117,7 +117,7 @@ Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onl
 
 发送给提供者时，`# Files mentioned by the user:` 下按行列出 `## 文件名: 绝对路径`，提醒模型区分文档指令与用户请求，再用 `## My request:` 引出提问。文件正文不拼进消息，路径清单不写入用户正文或标题生成请求。图片仍由模型的图片输入通道传递。
 
-Codex 的 `agentMessage.questions` 映射为异步问题，由[提问面板](../plugins/flowx-agent/client.modules/request.js)或普通输入框回答。原生 `item/tool/requestUserInput` 通过 `TurnSink.ask` 逐题传回答案。异步提问和操作审批独立，补充文字不会更改审批状态。客户端只依据结构化数据生成选项。
+Codex 的 `agentMessage.questions` 映射为异步问题，由[提问面板](../plugins/flowx-agent/client.modules/request.js)或普通输入框回答。面板按问题 ID 提交异步答案，主机从运行中的请求或上一轮的最后一条对话消息读取问题，按题序生成问答对和纯文本。运行中确认送达后写入 `user.responses`，续聊时写入下一轮的 `input.responses`。通讯会话逐题作答沿用同一格式。客户端用这些问答对分组显示，模型历史和复制仍使用 `text`。普通输入不解析成问答。原生 `item/tool/requestUserInput` 通过 `TurnSink.ask` 逐题传回答案。异步提问和操作审批独立，补充文字不会更改审批状态。客户端只依据结构化数据生成选项。
 
 绑定私聊的连接器通过 `attachChannel` 返回的 `recordWorkflowMessage` [记录工作流收发](../packages/agent/src/channel-history.ts)。发送按服务端确认的消息分段记录。接收以等待成功恢复或触发运行创建为准。等待载荷保存工作流 ID 和当时的名称，重启或改名后仍指向原运行。同一条 Telegram 消息触发多个工作流时合并运行链接，群会话不会混入本人私聊。展示记录写入失败不重发外部消息。
 
@@ -331,6 +331,8 @@ Agent 以首轮来源确定会话的默认标题和工作流标识。「置顶�
 
 [Agent 侧栏](../plugins/flowx-agent/client.modules/projects.js)在「新聊天」上方常驻搜索框，在客户端按项目名和会话标题筛选列表。列表底部保留「已归档对话」，有已断开的通讯会话时还会显示「通讯会话历史」。
 
+项目分组和第 5 条之后的会话复用消息分组的 [Reveal](../plugins/flowx-agent/client.modules/ui.js)。收起时立即禁止与隐藏区域交互，过渡结束后卸载会话行。中途重新展开会复用原有行。搜索时显示全部匹配会话，清空搜索后恢复各项目的展开状态。
+
 侧栏中所有运行圆环共用一个 `requestAnimationFrame` 回调，按帧时间更新 SVG 半圆弧的角度，每 800 毫秒转一圈。会话刷新不重置角度。没有运行圆环、窗口隐藏、离开 Agent 页面或开启“减少动态效果”时停止请求帧。返回缓存页面时按新的激活信号恢复。
 
 [Codex 事件适配器](../packages/agent-codex/src/events.ts)按调用 ID 合并工具事件。`Item.text` 显示操作标题，`Item.tool` 保存工具名及可选的目标、结果摘要、耗时和详情版本。电脑操作取 `cua_repl` 的 `arguments.title`，结束事件缺少标题时保留开始时的值。
@@ -493,6 +495,8 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层，�
 `ui-shell` 统一使用原生滚动条。设置、Apps、插件管理、Agent、工作流和历史列表通过 `fx-scroll` 类或[共享样式 `scrollPane`](../packages/client-modules/src/ui.js)声明纵向滚动区。覆盖式滚动条不占宽度，占位式滚动条通过 `scrollbar-gutter: stable` 保持可用宽度。旧版 WebKit 不支持该属性时，工作台用 `overflow-y: scroll` 预留纵向滚动条，横向仍按需滚动。侧栏和弹窗由内层列表负责滚动时，外层不重复留位。
 
 `ui-shell` 在文档捕获阶段监听指针按下和键盘导航，用根元素的 `data-fx-keyboard` 标记键盘导航状态，卸载时清理监听和标记。焦点样式覆盖挂在 `body` 下的弹窗。鼠标和触摸操作、弹窗自动聚焦及焦点恢复默认不产生额外描边，普通文本编辑不触发键盘导航提示。键盘导航和系统强制颜色模式保留可见焦点。此机制不改变实际焦点、Tab 顺序或滚动位置。
+
+`ui-shell` 在工作台文档中统一使用默认箭头指针，包括页面插件和挂在 `body` 下的弹窗。编辑和回放画板的 `.fx-canvas` 及其后代保留交互指针。桌面状态面板和节日窗饰在各自的文档中设置默认箭头。
 
 桌面端各设置页的标题和窗口顶部 50px 内的空白处均可拖动窗口或双击切换最大化。`ui-shell` 检查鼠标处理器时止于标题或 `.fx-settings` 容器，避免 React 挂载点的空点击处理器拦截拖动。控件和 `data-no-drag` 仍按完整事件路径排除。
 

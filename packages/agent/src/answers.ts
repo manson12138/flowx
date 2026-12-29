@@ -6,8 +6,11 @@ export function answerMessage(questions: Question[] | undefined, answers: unknow
   if (!questions?.length || questions.some(q => q.secret)) {
     throw new HttpError(409, 'EXPIRED', '当前提问已失效，请检查最新消息')
   }
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+    throw new HttpError(400, 'INVALID_AGENT_INPUT', '请按问题 ID 提交回答')
+  }
   const responses = questions.map(q => {
-    const answer = (answers as Record<string, unknown>)?.[q.id]
+    const answer = (answers as Record<string, unknown>)[q.id]
     if (typeof answer !== 'string' || !answer.trim() || answer.length > 8192) {
       throw new HttpError(400, 'INVALID_AGENT_INPUT', '请逐题回答，每题最多 8192 个字符')
     }
@@ -15,5 +18,5 @@ export function answerMessage(questions: Question[] | undefined, answers: unknow
   })
   const text = responses.map(pair => pair.question + ' ' + pair.answer).join('\n')
   if (text.length > 200000) throw new HttpError(400, 'INVALID_AGENT_INPUT', '请缩短回答')
-  return { text, responses }
+  return { text, responses, images: [] }
 }

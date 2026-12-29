@@ -111,6 +111,7 @@ test('background panel updates the tray, only reads AI on focus and handles offl
   assert.ok(history.disabled)
   status('status', 1, 2)
   assert.equal(history.textContent, '2已中断')
+  assert.equal(window.getComputedStyle(history).cursor, 'default')
   history.click()
   assert.deepEqual(actions.at(-1), { type: 'openInterrupted' })
   assert.equal(reads, 0)

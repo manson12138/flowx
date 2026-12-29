@@ -100,7 +100,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
   :root:not([data-fx-keyboard]) :focus-visible { outline: 2px solid Highlight; }
 }
 :where(pre, code, kbd, samp) { font-family: var(--fx-mono); }
-button { cursor: pointer; }
+/* Apply the same pointer to plugin controls and dialogs mounted under body.
+   The graph owns its pan, drag and connection cursors. */
+:not(.fx-canvas, .fx-canvas *) { cursor: default !important; }
+:where(.fx-canvas) button { cursor: pointer; }
 /* Sizing ::-webkit-scrollbar turns overlays into layout-consuming bars in
    WebKit, even with a stable gutter. Keep native scrolling and contrast. */
 @media (prefers-contrast: no-preference) {
@@ -148,7 +151,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 }
 .fx-nav-resizer {
   position: absolute; inset: 0 -5px 0 auto; width: 9px; z-index: 40;
-  cursor: col-resize; touch-action: none; user-select: none;
+  touch-action: none; user-select: none;
 }
 .fx-nav-resizer:is(:hover, :focus-visible, .dragging)::after {
   content: ''; position: absolute; inset: 0 4px;
@@ -248,7 +251,6 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 }
 .fx-nav-overflow .fx-nav-item { max-width: 100%; }
 .fx-nav-overflow .fx-nav-item.active { background: var(--fx-tint); }
-.fx-nav-list.reordering, .fx-nav-list.reordering button { cursor: grabbing; }
 .fx-nav-item.dragging { opacity: 0; }
 .fx-nav-ghost {
   position: fixed; z-index: 100; pointer-events: none; color: var(--fx-ink); background: var(--fx-panel);
@@ -474,7 +476,6 @@ ${storageStyles}
   background: var(--fx-panel-2); border-radius: 12px; font-size: 15cqi; font-weight: 650;
   line-height: 1.2; letter-spacing: .055em; text-indent: .055em; user-select: all; -webkit-user-select: all;
 }
-.fx-device:has(button:enabled:last-child) code { cursor: copy; }
 .fx-device footer button:last-child {
   min-width: 7.5em; justify-content: center; background: var(--fx-ink); border-color: transparent; color: var(--fx-inverse);
 }
@@ -580,7 +581,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
 .fx-node-title:focus { outline: none; }
 .fx-move-status, .fx-sr-only { position: absolute; margin: 0; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
 .fx-node-controls { border-block: 1px solid var(--fx-border); }
-.fx-node-controls summary { padding-block: 9px; font-weight: 550; cursor: pointer; }
+.fx-node-controls summary { padding-block: 9px; font-weight: 550; }
 .fx-node-controls > div { margin-bottom: 10px; }
 .fx-node-controls .fx-field-row .fx-dropdown { flex: 1; min-width: 0; }
 .fx-node-controls .fx-mini { min-height: 24px; }
@@ -901,7 +902,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
 .fx-help-btn {
   width: 18px; height: 18px; flex: 0 0 18px; padding: 0; border-radius: 50%; border: 1px solid var(--fx-border-strong);
   background: var(--fx-panel-2); color: var(--fx-muted); font-family: var(--fx-mono); font-size: 11px; line-height: 1;
-  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
 }
 .fx-help-btn:hover, .fx-help-btn.active { border-color: var(--fx-amber-line); color: var(--fx-amber); background: var(--fx-amber-bg); }
 .fx-help-popover {
@@ -919,15 +920,15 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
 .fx-field-label { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--fx-label); font-weight: 550; }
 .fx-field-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .fx-field-row > .fx-input { flex: 1; min-width: 0; }
-.fx-field-row > .fx-choice { cursor: pointer; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.fx-field-row > .fx-choice { text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .fx-choice[aria-expanded]::after { content: '⌄'; float: right; color: var(--fx-muted); }
 .fx-output-rows, .fx-picker { display: grid; gap: 6px; min-width: 0; }
-.fx-mini { cursor: pointer; border: 0; background: transparent; color: var(--fx-label); font-size: 11px; padding: 3px; white-space: nowrap; }
+.fx-mini { border: 0; background: transparent; color: var(--fx-label); font-size: 11px; padding: 3px; white-space: nowrap; }
 .fx-add-variable { margin-left: auto; color: var(--fx-blue); }
 .fx-mini:hover, .fx-mini[aria-expanded=true] { text-decoration: underline; }
 .fx-picker { background: var(--fx-card); border: 1px solid var(--fx-border); border-radius: 10px; padding: 8px; }
 .fx-options { max-height: 210px; ${scrollPane} overscroll-behavior: contain; }
-.fx-option { width: 100%; display: grid; gap: 3px; text-align: left; border: 0; background: transparent; padding: 7px; cursor: pointer; color: var(--fx-ink); font-size: 12px; border-radius: 6px; overflow-wrap: anywhere; }
+.fx-option { width: 100%; display: grid; gap: 3px; text-align: left; border: 0; background: transparent; padding: 7px; color: var(--fx-ink); font-size: 12px; border-radius: 6px; overflow-wrap: anywhere; }
 .fx-option:hover, .fx-option:focus-visible { background: var(--fx-panel-2); }
 .fx-option small, .fx-picker-note { font-size: 11px; color: var(--fx-muted); line-height: 1.5; }
 .fx-picker-note { padding: 6px; }
@@ -953,7 +954,7 @@ button.fx-dropdown:not([hidden]) {
 }
 .fx-dropdown-list [role=option] {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 7px 10px; border-radius: 7px; overflow-wrap: anywhere; cursor: pointer;
+  padding: 7px 10px; border-radius: 7px; overflow-wrap: anywhere;
 }
 .fx-dropdown-list [aria-selected=true]::after { content: "✓"; flex: none; }
 .fx-dropdown-list [aria-disabled=true] { cursor: default; color: var(--fx-faint); }
@@ -1137,7 +1138,7 @@ button.fx-dropdown:not([hidden]) {
 .fx-history-step {
   width: 100%; display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px;
   text-align: left; color: inherit; background: var(--fx-card-2); border: 1px solid var(--fx-border); border-radius: 10px;
-  cursor: pointer; transition: opacity .15s;
+  transition: opacity .15s;
 }
 .fx-history-step:hover:not(:disabled) { border-color: var(--fx-focus); background: var(--fx-tint); }
 .fx-history-step.selected { border-color: rgba(245, 166, 35, 0.62); background: var(--fx-amber-bg); box-shadow: inset 0 0 0 1px rgba(245, 166, 35, 0.12); }
@@ -1157,7 +1158,7 @@ button.fx-dropdown:not([hidden]) {
 .fx-history-legend { padding-top: 4px; font-size: 10.5px; line-height: 1.6; color: var(--fx-faint); }
 .fx-history-step-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .fx-history-loop-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 7px 9px; border: 1px solid var(--fx-border); border-radius: 8px; background: var(--fx-card-2); font-family: var(--fx-mono); font-size: 10px; color: var(--fx-label); }
-.fx-history-prev { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 10px; text-align: left; color: inherit; background: var(--fx-card-2); border: 1px solid var(--fx-border); border-radius: 10px; cursor: pointer; }
+.fx-history-prev { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 10px; text-align: left; color: inherit; background: var(--fx-card-2); border: 1px solid var(--fx-border); border-radius: 10px; }
 .fx-history-prev:hover { border-color: var(--fx-focus); background: var(--fx-tint); }
 .fx-history-prev-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .fx-history-prev-title { font-size: 11px; font-weight: 600; color: var(--fx-ink); }
@@ -1166,7 +1167,7 @@ button.fx-dropdown:not([hidden]) {
 .fx-history-attempt { display: flex; align-items: center; gap: 6px; font-size: 10.5px; line-height: 1.6; color: var(--fx-label); }
 .fx-history-attempt-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--fx-faint); }
 .fx-history-config { overflow: hidden; border: 1px solid var(--fx-border); border-radius: 9px; background: var(--fx-card-2); }
-.fx-history-config summary { padding: 8px 10px; font-size: 10.5px; color: var(--fx-muted); cursor: pointer; user-select: none; }
+.fx-history-config summary { padding: 8px 10px; font-size: 10.5px; color: var(--fx-muted); user-select: none; }
 .fx-history-config pre { margin: 0; max-height: 180px; border: 0; border-top: 1px solid var(--fx-border); border-radius: 0; }
 .fx-history-loop-iteration { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; border: 1px solid var(--fx-border); border-radius: 10px; background: var(--fx-card-2); }
 .fx-history-loop-iteration-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; font-weight: 650; color: var(--fx-label); }
@@ -1497,7 +1498,8 @@ function canDragWindow(shell, event) {
     // React adds an onclick to the mount above the title bar or settings pane.
     if (aboveRegion) continue
     if (node.onclick || node.onmousedown || node.onpointerdown || node.ondblclick) return false
-    const cursor = window.getComputedStyle(node).cursor
+    // An inline drag handle can still signal interactivity under the shell cursor rule.
+    const cursor = node.style?.cursor || window.getComputedStyle(node).cursor
     if (cursor && cursor !== 'auto' && cursor !== 'default') return false
     if (node === bar || node.classList.contains('fx-settings')) aboveRegion = true
   }

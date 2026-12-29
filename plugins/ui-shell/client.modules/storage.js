@@ -20,7 +20,7 @@ export const storageStyles = `
 .fx-storage .fx-pref-row > div { min-width:0; overflow-wrap:anywhere }
 .fx-storage .fx-pref-row p { margin-top:3px }
 .fx-storage details { margin-top:8px; font-size:13px }
-.fx-storage summary { color:var(--fx-label); cursor:pointer; width:fit-content }
+.fx-storage summary { color:var(--fx-label); width:fit-content }
 .fx-storage summary:hover { color:var(--fx-ink) }
 .fx-storage .fx-scroll { max-height:240px; margin-top:8px }
 .fx-storage-item { display:flex; justify-content:space-between; gap:12px; align-items:center; padding:8px; width:100%;

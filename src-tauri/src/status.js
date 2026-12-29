@@ -9,7 +9,7 @@
       :root { --ink:#f7f9ff; --muted:#c0cada; --line:#dce7ff26; --rim:#ffffff32; --card:#ffffff0d;
         --glass:linear-gradient(145deg,#33436149,#11182648); --accent:#88bbff; --ok:#6ee3b4; --warn:#ffb074 }
     }
-    * { box-sizing:border-box }
+    * { box-sizing:border-box; cursor:default }
     body { margin:0; background:transparent; color:var(--ink);
       user-select:none; font:13px/1.4 -apple-system,BlinkMacSystemFont,sans-serif; font-variant-numeric:tabular-nums }
     .glass { height:100vh; padding:13px 15px; display:flex; flex-direction:column; gap:11px;
@@ -31,15 +31,14 @@
     main > :not(:first-child) { border-left:1px solid var(--line) }
     main b { display:block; font-size:19px; line-height:1.25; margin-bottom:2px }
     #running.active { color:var(--accent) }
-    button { font:inherit; cursor:pointer; border:0; border-radius:8px; font-weight:550 }
+    button { font:inherit; border:0; border-radius:8px; font-weight:550 }
     button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
     #history { background:none; border-radius:0; padding:0; font-weight:inherit; color:inherit }
-    #history:disabled { cursor:default }
     #history:enabled span { color:var(--warn); text-decoration:underline; text-underline-offset:3px }
     #history:enabled:hover { background:var(--line) }
     #refresh { padding:2px 4px; margin-left:auto; background:none; color:var(--accent); font-size:12px }
     #refresh:hover { background:var(--line) }
-    #refresh:disabled { color:var(--muted); cursor:default }
+    #refresh:disabled { color:var(--muted) }
     #refresh[aria-busy=true]::before { content:""; display:inline-block; margin-right:6px; vertical-align:-1px;
       width:9px; height:9px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%;
       animation:spin .8s linear infinite }

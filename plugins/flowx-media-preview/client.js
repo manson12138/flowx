@@ -6,10 +6,9 @@ const css = `
 .fx-media-grid button.fx-media-thumb {
   display:flex; padding:0; align-items:center; justify-content:center; width:100%; min-width:0; overflow:hidden;
   border:none; border-radius:8px; background:var(--fx-panel-2); color:var(--fx-muted); font-size:13px;
-  aspect-ratio:16/10; max-height:min(36vh,280px); cursor:zoom-in; outline-offset:-2px;
+  aspect-ratio:16/10; max-height:min(36vh,280px); outline-offset:-2px;
 }
 .fx-media-grid button.fx-media-thumb:disabled { cursor:default }
-.fx-media-grid button.fx-media-thumb.failed { cursor:pointer }
 .fx-media-grid .fx-media-thumb img { display:block; width:100%; height:100%; object-fit:contain }
 .fx-media-viewer {
   position:fixed; inset:0; width:100%; height:100%; max-width:none; max-height:none; margin:0;
@@ -19,10 +18,10 @@ const css = `
 .fx-media-viewer[open] { display:grid; grid-template-rows:minmax(0,1fr) auto; gap:14px }
 .fx-media-stage { display:flex; overscroll-behavior:contain; min-width:0 }
 .fx-media-stage img {
-  margin:auto; flex:none; display:block; max-width:100%; max-height:100%; cursor:zoom-in;
+  margin:auto; flex:none; display:block; max-width:100%; max-height:100%;
   user-select:none; -webkit-user-select:none;
 }
-.fx-media-stage.actual img { max-width:none; max-height:none; cursor:zoom-out }
+.fx-media-stage.actual img { max-width:none; max-height:none }
 .fx-media-controls {
   justify-self:center; display:flex; align-items:center; gap:2px; max-width:100%; padding:4px;
   border-radius:24px; background:var(--fx-card); color:var(--fx-ink); font-variant-numeric:tabular-nums;

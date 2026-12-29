@@ -30,7 +30,7 @@ export const css = `
 .fx-transfer-preview dd { margin:0; white-space:pre-wrap }
 .fx-transfer-preview select { width:100%; color:inherit; padding:8px; background:var(--fx-input); border:1px solid var(--fx-border); border-radius:8px }
 .fx-transfer-preview pre { background:var(--fx-panel-2); padding:14px; border-radius:10px; max-height:42vh; font:12px/1.6 var(--fx-mono); white-space:pre-wrap; overflow-wrap:anywhere }
-.fx-transfer-preview summary { cursor:pointer; padding:9px 0; border-top:1px solid var(--fx-border) }
+.fx-transfer-preview summary { padding:9px 0; border-top:1px solid var(--fx-border) }
 .fx-transfer-preview summary:hover { color:var(--fx-blue) }
 @media (max-width:620px) {
   .fx-transfer-main { grid-template-columns:100%; grid-template-rows:minmax(80px,28%) minmax(0,1fr) }

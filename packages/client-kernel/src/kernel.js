@@ -737,7 +737,7 @@ class ClientKernel {
       restart.style.cssText = [
         'flex:none', 'width:76px', 'height:30px', 'border:1px solid currentColor',
         'border-radius:7px', 'background:transparent', 'color:inherit',
-        'font:600 13px var(--fx-sans,system-ui)', 'cursor:pointer',
+        'font:600 13px var(--fx-sans,system-ui)', 'cursor:default',
       ].join(';')
       restart.addEventListener('click', async () => {
         restart.disabled = true

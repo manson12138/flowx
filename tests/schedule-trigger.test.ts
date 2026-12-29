@@ -8,6 +8,43 @@ const enabledPlugins = [...BASE_ENABLED, 'flowx-schedule']
 const everySecond = { id: 'every', type: 'trigger.schedule',
   config: { cron: '* * * * * *', timezone: 'Asia/Shanghai', input: { who: 'cron' } } }
 
+test('workflow.disableTriggers makes a schedule fire once and lets downstream steps finish', async t => {
+  const first = await startExampleHost({ enabledPlugins })
+  const id = 'once'
+  try {
+    const { definitions, workflows } = first.host.ctx
+    const { nodes } = await (await first.url('/api/nodes')).json()
+    const node = nodes.find((n: { name: string }) => n.name === 'workflow.disableTriggers')
+    assert.partialDeepStrictEqual(node, {
+      title: '关闭自动触发', builtin: true, plugin: 'flowx-workflow-call', effect: 'idempotent',
+      inputSchema: { properties: {}, additionalProperties: false },
+    })
+    const { revision } = definitions.saveGraph({
+      id,
+      nodes: [everySecond, { id: 'off', type: node.name }, { id: 'after', type: 'delay', config: { durationMs: 0 } }],
+      edges: [{ id: 'e1', from: 'every', to: 'off' }, { id: 'e2', from: 'off', to: 'after' }],
+    })
+    const tick = await waitFor(async () => (await workflows.list({ definitionId: id, status: 'completed' }))[0])
+    assert.deepEqual(tick.trigger, { type: 'schedule', definitionId: id, triggerId: 'every' })
+    assert.deepEqual(tick.output, { durationMs: 0 })
+    assert.equal(definitions.get(id)?.revision, revision)
+    const { overview } = await (await first.url('/api/runs?definitionId=once&overview=1')).json()
+    assert.partialDeepStrictEqual(overview[0], { id, triggersEnabled: false, nextRunAt: null })
+  } finally {
+    await first.host.stop()
+  }
+
+  const restarted = await hostFor(t, { enabledPlugins, dataDir: first.dataDir })
+  const { workflows, definitions } = restarted.host.ctx
+  assert.equal(definitions.triggersEnabled(id), false)
+  await sleep(1200)
+  assert.equal((await workflows.list({ definitionId: id })).length, 1)
+  const response = await restarted.url('/api/workflows/once/triggers', { method: 'PUT', body: { enabled: true } })
+  assert.equal(response.status, 200)
+  await waitFor(async () => (await workflows.list({ definitionId: id, status: 'completed' })).length === 2)
+  assert.equal(definitions.triggersEnabled(id), false)
+})
+
 test('saving and disabling a recurring schedule updates its timer and keeps manual starts independent', async t => {
   const th = await hostFor(t, { enabledPlugins })
   const { workflows, definitions } = th.host.ctx
@@ -159,7 +196,7 @@ test('schedule restores waiting and interrupted jobs before ticking, and keeps g
     const trigger = { type: 'schedule', definitionId: id, triggerId: 'tick' }
     if (id === 'waiting') await first.host.ctx.workflows.start(id, null, { trigger })
     else first.host.ctx.runStore.append('halted', [
-      { type: 'run/created', data: { definitionId: id, trigger, revision: record.revision, input: null } },
+      { type: 'run/created', data: { definitionId: id, workflowInstanceId: definitions.instanceId(id), trigger, revision: record.revision, input: null } },
       { type: 'run/interrupted', data: { callIndex: 1 } },
     ])
     definitions.saveGraph({ id, nodes: [nodes[1]!, nodes[0]!, nodes[2]!], edges: [] })

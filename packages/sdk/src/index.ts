@@ -72,6 +72,8 @@ export interface NodeExecutionContext {
   /** Stable graph node identity, independent of call index and iteration. */
   readonly nodeId?: string
   readonly workflow?: { definitionId: string; workflowTitle?: string }
+  /** Identity pinned at run creation. Recreating a deleted workflow gives it a new identity. */
+  readonly workflowInstanceId?: string
   /** Enforce the shared command denylist before dispatching commands for this run. */
   readonly guardCommands?: boolean
   /** Snapshot of the current template scope for nodes opting into literal config. */

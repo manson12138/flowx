@@ -1,5 +1,5 @@
 import { isAbsolute, relative } from 'node:path'
-import type { FileChange } from '@flowx/agent'
+import type { FileChange, Item } from '@flowx/agent'
 import { hidden, safeText } from '@flowx/discovery/privacy'
 import type { Payload } from './rpc.ts'
 
@@ -34,7 +34,7 @@ function patchRedactor() {
   }
 }
 
-export function editDetail(patch: string, kind?: string) {
+function editDetail(patch: string, kind?: string) {
   if (!patch.includes('-----BEGIN ')) return safeText(patch)
   const redact = patchRedactor()
   return patch.split('\n').map(row => {
@@ -42,6 +42,38 @@ export function editDetail(patch: string, kind?: string) {
     if (/^[+ -]/.test(row)) return row[0] + redact(row[0], row.slice(1))
     return safeText(row)
   }).join('\n')
+}
+
+// Keep the approval text and the activity in the same order. Raw file
+// contents can themselves contain path headers, so record their boundaries.
+export function editActivity(changes: Payload[]): Pick<Item, 'text' | 'detail' | 'action'> {
+  const names = changes.map(c => c.kind?.move_path ? c.path + ' → ' + c.kind.move_path : c.path)
+  const patches = changes.map(c => editDetail(typeof c.diff === 'string' ? c.diff : '', c.kind?.type))
+  const detail = patches.map((patch, i) => (changes.length > 1 ? names[i] + '\n' : '') + patch).join('\n')
+  const kind = changes[0]?.kind?.type
+  const change = ['add', 'delete'].includes(kind) && changes.every(c => c.kind?.type === kind) ? kind : undefined
+  const action: NonNullable<Item['action']> = { type: 'edit', path: changes.map(c => c.path).join('\n'), change }
+  const notice = '… 仅显示末尾内容 …\n'
+  const clipped = detail.length > 32000
+  const shift = clipped ? detail.length - 32000 : 0
+  const omitted = clipped ? shift + notice.length : 0
+  if (clipped || changes.some(c => c.kind?.move_path || (changes.length > 1 && ['add', 'delete'].includes(c.kind?.type)))) {
+    let offset = 0
+    action.parts = changes.map((c, i) => {
+      const path = c.kind?.move_path || c.path
+      const start = offset + (changes.length > 1 ? names[i].length + 1 : 0)
+      const end = start + patches[i].length
+      offset = end + 1
+      const part = { path, change: ['add', 'delete'].includes(c.kind?.type) ? c.kind.type : undefined,
+        start: Math.max(0, start - shift), end: Math.max(0, end - shift) }
+      if (start >= omitted) return part
+      const file: FileChange = { path, added: 0, removed: 0, preview: { lines: [] } }
+      append(file, patches[i], c.kind?.type)
+      // Do not assign the missing prefix's line numbers to the saved suffix.
+      return { ...part, start: 0, end: 0, truncated: true, added: file.added, removed: file.removed }
+    })
+  }
+  return { text: names.join('、'), detail: clipped ? notice + detail.slice(omitted) : detail, action }
 }
 
 function append(file: FileChange, patch: string, kind?: string) {

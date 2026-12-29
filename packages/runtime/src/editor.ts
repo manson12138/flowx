@@ -131,8 +131,10 @@ export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
   const previous = current && ctx.definitions.load(current)
   const plan = { disableTriggers: false, stop: [] as string[] }
   if (previous && hasNodeEdits(previous.graph.nodes, nodes)) {
+    const instance = ctx.definitions.instanceId(id)
     const runs = await ctx.workflows.listSummaries({ definitionId: id })
-    plan.stop = runs.filter(run => ['running', 'waiting', 'retry_wait'].includes(run.status)).map(run => run.runId).sort()
+    plan.stop = runs.filter(run => run.workflowInstanceId === instance &&
+      ['running', 'waiting', 'retry_wait'].includes(run.status)).map(run => run.runId).sort()
     const automatic = externalTriggerIds(ctx).has(id) || previous.triggers.some(t => t.type !== 'manual') ||
       (plan.stop.length > 0 && next.triggers.some(t => t.type !== 'manual'))
     plan.disableTriggers = automatic && ctx.definitions.triggersEnabled(id)

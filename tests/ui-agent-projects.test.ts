@@ -21,6 +21,76 @@ async function sidebar(t: TestContext, names: string[]) {
   return { tree, wait }
 }
 
+test('New chat leaves the project, keeps drafts separate and sends an unbound conversation to Recent', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', self: true, bindings: {} }
+  const provider = { id: 'codex', name: 'Codex', projectSessions: true, modes: [{ id: 'auto', name: '帮我批准' }] }
+  const projects = [project]
+  const chats: { id: string; provider: string; title: string; project: string }[] = []
+  const models: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent') return Response.json({ projects, chats, providers: [provider], channels: [] })
+    if (url.startsWith('/api/agent/models/')) {
+      models.push(url)
+      return Response.json([{ id: 'm', name: 'Model', efforts: [] }])
+    }
+    if (url === '/api/agent/turns') {
+      const data = JSON.parse(String(init.body))
+      chats.push({ id: 'chat', title: data.text, provider: data.provider, project: data.project })
+      return Response.json({ chat: 'chat', turn: 'turn' })
+    }
+    if (url === '/api/agent/chats/chat') return Response.json({ turns: [], requests: [] })
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: project.id })
+  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const click = async (selector: string) => (await wait(selector)).click()
+  const input = () => document.querySelector<HTMLTextAreaElement>('.ag-box textarea')!
+  const unbound = '[aria-label="未绑定项目，选择项目"]'
+  await click('[aria-label="创建插件"]')
+  const tree = await wait('.ag-tree')
+  tree.scrollTop = 24
+  await click('.ag-new')
+  await wait(unbound)
+  assert.equal(tree.scrollTop, 24)
+  assert.equal(tree.querySelector('.selected'), null)
+  assert.equal(document.activeElement, input())
+  assert.equal(input().value, '')
+  assert.doesNotMatch((await wait('.ag-empty')).textContent, /flowx|创建插件|项目代码/)
+  await wait('.ag-model')
+  assert.equal(models.at(-1), '/api/agent/models/codex')
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), '聊聊天')
+  input().dispatchEvent(new window.Event('input', { bubbles: true }))
+  await click(unbound)
+  await click('.ag-project-picker [title="/tmp/flowx"]')
+  await wait('[aria-label="flowx，选择项目"]')
+  assert.equal(input().value, '帮我创建一个插件，')
+  await click('[aria-label="flowx，选择项目"]')
+  await click('.ag-project-picker [aria-label="未绑定项目"]')
+  await wait(unbound)
+  assert.equal(input().value, '聊聊天')
+  await click('.ag-send:enabled')
+  await wait('.ag-tree > .ag-chat.selected [aria-label="聊聊天"]')
+  assert.equal(chats[0].project, '')
+  assert.equal(tree.querySelector('.ag-nested .ag-chat'), null)
+  await click('.ag-new')
+  await wait(unbound)
+  assert.equal(input().value, '')
+  await click('[aria-label="在 flowx 新建聊天"]')
+  await wait('[aria-label="flowx，选择项目"]')
+  assert.equal(input().value, '帮我创建一个插件，')
+  projects.length = 0
+  stream().emit('refresh', {})
+  await waitFor(() => !tree.querySelector('.ag-group'))
+  await click('.ag-tree > .ag-chat .ag-label')
+  await wait('.ag-messages')
+  await click('.ag-new')
+  await wait(unbound)
+  assert.equal(document.querySelector('.ag-dialog'), null)
+})
+
 test('Agent keeps the initially open project expanded when switching projects', async t => {
   const { tree, wait } = await sidebar(t, ['flowx', 'majiang'])
   const first = await wait('[aria-label="flowx，/tmp/flowx"][aria-expanded=true]')

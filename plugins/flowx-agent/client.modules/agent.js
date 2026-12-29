@@ -9,6 +9,7 @@ import { Composer } from './composer.js'
 import { uploadFiles } from './files.js'
 
 const empty = { projects: [], providers: [], chats: [], channels: [], sources: [] }
+const unbound = { id: '', name: '未绑定项目', bindings: {} }
 
 function mergeTurn(history, change, live) {
   const index = history.turns.findLastIndex(turn => turn.id === change.turn.id)
@@ -54,8 +55,10 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
   const disconnected = chat?.connected === false
   const channelId = chat?.channel && chat.id
-  const project = chat?.project === '' ? { id: '', name: '未绑定项目', bindings: {} }
-    : data.projects.find(p => p.id === (chat?.project || selection.project)) ?? data.projects[0]
+  const projectId = chat?.project ?? selection.project
+  const project = data === empty ? undefined : projectId === '' ? unbound
+    : data.projects.find(p => p.id === projectId) ?? data.projects[0] ?? unbound
+  const choices = [unbound, ...data.projects]
   const provider = chat ? data.providers.find(p => p.id === chat.provider) :
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
   const modelProject = !channelId && provider?.projectSessions && project?.id
@@ -96,7 +99,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
     fail('')
     if (main.current?.isConnected) {
       shell.closeSidebar()
-      input.current?.focus()
+      input.current?.focus({ preventScroll: true })
     }
   }
   async function updateChat(chat, action, fields) {
@@ -184,7 +187,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       editMessage: provider?.canEditMessages && !chat.channel && !chat.running && !busy ? editMessage : undefined,
-      workflowMessages: history?.workflowMessages,
+      workflowMessages: history?.workflowMessages, storage: state.storage,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
         change({ text })
         input.current?.focus()
@@ -193,12 +196,13 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
         h('span', { className: 'ag-avatar' },
           h('span', { className: 'ag-mascot', role: 'img', 'aria-label': (festival?.name ?? 'Flowx') + ' Agent' }),
           festival && h('button', { type: 'button', 'aria-label': '重播' + festival.name + '动画', onClick: festivals.replay })),
-        project ? h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
+        project === unbound && h('h1', null, '今天想聊点什么？'),
+        project === unbound && h('p', null, '这次聊天会使用独立的工作目录。'),
+        project?.id && h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
-            data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
-            button('添加项目', () => open({ type: 'add' }))), project.self ? '？' : ' 中做什么？')
-        : data !== empty && button('添加项目', () => open({ type: 'add' }), undefined, { className: 'ag-primary' }),
-        project && (project.self ? h('p', null, '你可以',
+            choices.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
+            button('添加项目', () => open({ type: 'add' }))), project.self ? '？' : ' 中做什么？'),
+        project?.id && (project.self ? h('p', null, '你可以',
           button('创建工作流', () => suggest('帮我创建一个工作流，')), '、',
           button('创建插件', () => suggest('帮我创建一个插件，')), '，或排查并修复 flowx 自身的问题。')
           : h('p', null, '可以了解项目代码、实现新功能、修复问题或运行测试。'))),
@@ -213,7 +217,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
-    !queue && project && !disconnected && h(Composer, { key, visit, project, projects: data.projects, desktop, FilePicker,
+    !queue && project && !disconnected && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
       upload: upload?.key === key ? upload?.controller : null,
       settings, select, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); select(project.id, null, id) },

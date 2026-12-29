@@ -307,7 +307,10 @@ export function apply(ctx: Context, config: unknown): void {
     const withOverview = query.get('overview') === '1' && definitionId && !status
     const filter = { definitionId, status: status ?? undefined }
     const unfinished = withOverview && workflows.unfinished()
-    const all = paged ? await workflows.listSummaries(filter) : await workflows.list(filter)
+    // The editor polls the current instance. History without overview keeps all pinned revisions.
+    const history = paged ? await workflows.listSummaries(filter) : await workflows.list(filter)
+    const instance = withOverview ? definitions.instanceId(definitionId!) : undefined
+    const all = withOverview ? history.filter(run => run.workflowInstanceId === instance) : history
     const matches = all.filter((run) =>
       (!trigger || triggerKind(run) === trigger) &&
       (!search || run.runId.toLowerCase().includes(search)))
@@ -322,7 +325,10 @@ export function apply(ctx: Context, config: unknown): void {
     const interrupted = new Map<string, number>()
     const activeRuns = all.filter(run => run.status === 'running' || run.status === 'waiting' || run.status === 'retry_wait')
     unfinished.sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? '') || a.runId.localeCompare(b.runId))
+    const instances = new Map<string, string | undefined>()
     for (const run of unfinished) {
+      if (!instances.has(run.definitionId)) instances.set(run.definitionId, definitions.instanceId(run.definitionId))
+      if (run.workflowInstanceId !== instances.get(run.definitionId)) continue
       if (run.status === 'interrupted') {
         interrupted.set(run.definitionId, (interrupted.get(run.definitionId) ?? 0) + 1)
       } else if (run.status === 'running' || !active.has(run.definitionId)) {

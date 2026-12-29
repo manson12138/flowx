@@ -141,12 +141,14 @@ export function apply(ctx: Context, raw: unknown) {
   // An exported graph contains a reference, never the authority to grant another
   // node, project, provider or installation access. Check again at execution.
   function accessKey(definitionId: string, nodeId: string, owner: string, providerId: string, projectId: string, mode: string) {
-    return 'workflow-access:' + JSON.stringify([definitionId, nodeId, owner, providerId, projectId, mode])
+    const instance = ctx.definitions?.instanceId(definitionId)
+    if (instance) return 'workflow-access:' + JSON.stringify([instance, nodeId, owner, providerId, projectId, mode])
   }
   function authorized(location: { definitionId?: string; nodeId?: string } | undefined, owner: string,
     providerId: string, projectId: string, mode: string, grant: unknown) {
-    return location?.definitionId && location.nodeId && typeof grant === 'string' && grant &&
-      ctx.storage.get(accessKey(location.definitionId, location.nodeId, owner, providerId, projectId, mode)) === grant
+    const key = location?.definitionId && location.nodeId &&
+      accessKey(location.definitionId, location.nodeId, owner, providerId, projectId, mode)
+    return key && typeof grant === 'string' && grant && ctx.storage.get(key) === grant
   }
   const needsApproval = '请在此节点的权限模式中重新选择「完全访问」并手动确认'
   ctx.provide<AgentsService>('agents', {
@@ -368,6 +370,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (data.confirmed !== true || mode?.policy !== 'full-access') invalid(needsApproval)
     const projectId = data.project ? project(string(data.project)).id : ''
     const key = accessKey(definitionId, nodeId, owner, agent.id, projectId, mode.id)
+    if (!key) invalid('请先保存工作流，再确认完全访问')
     const accessGrant = ctx.storage.get(key) ?? randomUUID()
     ctx.storage.set(key, accessGrant)
     return { accessGrant }
@@ -532,6 +535,18 @@ export function apply(ctx: Context, raw: unknown) {
     const update = job?.turn.id === turn ? job.pendingDetails.get(item) : undefined
     if (saved || update) return { ...saved, ...update }
   }
+  post('/chats/:id/activity-order', async (data, id, signal) => {
+    const entry = chat(id)
+    const agent = chatAgent(entry)
+    const turn = string(data.turn)
+    if (!entry.project || entry.channel || !agent?.activityOrder) return []
+    const session = store.activitySession(id, turn)
+    if (!session) return []
+    const order = await agent.activityOrder(checkedDirectory(project(entry.project).cwd), session, signal).catch(() => [])
+    if (signal.aborted || store.activitySession(id, turn) !== session) return []
+    const ids = store.activityIds(id, turn)
+    return order.filter(item => ids.has(item.id))
+  })
   post('/chats/:id/file-preview', (data, id) => {
     const { index } = data
     if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) invalid('请检查文件序号')
@@ -626,7 +641,7 @@ export function apply(ctx: Context, raw: unknown) {
     const entry = chat(id)
     idle(entry.id)
     if (entry.channel) invalid('通讯会话由对应应用管理，不能改名或归档')
-    store.edit(entry.id, data.archive ? entry.title : string(data.title, 100), data.archive === true)
+    store.edit(entry.id, data.archive === true ? null : string(data.title, 100), data.archive === true)
     if (data.archive === true) grants.delete(entry.id)
     send('refresh')
     return { ok: true }
@@ -834,8 +849,7 @@ export function apply(ctx: Context, raw: unknown) {
     if ((direct || message) && !existing?.channel) invalid('请选择已连接的通讯应用会话')
     if (existing) idle(existing.id)
     if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在 Apps 重新连接')
-    const unbound = (origin || existing?.project === '') && (data.project === undefined || data.project === '')
-    const value = unbound ? undefined : project(string(data.project))
+    const value = data.project === undefined || data.project === '' ? undefined : project(string(data.project))
     const projectId = value?.id ?? ''
     if (!value && (origin?.issue || origin?.worktree)) invalid('关联事项或使用独立 worktree 需要选择本地项目')
     const { provider: agent, owner } = provider(string(data.provider))

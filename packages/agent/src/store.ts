@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { basename, isAbsolute, join } from 'node:path'
 import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { toUSVString } from 'node:util'
+import { hidden, safeText } from '@flowx/discovery/privacy'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
@@ -59,6 +60,12 @@ export interface Turn {
 }
 
 type MessageText = AgentProvider['messageText']
+
+function previewTitle(text: string) {
+  // Redact before clipping so a credential crossing the limit cannot leak a prefix.
+  const line = safeText(text).replaceAll(hidden, '•••').replace(/\s+/g, ' ').trim()
+  return line.length <= 100 ? line : line.slice(0, 99).replace(/[\uD800-\uDBFF]$/, '') + '…'
+}
 
 // Read only conversation fields for counts and model history. In particular
 // neither path needs to materialize attachments or tool payloads.
@@ -171,6 +178,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     SELECT c.rowid AS position,c.id,c.project,c.provider,c.owner,c.session,c.model,c.effort,c.mode,c.updated,c.archived,
       a.definition_id AS definitionId,w.run_id AS runId,channel.name AS channel,pins.rowid AS pinOrder,
       EXISTS (SELECT 1 FROM agent_current_turns WHERE chat=c.id AND status='completed') AS completed,
+      CASE WHEN c.title='' AND a.turn IS NULL AND channel.chat IS NULL THEN t.id END AS previewTurn,
       CASE WHEN c.title<>'' THEN c.title
         WHEN a.turn IS NOT NULL
         THEN coalesce(nullif(trim(a.workflow_title),''),a.definition_id,'工作流') || ' · ' ||
@@ -180,10 +188,14 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     JOIN agent_chat_times times ON times.chat=c.id
     LEFT JOIN agent_channels channel ON channel.chat=c.id
     LEFT JOIN agent_chat_pins pins ON pins.chat=c.id
-    LEFT JOIN agent_turns t ON t.rowid=(SELECT rowid FROM agent_turns WHERE chat=c.id ORDER BY rowid LIMIT 1)
+    LEFT JOIN agent_turns t ON t.rowid=(SELECT position FROM agent_current_turns WHERE chat=c.id ORDER BY position LIMIT 1)
     LEFT JOIN agent_tasks a ON a.turn=t.id
     LEFT JOIN agent_workflow_turns w ON w.turn=t.id
   `)
+  // Only the Agent list needs message previews. Reuse them across refreshes
+  // so large image attachments in the same JSON aren't parsed on every update.
+  const firstText = db.prepare("SELECT input->>'text' AS text FROM agent_turns WHERE id=?")
+  let previews = new Map<string, string>()
   function add(path: string) {
     const cwd = directory(path)
     const row = db.prepare(`INSERT INTO agent_projects(id,cwd,name,bindings) VALUES (?,?,?,'{}')
@@ -265,7 +277,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       else db.prepare('DELETE FROM agent_chat_pins WHERE chat=?').run(id)
     },
     runningChats(ids: ReadonlySet<string>) {
-      // Keep launch order and use the same generated titles as the sidebar.
+      // Keep launch order and omit message previews from the navigation badge.
       return db.prepare(`SELECT c.id,c.project,c.title,c.channel,
           CASE WHEN p.cwd=? THEN 'flowx' ELSE p.name END AS projectName
         FROM json_each(?) j JOIN agent_named_chats c ON c.id=j.value
@@ -273,13 +285,20 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         ORDER BY j.key`).all(selfCwd, JSON.stringify([...ids])).map(row => ({ ...row, id: String(row.id) }))
     },
     chats(archived = false, canResume?: (chat: Chat) => boolean) {
-      return db.prepare(`SELECT id,project,provider,title,definitionId,runId,model,effort,mode,updated,owner,session,
+      const previous = previews
+      previews = new Map()
+      return db.prepare(`SELECT id,project,provider,title,previewTurn,definitionId,runId,model,effort,mode,updated,owner,session,
         pinOrder,completed FROM agent_named_chats
         WHERE archived=? AND channel IS NULL
           AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY pinOrder DESC,updated DESC`).all(Number(archived))
         .map(row => {
-          const { owner, session, completed, definitionId, runId, pinOrder, ...summary } = row
-          return { ...summary, id: String(row.id), title: String(row.title), pinned: pinOrder != null,
+          const { owner, session, completed, definitionId, runId, pinOrder, previewTurn, ...summary } = row
+          let preview = ''
+          if (typeof previewTurn === 'string') {
+            preview = previous.get(previewTurn) ?? previewTitle(String(firstText.get(previewTurn)!.text))
+            previews.set(previewTurn, preview)
+          }
+          return { ...summary, id: String(row.id), title: preview || String(row.title), pinned: pinOrder != null,
             workflowRun: runId ? { definitionId, runId } : null,
             resumable: !!canResume?.(row as unknown as Chat) }
         })
@@ -316,8 +335,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       }
       return { startedAt: summary.startedAt, lastMessageAt: summary.lastMessageAt, messageCount }
     },
-    edit(id: string, title: string, archive: boolean) {
-      db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
+    edit(id: string, title: string | null, archive: boolean) {
+      db.prepare('UPDATE agent_chats SET title=coalesce(?,title), archived=? WHERE id=?').run(title, Number(archive), id)
     },
     branch(entry: Chat, target: string, mode: string) {
       return withTransaction(db, () => {
@@ -403,6 +422,16 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       const row = db.prepare(`SELECT i.value FROM agent_current_turns t, json_each(t.items) i
         WHERE t.chat=? AND t.id=? AND i.value->>'id'=? AND i.value->>'type'='activity'`).get(chat, turn, item)
       if (row) return JSON.parse(String(row.value))
+    },
+    activitySession(chat: string, turn: string) {
+      const row = db.prepare(`SELECT s.session FROM agent_current_turns t JOIN agent_turn_sessions s ON s.turn=t.source_turn
+        WHERE t.chat=? AND t.id=? AND t.status='completed'`).get(chat, turn)
+      if (row) return String(row.session)
+    },
+    activityIds(chat: string, turn: string) {
+      const rows = db.prepare(`SELECT i.value->>'id' AS id FROM agent_current_turns t, json_each(t.items) i
+        WHERE t.chat=? AND t.id=?`).all(chat, turn)
+      return new Set(rows.map(row => String(row.id)))
     },
     generationSession(chat: string, turn: string, item: string) {
       const row = db.prepare(`SELECT s.session FROM agent_current_turns t JOIN agent_turn_sessions s ON s.turn=t.source_turn,

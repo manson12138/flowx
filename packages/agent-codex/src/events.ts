@@ -1,7 +1,7 @@
 import type { Approval, RuntimeMcp, Item, Question, TurnSink } from '@flowx/agent'
 import { safeText } from '@flowx/discovery/privacy'
 import type { Event, Payload } from './rpc.ts'
-import { editDetail, fileChanges } from './changes.ts'
+import { editActivity, fileChanges } from './changes.ts'
 import { toolDetails } from './tool-details.ts'
 import { messageText } from './message-text.ts'
 import { activityLabels, publicHeadings, type GenerateLabel } from './activity-labels.ts'
@@ -12,17 +12,32 @@ function tail(text?: string) {
   return notice + text.slice(notice.length - 32000)
 }
 
-function commandAction(actions: Payload[], cwd?: string): Item['action'] {
-  const first = actions[0]
-  if (first && actions.every(a => a.type === 'read')) {
-    return { type: 'read', target: actions.map(a => a.name || a.path).join('、'),
-      path: actions.map(a => a.path || a.name).join('\n'), cwd }
+function commandField(value: unknown) {
+  return typeof value === 'string' ? safeText(value) : undefined
+}
+
+function commandStep(action: Payload) {
+  const command = commandField(action.command)?.trim() ?? ''
+  const path = commandField(action.path)
+  const name = commandField(action.name)
+  switch (action.type) {
+    case 'read': return { type: 'read' as const, command, path: path || name, target: name || path }
+    case 'search': return { type: 'search' as const, command, path, target: commandField(action.query) }
+    case 'listFiles': return { type: 'list' as const, command, path }
+    default: return { type: 'command' as const, command }
   }
-  if (actions.length === 1) {
-    if (first.type === 'search') return { type: 'search', target: first.query ?? undefined, path: first.path ?? undefined }
-    if (first.type === 'listFiles') return { type: 'list', path: first.path ?? undefined }
+}
+
+export function commandAction(item: Payload, previous?: Item): Item['action'] {
+  const cwd = commandField(item.cwd) ?? previous?.action?.cwd
+  const durationMs = item.durationMs ?? previous?.action?.durationMs
+  const steps = item.commandActions?.map(commandStep)
+  if (!steps?.length) return { type: 'command', ...previous?.action, cwd, durationMs }
+  if (steps.length === 1) {
+    const { command, ...action } = steps[0]
+    return { ...action, cwd, durationMs, steps: command && command !== commandField(item.command) ? steps : undefined }
   }
-  return { type: 'command', cwd }
+  return { type: 'command', cwd, durationMs, steps }
 }
 
 function label(value: unknown) {
@@ -126,16 +141,9 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
     ({ id, type: 'activity', status, text, detail: tail(detail), action })
   switch (item.type) {
     case 'commandExecution':
-      return { ...tool(item.command, item.aggregatedOutput, commandAction(item.commandActions ?? [], item.cwd ?? previous?.action?.cwd)),
+      return { ...tool(commandField(item.command) ?? previous?.text ?? '', commandField(item.aggregatedOutput), commandAction(item, previous)),
         exitCode: item.exitCode ?? undefined }
-    case 'fileChange': {
-      const paths = item.changes.map((c: Payload) => c.kind?.move_path ? c.path + ' → ' + c.kind.move_path : c.path)
-      const diff = item.changes.map((c: Payload, i: number) =>
-        (paths.length > 1 ? paths[i] + '\n' : '') + editDetail(typeof c.diff === 'string' ? c.diff : '', c.kind?.type)).join('\n')
-      const change = item.changes[0]?.kind?.type
-      return tool(paths.join('、'), diff, { type: 'edit', path: item.changes.map((c: Payload) => c.path).join('\n'),
-        change: ['add', 'delete'].includes(change) && item.changes.every((c: Payload) => c.kind?.type === change) ? change : undefined })
-    }
+    case 'fileChange': return { id, type: 'activity', status, ...editActivity(item.changes) }
     case 'webSearch': {
       const a = item.action
       const target = a?.type === 'findInPage' && a.pattern ? "'" + a.pattern + "'" + (a.url ? ' in ' + a.url : '')
@@ -177,6 +185,9 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
 
 export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: GenerateLabel) {
   const items = new Map<string, Item>()
+  // Keep a bounded raw tail only while streaming. Redacting each fragment
+  // separately would expose the second half of a split credential.
+  const commandOutput = new Map<string, string>()
   // Deltas and textless completions refer to the original message. Never
   // concatenate new tokens onto a filtered prefix or a formatted review.
   const messages = new Map<string, Item>()
@@ -235,7 +246,8 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
         }
         if (source.type === 'commandExecution') {
           if (!item.detail) item.detail = previous?.detail
-          if (!source.commandActions?.length && previous?.action) item.action = previous.action
+          if (method === 'item/completed') commandOutput.delete(item.id)
+          else if (source.aggregatedOutput) commandOutput.set(item.id, source.aggregatedOutput.slice(-32000))
         }
       } else {
         item.phase ??= previous?.phase
@@ -254,7 +266,11 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
       put({ id: p.itemId, type: 'plan', text: (items.get(p.itemId)?.text ?? '') + p.delta })
     } else if (method === 'item/commandExecution/outputDelta') {
       const item = items.get(p.itemId)
-      if (item) put({ ...item, detail: tail((item.detail || '') + p.delta) })
+      if (item?.status === 'inProgress') {
+        const raw = (commandOutput.get(item.id) ?? '') + p.delta
+        commandOutput.set(item.id, raw.slice(-32000))
+        put({ ...item, detail: tail(safeText(raw)) })
+      }
     } else if (method === 'turn/plan/updated') {
       const text = p.plan.map((step: Payload) => (step.status === 'completed' ? '✓ ' : '· ') + step.step).join('\n')
       put({ id: 'plan', type: 'plan', text })

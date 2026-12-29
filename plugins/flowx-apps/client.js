@@ -43,7 +43,7 @@ const CSS = `
   border-radius: 9px; color: var(--fx-ink); background: var(--fx-input); outline: none;
 }
 .fx-apps dialog a { display: inline-block; margin-top: 10px; color: var(--fx-blue); text-underline-offset: 3px; }
-.fx-apps dialog a.fx-btn { display: inline-flex; margin: 0; color: var(--fx-inverse); text-decoration: none; }
+.fx-apps dialog a.fx-btn { display: inline-flex; margin: 0; color: var(--fx-inverse); }
 .fx-apps dialog p { overflow-wrap: anywhere; }
 .fx-apps dialog .fx-apps-feedback { color: var(--fx-amber); }
 .fx-apps dialog .fx-apps-feedback:empty { display: none; }
@@ -651,10 +651,15 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
         if (receipt?.status === 'connected') remindAfterConnect(app, receipt)
         return
       }
-      notice(app.name + { connect: ' 已连接。', bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action])
+      const success = app.name + { connect: ' 已连接。', bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action]
+      const localStatus = app.method === 'local' && (action === 'connect' || action === 'probe')
+      // Wait for the local detail view before announcing success to avoid duplicate status messages.
+      notice(localStatus ? '' : success)
       const connected = action === 'connect' || action === 'bind'
       if (connected) remindAfterConnect(app, result)
       await load({ connected: connected ? app.id : undefined })
+      if (localStatus && !disposed && !message.textContent &&
+        !(view?.showsConnectionStatus && catalog?.get(filter)?.app?.id === app.id)) notice(success)
     } catch (error) {
       if (disposed) return
       if (oauth && app.device) return notice(error.message, true)

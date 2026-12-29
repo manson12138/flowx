@@ -123,7 +123,8 @@ export class RuntimeService implements WorkflowsService {
 
   private previousScope(definitionId: string, graph: WorkflowGraph, nodeId: string, sourceId: string) {
     const source = this.readFold(sourceId)
-    if (!source || source.definitionId !== definitionId || !isTerminalStatus(source.status)) {
+    if (!source || source.definitionId !== definitionId ||
+        source.workflowInstanceId !== this.definitions.instanceId(definitionId) || !isTerminalStatus(source.status)) {
       throw new FlowxError('UPSTREAM_UNAVAILABLE', '请选择当前工作流已结束的运行')
     }
     const record = this.definitions.get(definitionId, source.revision)
@@ -160,7 +161,8 @@ export class RuntimeService implements WorkflowsService {
   ): Promise<{ runId: string }> {
     this.requireReady()
     const record = this.definitions.get(definitionId)
-    if (!record) {
+    const workflowInstanceId = this.definitions.instanceId(definitionId)
+    if (!record || !workflowInstanceId) {
       throw new FlowxError('DEFINITION_NOT_FOUND', `workflow definition "${definitionId}" was not found`)
     }
     const trigger = options?.trigger
@@ -191,6 +193,7 @@ export class RuntimeService implements WorkflowsService {
     }
     const data: Record<string, unknown> = {
       definitionId: record.id,
+      workflowInstanceId,
       revision: record.revision,
       workflowTitle: record.title || record.id,
       input: parsedInput,
@@ -585,6 +588,7 @@ export class RuntimeService implements WorkflowsService {
       const exec: NodeExecutionContext = {
         nodeId: graph.nodeId,
         workflow: { definitionId: record.id, workflowTitle: initialFold.workflowTitle },
+        workflowInstanceId: initialFold.workflowInstanceId,
         ...initialFold.guardCommands && { guardCommands: true },
         graphContext: context,
         runId,

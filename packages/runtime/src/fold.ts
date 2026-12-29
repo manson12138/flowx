@@ -79,6 +79,7 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
   const fold: RunFold = {
     runId, tail, status, calls, contextCalls, waits, callCount: calls.size,
     definitionId: typeof start?.definitionId === 'string' ? start.definitionId : '',
+    workflowInstanceId: typeof start?.workflowInstanceId === 'string' ? start.workflowInstanceId : '',
     revision: typeof start?.revision === 'string' ? start.revision : '',
     input: start?.input, createdAt: created?.ts, updatedAt: events.at(-1)?.ts,
   }

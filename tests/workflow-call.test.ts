@@ -5,7 +5,7 @@ import { canonicalJson, sha256, type AnyNodeDefinition, type JournalEvent } from
 import { upperNode } from './fixtures/plugins/zz-test-nodes/src/index.ts'
 import { apply as applyWorkflowCall } from '../packages/workflow-call/src/index.ts'
 import { apply as applyFlowNodes } from '../packages/node-flow/src/index.ts'
-import { coreFor, createCoreHarness, echoNode, makeTempDir, waitFor, writeGraph, writeSteps } from './helpers.ts'
+import { coreFor, createCoreHarness, echoNode, makeTempDir, runToIdle, waitFor, writeGraph, writeSteps } from './helpers.ts'
 
 const askNode = {
   name: 'ask',
@@ -68,6 +68,43 @@ const attempts = (events: JournalEvent[]) => events.map(e => [e.type, e.data.att
 const recovered = [
   ['run/created', undefined], ['step/started', 1], ['step/started', 2], ['step/completed', 2], ['run/completed', undefined],
 ]
+
+test('workflow.disableTriggers only switches off its own workflow and never accepts a target', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'parent', ['workflow.call', { definitionId: 'child', input: { definitionId: 'parent' } }])
+  writeSteps(dir, 'child', ['workflow.disableTriggers'])
+  writeSteps(dir, 'invalid', ['workflow.disableTriggers', { definitionId: 'parent' }])
+  const { ctx, definitions, workflows } = callHarness(t, dir, [])
+  const disabled: string[] = []
+  ctx.on('flowx/triggers-disabled', id => disabled.push(id))
+
+  const parent = await runToIdle(workflows, 'parent')
+  const output = { definitionId: 'child', triggersEnabled: false }
+  assert.partialDeepStrictEqual(parent.output, { status: 'completed', output })
+  assert.equal(definitions.triggersEnabled('child'), false)
+  await assert.rejects(workflows.start('child', null, { trigger: { type: 'webhook' } }), { code: 'INVALID_STATE' })
+  const manual = await workflows.start('child', null, { trigger: { type: 'manual' } })
+  await workflows.waitForIdle()
+  assert.deepEqual((await workflows.get(manual.runId))?.output, output)
+  assert.equal((await runToIdle(workflows, 'invalid')).error?.code, 'SCHEMA_VALIDATION')
+  assert.equal(definitions.triggersEnabled('invalid'), true)
+  assert.equal(definitions.triggersEnabled('parent'), true)
+  assert.deepEqual(disabled, ['child'])
+})
+
+test('replaying a completed workflow.disableTriggers step respects a later manual re-enable', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'once', ['workflow.disableTriggers'], ['ask', { question: 'continue?' }])
+  const { definitions, workflows } = callHarness(t, dir, [askNode])
+  const run = await runToIdle(workflows, 'once')
+  assert.ok(run.wait)
+  assert.equal(definitions.triggersEnabled('once'), false)
+  definitions.setTriggersEnabled('once', true)
+  await workflows.resume(run.wait.waitId, 'done')
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(run.runId))?.output, 'done')
+  assert.equal(definitions.triggersEnabled('once'), true)
+})
 
 for (const restart of [false, true]) {
   test(restart ? 'recovered parent re-attaches to its deterministic child run instead of starting a duplicate'

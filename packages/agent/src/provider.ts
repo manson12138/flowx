@@ -132,8 +132,14 @@ export interface Item {
     target?: string
     path?: string
     cwd?: string
+    /** Ordered actions reported for one shell invocation. Output and approval belong to the parent. */
+    steps?: { type: 'read' | 'list' | 'search' | 'command'; command: string; path?: string; target?: string }[]
+    durationMs?: number
     count?: number
     change?: 'add' | 'delete'
+    /** Boundaries in the redacted detail for raw, moved or clipped file edits. */
+    parts?: { path: string; change?: 'add' | 'delete'; start: number; end: number
+      truncated?: boolean; added?: number; removed?: number }[]
     /** Wall clock time for the same generation across reconnects. */
     startedAt?: number
   }
@@ -210,6 +216,8 @@ export interface AgentProvider {
   projectEdits?: boolean
   /** Read a generated image at a host-recorded project turn, never a client-supplied path. */
   generatedImage?(cwd: string, session: string, item: string, signal: AbortSignal): Promise<string | undefined>
+  /** Recorded order of a finished project turn and its individual shell actions. */
+  activityOrder?(cwd: string, session: string, signal: AbortSignal): Promise<Pick<Item, 'id' | 'action'>[]>
   canResume?(session: string): boolean
   /** Default for new chats and workflow calls. Falls back to the first mode. */
   defaultChatMode?: string

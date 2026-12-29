@@ -69,6 +69,7 @@ export interface RunView {
   runId: string
   target?: GraphRunTarget
   definitionId: string
+  workflowInstanceId: string
   revision: string
   status: RunStatus
   input: unknown
@@ -86,7 +87,7 @@ export interface RunView {
 }
 
 export type RunSummary = Readonly<Pick<RunView,
-  'runId' | 'definitionId' | 'revision' | 'status' | 'createdAt' | 'updatedAt' | 'callCount' | 'trigger' | 'target'
+  'runId' | 'definitionId' | 'workflowInstanceId' | 'revision' | 'status' | 'createdAt' | 'updatedAt' | 'callCount' | 'trigger' | 'target'
 >>
 
 export interface ListRunsFilter {
@@ -118,6 +119,7 @@ export interface StartOptions extends RunRestrictions {
 export interface UnfinishedRun {
   runId: string
   definitionId: string
+  workflowInstanceId: string
   status: 'running' | 'waiting' | 'retry_wait' | 'interrupted'
   createdAt?: string
   changedAt?: string

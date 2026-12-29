@@ -107,7 +107,7 @@ export class RunJournal {
   }
 
   private track(runId: string, status: RunStatus, changedAt: string | undefined,
-    first: { definitionId?: unknown; trigger?: unknown; triggerSummary?: unknown }, createdAt?: string) {
+    first: { definitionId?: unknown; workflowInstanceId?: unknown; trigger?: unknown; triggerSummary?: unknown }, createdAt?: string) {
     const previous = this.active.get(runId)
     if (previous?.status === status) return false
     if (previous) this.counts[previous.status]--
@@ -115,6 +115,7 @@ export class RunJournal {
     // Only the creation record carries identity. Never retain the trigger payload.
     const trigger = triggerSummary(first.triggerSummary ?? first.trigger)
     const identity = previous ?? { runId, definitionId: String(first.definitionId), createdAt,
+      workflowInstanceId: String(first.workflowInstanceId ?? ''),
       triggerType: trigger?.type, triggerId: trigger?.triggerId }
     this.active.set(runId, { ...identity, status, changedAt })
     this.counts[status]++
@@ -137,7 +138,7 @@ export class RunJournal {
       if (definitionId !== undefined && run.definitionId !== definitionId) continue
       const { revision, status, createdAt, updatedAt, callCount, target } = run
       const trigger = triggerSummary(events[0]!.data.triggerSummary ?? run.trigger)
-      summaries.push({ runId, definitionId: run.definitionId, revision, status, createdAt, updatedAt,
+      summaries.push({ runId, definitionId: run.definitionId, workflowInstanceId: run.workflowInstanceId, revision, status, createdAt, updatedAt,
         callCount, trigger, ...(target && { target }) })
     }
     return summaries

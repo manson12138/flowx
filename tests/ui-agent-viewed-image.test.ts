@@ -155,18 +155,18 @@ test('Agent groups viewed images, preserves live previews and releases them on c
   assert.ok(!find('.ag-viewed'))
   deleted = true
   steps.click()
-  const galleryButton = await get('.ag-viewed .ag-group-toggle[aria-label="已查看 3 张图像"]')
+  const galleryButton = await get('.ag-viewed .ag-group-toggle[aria-label="已查看 4 张图像"]')
   assert.equal(galleryButton.getAttribute('aria-expanded'), 'false')
   assert.equal(find('.ag-viewed .fx-media-thumb'), null)
   assert.equal(requests.length, 6)
   galleryButton.click()
   const unavailable = await get('.ag-viewed button[title^="无法预览"]')
   await waitFor(() => !find('.ag-viewed .fx-media-thumb'))
-  assert.equal(document.querySelectorAll('.ag-viewed').length, 2)
+  assert.equal(document.querySelectorAll('.ag-viewed').length, 1, 'a command does not split the gallery')
   assert.equal(unavailable.getAttribute('aria-expanded'), 'false')
-  assert.equal(find('.ag-result')?.textContent, '失败')
-  assert.equal(requests.length, 9)
-  assert.equal(find('.ag-viewed [aria-label="已查看 1 张图像"]')?.getAttribute('aria-expanded'), 'false')
+  find('.ag-history-group:not(.ag-viewed) .ag-group-toggle')!.click()
+  assert.equal((await get('.ag-result')).textContent, '失败')
+  assert.equal(requests.length, 10)
   deleted = false
   unavailable.click()
   const restored = (await get('.fx-media-thumb img') as HTMLImageElement).src

@@ -27,7 +27,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     { id: 'full-access', policy: 'full-access', name: '完全访问', confirmation: 'Codex 将能执行操作' }] }
   const providers = [provider]
   let sent: any
-  let chatTitle = '新聊天 · 02-03 09:04:12'
+  let chatTitle: string | undefined
   const replies: unknown[] = []
   const turn = { id: 'one', chat: 'c', status: 'running', input: { text: '测试', images: [] }, items: [] }
   const previews: number[] = []
@@ -53,7 +53,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
       return Response.json({ id: 'demo' })
     }
     if (url === '/api/agent') return Response.json({ providers, sources: [{ id: 'jira', name: 'Jira' }], projects: available,
-      settings: { archiveDays: 3, concurrency: 1 }, channels: [], chats: sent ? [{ id: 'c', title: chatTitle, running: true, ...sent }] : [] })
+      settings: { archiveDays: 3, concurrency: 1 }, channels: [], chats: sent ? [{ id: 'c', title: chatTitle ?? sent.text, running: true, ...sent }] : [] })
     if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
     if (url === '/api/agent/models/second') return Response.json([{ id: 'other', name: 'Other', efforts: [] }])
     if (url === '/api/agent/models/codex?project=p' || url === '/api/agent/models/codex?project=demo') return Response.json([
@@ -322,6 +322,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     assert.ok(!find(selector + ' .ag-label')!.hasAttribute('title'))
   }
   const chatLabel = find('.ag-nested .ag-chat .ag-label')!
+  assert.equal(chatLabel.textContent, turn.input.text)
+  assert.equal(find('.ag-tree > .ag-chat .ag-label')!.textContent, turn.input.text)
   const projectSpin = await wait('.ag-nested .ag-spin path')
   const recentSpin = await wait('.ag-tree > .ag-chat .ag-spin path')
   assert.notEqual(projectSpin, recentSpin)
@@ -365,7 +367,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(clipped.style.getPropertyValue('--tip-anchor'), '45px')
   chatLabel.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true }))
   assert.equal(find('[role=tooltip]'), null)
-  assert.equal(find('.ag-head')!.textContent, chatTitle)
+  assert.equal(find('.ag-head')!.textContent, turn.input.text)
   const messages = find('.ag-messages')!
   const snapshots = calls.filter(url => url === '/api/agent/chats/c').length
   chatTitle = '消息流过渡效果优化'
@@ -464,6 +466,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   feed.scrollTop = 60
   Object.defineProperty(feed, 'scrollHeight', { configurable: true, get: () =>
     expand.getAttribute('aria-expanded') === 'true' ? 260 : 60 })
+  feed.dispatchEvent(new window.Event('scroll'))
   expand.focus()
   expand.click()
   await wait(lastBlock + ' [data-line="16"]')
@@ -473,7 +476,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const finalCode = longCode + '\nconsole.log(43)'
   appendCode(finalCode + '\n```')
   await wait(lastBlock + ' [data-line="17"]')
-  assert.equal(feed.scrollTop, 60)
+  assert.equal(feed.scrollTop, 260)
   assert.equal(find(lastBlock + ' [aria-label="收起代码"]'), expand)
   assert.equal(document.activeElement, expand)
   assert.equal(find(lastBlock + ' pre'), unlabelled)
@@ -484,8 +487,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('dialog.fx-modal button')!.click()
   expand.click()
   await wait(lastBlock + ' [aria-expanded=false]')
+  feed.scrollTop = 60
+  feed.dispatchEvent(new window.Event('scroll'))
   assert.equal(unlabelled.querySelectorAll('[data-line]').length, 12)
-  assert.equal(find('.ag-latest'), null)
+  assert.ok(find('.ag-latest[inert]'))
   Reflect.deleteProperty(feed, 'scrollHeight')
   const searchTool = { id: 'search-tool', type: 'activity', text: '搜索 Flowx 能力', status: 'completed',
     tool: { name: 'flowx_runtime · flowx_search', input: '城市天气', durationMs: 0, detailsVersion: 1 } }
@@ -516,7 +521,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(window.getComputedStyle(computerButton).outlineStyle, 'none')
   feed.scrollTop = 80
   Object.defineProperty(feed, 'scrollHeight', { configurable: true, get: () =>
-    computerButton.getAttribute('aria-expanded') === 'true' ? 280 : 80 })
+    computerButton.getAttribute('aria-expanded') === 'true' ? 480 : 280 })
+  feed.dispatchEvent(new window.Event('scroll'))
+  await wait('.ag-latest:not([inert])')
   computerButton.click()
   assert.match((await wait('.ag-activity:last-child .ag-tool-details')).textContent!, /cua_repl · js.*检查插件市场/)
   const script = await wait('.ag-activity:last-child pre[aria-label="调用参数"]')

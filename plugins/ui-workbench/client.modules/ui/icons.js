@@ -22,6 +22,11 @@ const NODE_ICONS = {
     line: 'M11 12H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h5a3 3 0 0 1 3 3v2M10 12h8a3 3 0 0 1 3 3v3a3 3 0 0 1-3 3h-5a3 3 0 0 1-3-3v-6',
     accent: 'M6.8 5.4v4.2l3.8-2.1ZM14 14.2v4.6l4-2.3Z',
   },
+  'workflow.disableTriggers': {
+    color: 'var(--fx-purple)',
+    line: 'M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6Z',
+    accent: 'M8 15a3 3 0 1 1 0-6 3 3 0 1 1 0 6Z',
+  },
   'flow.if': {
     color: 'var(--fx-amber)',
     line: 'M3 12h3q3 0 5-3l1-1.5Q13.7 5 16 5h5m-3-3 3 3-3 3M8 12q1.5.3 3 3l1 1.5Q13.7 19 16 19h5m-3-3 3 3-3 3',

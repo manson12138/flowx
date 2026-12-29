@@ -23,7 +23,7 @@ function current(ctx: Context, workflowId: string, revision?: string) {
 function guard(ctx: Context, workflowId: string) {
   function version() {
     const record = ctx.definitions.get(workflowId)
-    return record && JSON.stringify(snapshot(ctx, record))
+    return record && JSON.stringify([ctx.definitions.instanceId(workflowId), snapshot(ctx, record)])
   }
   const expected = version()
   return () => {

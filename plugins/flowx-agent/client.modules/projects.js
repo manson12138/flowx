@@ -149,7 +149,9 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
     h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
       'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),
       onKeyDown: e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) filter('') } }),
-    button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天'], { className: 'ag-new' }),
+    button('新聊天', () => select(''), [icon('new'), '新聊天'], {
+      className: 'ag-new', 'aria-current': project?.id === '' && !chatId && section !== 'queue' ? 'page' : undefined,
+    }),
     h('div', { className: 'ag-row' + (section === 'queue' ? ' selected' : '') },
       button('Agent 队列', showQueue, [icon('menu'), 'Agent 队列'], { className: 'ag-label' }),
       queued.some(t => t.waiting) && progress(true),

@@ -99,6 +99,7 @@ test('market submissions retain draft edits, require public confirmation and pre
   await waitFor(() => find('dialog[open] code')?.textContent === 'ABCD-1234')
   assert.equal(open.mock.callCount(), 1)
   assert.equal(find('dialog[open] a').getAttribute('href'), 'https://github.com/login/device')
+  assert.equal(window.getComputedStyle(find('dialog[open] a')).textDecoration, 'underline')
   assert.doesNotMatch(find('dialog[open]').textContent, /前往授权/)
   find('dialog[open] button').click()
   await ready()
@@ -128,7 +129,9 @@ test('market submissions retain draft edits, require public confirmation and pre
   const article = await waitFor(() => find('.fx-post-list article'))
   await ready()
   assert.equal(submits, 1)
-  assert.equal(article.querySelector('a')!.href, 'https://github.com/wwog/flowx-marketplace/pull/42')
+  const pr = article.querySelector('a')!
+  assert.equal(pr.href, 'https://github.com/wwog/flowx-marketplace/pull/42')
+  assert.equal(window.getComputedStyle(pr).textDecoration, 'none')
   root.scrollTop = 166
   button('我的投稿').click()
   button('刷新').click()
@@ -294,9 +297,14 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   tab().click()
   await waitFor(() => button('查看变更'))
   await ready()
+  assert.equal(window.getComputedStyle(find('.fx-post-list a')).textDecoration, 'none')
   button('查看变更').click()
   await waitFor(() => button('AI 辅助审核'))
   await ready()
+  const github = find('.fx-post-form > .fx-plugin-actions a')
+  assert.equal(github.textContent, '在 GitHub 打开')
+  assert.equal(github.getAttribute('href'), item.url)
+  assert.equal(window.getComputedStyle(github).textDecoration, 'none')
   const draft = find('textarea[aria-label=审核意见]') as HTMLTextAreaElement
   draft.value = '初稿'
   const top = find('.fx-settings')

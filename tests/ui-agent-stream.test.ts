@@ -66,8 +66,10 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   assert.equal(feed.scrollTop, feed.scrollHeight)
   feed.scrollTop = 230
   feed.dispatchEvent(new window.Event('scroll'))
-  const latest = await waitFor(() => find('.ag-latest'))
+  const latest = await waitFor(() => find('.ag-latest:not([inert])'))
+  assert.match(window.getComputedStyle(latest).transition, /opacity/)
   assert.equal(latest.getAttribute('aria-label'), '回到最新消息')
+  assert.equal(window.getComputedStyle(latest).bottom, '10px')
   const dots = [...latest.querySelectorAll('circle')]
   assert.equal(dots.length, 3)
   const styles = dots.map(dot => window.getComputedStyle(dot))
@@ -108,11 +110,19 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   assert.equal(frames.size, 0)
   assert.equal(feed.scrollTop, 230)
   assert.equal(find('.ag-latest'), latest)
+  assert.equal(window.getComputedStyle(latest).bottom, '10px')
   assert.equal(latest.querySelector('circle'), null)
   assert.ok(latest.querySelector('path'))
   latest.click()
-  await waitFor(() => !find('.ag-latest'))
+  await waitFor(() => latest.hasAttribute('inert'))
+  assert.equal(window.getComputedStyle(latest).opacity, '0')
+  assert.equal(window.getComputedStyle(latest).pointerEvents, 'none')
   assert.equal(feed.scrollTop, feed.scrollHeight)
+  feed.scrollTop = 230
+  feed.dispatchEvent(new window.Event('scroll'))
+  await waitFor(() => !latest.hasAttribute('inert'))
+  assert.equal(find('.ag-latest'), latest)
+  assert.equal(window.getComputedStyle(latest).visibility, 'visible')
 })
 
 test('Agent cancels superseded sidebar requests and discards their results after leaving the page', async t => {

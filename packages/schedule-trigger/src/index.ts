@@ -25,26 +25,26 @@ function errorText(error: unknown): string {
 export function apply(ctx: Context, rawConfig?: unknown): void {
   const config = (rawConfig ?? {}) as Config
   const jobs = new Map<string, Map<string, Cron>>()
-  const keyFor = (id: string, triggerId: string) => JSON.stringify([id, triggerId])
+  const keyFor = (instanceId: string, triggerId: string) => JSON.stringify([instanceId, triggerId])
   let disposed = false
 
   // The host restores the runtime index before arming timers.
   function occupied() {
     const keys = new Set<string>()
     for (const run of ctx.workflows.unfinished()) {
-      if (run.triggerType === 'schedule' && run.triggerId) keys.add(keyFor(run.definitionId, run.triggerId))
+      if (run.triggerType === 'schedule' && run.triggerId) keys.add(keyFor(run.workflowInstanceId, run.triggerId))
     }
     return keys
   }
 
-  function schedule(definition: WorkflowDefinition, trigger: WorkflowTriggerSpec, timers: Map<string, Cron>) {
+  function schedule(definition: WorkflowDefinition, instanceId: string, trigger: WorkflowTriggerSpec, timers: Map<string, Cron>) {
     const { id } = definition
     const { id: triggerId, config: { cron, timezone, input } } = trigger
     if (typeof cron !== 'string' || !cron.trim()) {
       console.error(`[flowx] schedule: trigger "${triggerId}" of workflow "${id}" needs config.cron`)
       return
     }
-    const key = keyFor(id, triggerId)
+    const key = keyFor(instanceId, triggerId)
     try {
       const job = new Cron(cron, {
         timezone: typeof timezone === 'string' && timezone ? timezone : config.defaultTimezone,
@@ -77,12 +77,14 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       if (!record) return
       const definition = ctx.definitions.load(record)
       if (definition.incompleteReason || !definition.triggers.some(t => t.type === 'schedule')) return
+      const instanceId = ctx.definitions.instanceId(id)
+      if (!instanceId) return
       // An already enabled file can have multiple independent timers. Cron isolates a
       // malformed trigger below. A broken step, however, affects every timer.
       if (checkWorkflow(ctx.nodes, definition, { stepsOnly: true }).issues.length) return
       const timers = new Map<string, Cron>()
       for (const trigger of definition.triggers) {
-        if (trigger.type === 'schedule') schedule(definition, trigger, timers)
+        if (trigger.type === 'schedule') schedule(definition, instanceId, trigger, timers)
       }
       if (timers.size) jobs.set(id, timers)
     } catch (error) {

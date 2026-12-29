@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
+import { setWorkflowTriggers } from '@flowx/runtime'
 import { FlowxError, defineNode, z } from '@flowx/sdk'
 
-export const inject = ['nodes', 'workflows']
+export const inject = ['nodes', 'workflows', 'definitions']
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -175,6 +176,32 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
           exec.signal.removeEventListener('abort', abort)
           wake.delete(childRunId)
         }
+      },
+    }),
+  )
+
+  ctx.nodes.register(
+    defineNode({
+      name: 'workflow.disableTriggers',
+      title: '关闭自动触发',
+      description: '关闭当前工作流的自动触发，适合一次性定时任务。',
+      help: '接在定时触发器后，本次运行会继续执行，后续定时、插件和 Webhook 触发都将关闭。手动运行或作为子工作流运行时，执行到这里也会关闭自身的自动触发。可在工作流列表重新开启。',
+      effect: 'idempotent',
+      builtin: true,
+      input: z.strictObject({}),
+      output: z.object({
+        definitionId: z.string(),
+        triggersEnabled: z.literal(false).nullable(),
+        skipped: z.literal(true).optional(),
+      }),
+      execute(_input, exec) {
+        const definitionId = exec.workflow?.definitionId
+        if (!definitionId) throw new FlowxError('INVALID_STATE', '缺少当前工作流信息，无法关闭自动触发')
+        if (!exec.workflowInstanceId || exec.workflowInstanceId !== ctx.definitions.instanceId(definitionId)) {
+          return { definitionId, triggersEnabled: null, skipped: true as const }
+        }
+        if (ctx.definitions.triggersEnabled(definitionId)) setWorkflowTriggers(ctx, definitionId, false)
+        return { definitionId, triggersEnabled: false as const }
       },
     }),
   )

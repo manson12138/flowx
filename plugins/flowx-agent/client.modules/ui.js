@@ -176,6 +176,7 @@ const paths = {
   folder: 'M3 18V5a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0-8h18',
   workflow: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14',
   pin: 'M5 3h14M12 21V7m-6 6 6-6 6 6',
+  bookmark: 'M4.5 7a4 4 0 0 1 4-4h7a4 4 0 0 1 4 4v11.5a2 2 0 0 1-3 1.75L13 18.2a2 2 0 0 0-2 0l-3.5 2.05a2 2 0 0 1-3-1.75Z',
   unpin: 'M5 21h14M12 3v14m-6-6 6 6 6-6',
   rename: 'm15 5 4 4M4 20l4-1L21 6a2.8 2.8 0 0 0-4-4L4 15l-1 5Z',
   archive: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',

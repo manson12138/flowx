@@ -1,7 +1,8 @@
 import { createElement as h, useContext, useMemo, useLayoutEffect, useRef, useState } from 'react'
 import { useAgentRead, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages, useDisclosure } from './ui.js'
-import { activityRuns, describeActivity, groupSummary } from './activity-summary.js'
+import { activityRows, activityRuns, describeActivity, groupSummary } from './activity-summary.js'
 import { ActivityIcon } from './activity-icon.js'
+import { DiffCard, stats } from './changes.js'
 
 export function StandaloneActivity({ items: [item], turn, owner, history }) {
   const row = describeActivity(item, turn.status === 'running', false)
@@ -15,14 +16,14 @@ export function StandaloneActivity({ items: [item], turn, owner, history }) {
 export function ActivityGroup({ items, owner, pending, turn, history, nextImage }) {
   const [expanded, toggle] = useDisclosure(null)
   const running = turn.status === 'running'
-  const rows = items.map(item => describeActivity(item, running, running && pending?.itemId === item.id))
+  const rows = items.flatMap(item => activityRows(item, running, running && pending?.itemId === item.id))
   const imageSkill = nextImage && rows.length === 1 && rows[0].imageSkill
   const open = expanded ?? !!(!history && imageSkill)
   const heading = items[0].activityLabel
   if ((history && !heading && rows.length === 1) || (imageSkill && turn.status === 'completed')) {
     return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group' }, h(Activity, { row: rows[0], turn }))
   }
-  const current = owner && rows.find(row => row.item === owner)
+  const current = owner && rows.findLast(row => row.item === owner)
   const active = !!current && !pending
   const executing = active && current.active
   const { glyph, text: totals, failed } = groupSummary(rows)
@@ -34,7 +35,7 @@ export function ActivityGroup({ items, owner, pending, turn, history, nextImage 
     const goal = stopped ? heading?.summary : heading?.past
     // Keep setup wording on the indented skill row only.
     text = goal && !/技能|imagegen/i.test(goal) ? goal : nextImage.status === 'completed' ? '已制作图像' : '制作图像'
-  } else if (!current) text = !failed && heading ? heading.past : totals
+  } else if (!current) text = !history && !failed && heading && !rows.some(row => row.edit) ? heading.past : totals
   else if (pending) text = pending.questions ? '等待你的回答' : '等待批准'
   else if (failed && !executing) text = totals
   else if (turn.activityTitle || heading) text = turn.activityTitle || heading.summary
@@ -60,7 +61,7 @@ function ActivityList({ rows, turn, current }) {
     setSeparate(previous => new Set(previous).add(id))
   }
   return h('div', { className: 'ag-activity-list' }, activityRuns(rows, separate).map(run =>
-    h(Activity, { key: run.rows[0].item.id, row: run.rows[0], active: run.rows[0] === current, calls: run.rows, turn, inspect })))
+    h(Activity, { key: run.rows[0].key ?? run.rows[0].item.id, row: run.rows[0], active: run.rows[0] === current, calls: run.rows, turn, inspect })))
 }
 
 function Output({ text }) {
@@ -171,9 +172,10 @@ export function ImageGroup({ items, turn, owner, history }) {
       })) : h('small', null, '启用「媒体预览」插件可查看图片'))))
 }
 
-function Panel({ row: { item, type, command, status }, turn }) {
+function Panel({ row: { item, type, command, original, status }, turn }) {
   const [full, expand] = useDisclosure()
-  const ms = item.tool?.durationMs
+  const ms = item.tool?.durationMs ?? item.action?.durationMs
+  const shell = original || command
   return h('div', { className: 'ag-panel' },
     (item.tool || type === 'tool') && h(ToolDetails, { item }),
     !command && !item.tool && item.action && !item.detail && h('header', null, item.text),
@@ -181,9 +183,9 @@ function Panel({ row: { item, type, command, status }, turn }) {
     command && h('div', { className: 'ag-command' },
       button(full ? '收起命令' : '展开命令', () => expand(!full),
         h(Reveal, { open: full, inline: true, preview: true }, shown =>
-          h('span', { className: shown ? undefined : 'ag-clamped' }, h('span', { className: 'ag-prompt' }, '$ '), command)),
+          h('span', { className: shown ? undefined : 'ag-clamped' }, h('span', { className: 'ag-prompt' }, '$ '), shell)),
         { 'aria-expanded': full }),
-      h(Copy, { text: command, label: '复制命令' })),
+      h(Copy, { text: shell, label: '复制命令' })),
     item.tool?.detailsVersion
       ? h(ToolPayload, { chat: turn.chat, turn: turn.id, item: item.id, version: item.tool.detailsVersion, error: item.detail })
       : item.detail && h(Output, { text: item.detail }),
@@ -193,7 +195,7 @@ function Panel({ row: { item, type, command, status }, turn }) {
 
 function Activity({ row, calls, turn, inspect, index, active }) {
   const [open, toggle] = useDisclosure()
-  const { item, glyph, file, status, failed, waiting, inlineStatus, source, command } = row
+  const { item, glyph, file, edit, status, failed, waiting, inlineStatus, source, command } = row
   const repeated = calls?.length > 1
   const unit = command ? ' 次运行' : ' 次调用'
   const suffix = repeated ? ' · ' + calls.length + unit : ''
@@ -201,11 +203,12 @@ function Activity({ row, calls, turn, inspect, index, active }) {
   const target = index == null ? row.target : ' · ' + (command || item.tool?.input || item.text)
   const showStatus = failed || waiting
   const name = label + (target || '') + suffix + (showStatus ? ' · ' + status : '')
-  const title = source && !repeated ? [item.text, item.tool.input].filter(Boolean).join(' · ') : item.action?.path || command || name
+  const title = source && !repeated ? [item.text, item.tool.input].filter(Boolean).join(' · ') : row.paths[0] || item.action?.path || command || name
   const content = [
     icon(glyph, 16),
     h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, label,
       target && h('span', { className: file ? 'ag-file' : undefined }, target)),
+    edit && !open && stats(edit),
     repeated && h('span', { className: 'ag-count' }, suffix),
     showStatus && !inlineStatus && h('span', { className: 'ag-result' }, status),
     h('span', { className: 'ag-chevron' }, icon('down', 14)),
@@ -217,7 +220,7 @@ function Activity({ row, calls, turn, inspect, index, active }) {
   }
   return h('div', { className: 'ag-activity' },
     button(name, click, content, { className, 'aria-expanded': open, title }),
-    h(Reveal, { open }, () => repeated
+    h(Reveal, { open }, () => edit ? h(DiffCard, { file: edit }) : repeated
       ? h('div', { className: 'ag-activity-list' }, calls.map((entry, index) =>
           h(Activity, { key: entry.item.id, row: entry, turn, index })))
       : h(Panel, { row, turn })))

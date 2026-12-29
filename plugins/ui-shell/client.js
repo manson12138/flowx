@@ -101,9 +101,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
   :root:not([data-fx-keyboard]) :focus-visible { outline: 2px solid Highlight; }
 }
 :where(pre, code, kbd, samp) { font-family: var(--fx-mono); }
-/* Apply the same pointer to plugin controls and dialogs mounted under body.
-   The graph owns its pan, drag and connection cursors. */
-:not(.fx-canvas, .fx-canvas *) { cursor: default !important; }
+/* Include plugin controls and dialogs mounted under body. The graph owns its cursors. */
+:not(.fx-canvas, .fx-canvas *, .fx-nav-resizer) { cursor: default !important; }
+:not(.fx-canvas, .fx-canvas *):read-write { cursor: text !important; }
 :where(.fx-canvas) button { cursor: pointer; }
 /* Sizing ::-webkit-scrollbar turns overlays into layout-consuming bars in
    WebKit, even with a stable gutter. Keep native scrolling and contrast. */
@@ -138,6 +138,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .fx-shell-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
 .fx-skip-main {
   position: fixed; z-index: 100; inset: 8px auto auto 8px; padding: 10px 16px; border-radius: 8px;
+  text-decoration: none;
   background: var(--fx-ink); color: var(--fx-inverse); transform: translateY(calc(-100% - 16px));
 }
 .fx-skip-main:focus { transform: none; }
@@ -152,7 +153,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 }
 .fx-nav-resizer {
   position: absolute; inset: 0 -5px 0 auto; width: 9px; z-index: 40;
-  touch-action: none; user-select: none;
+  cursor: col-resize; touch-action: none; user-select: none;
 }
 .fx-nav-resizer:is(:hover, :focus-visible, .dragging)::after {
   content: ''; position: absolute; inset: 0 4px;
@@ -446,7 +447,7 @@ ${storageStyles}
   border: 1px solid var(--fx-border-strong); background: var(--fx-card); color: var(--fx-ink);
   border-radius: 9px; padding: 8px 13px; font-size: 12.5px; font-weight: 550;
   display: inline-flex; align-items: center; gap: 6px; transition: opacity .15s;
-  white-space: nowrap;
+  white-space: nowrap; text-decoration: none;
 }
 .fx-btn:hover { background: var(--fx-tint); border-color: var(--fx-focus); }
 .fx-btn:disabled { opacity: .45; cursor: default; }
@@ -933,7 +934,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
 .fx-output-rows, .fx-picker { display: grid; gap: 6px; min-width: 0; }
 .fx-mini { border: 0; background: transparent; color: var(--fx-label); font-size: 11px; padding: 3px; white-space: nowrap; }
 .fx-add-variable { margin-left: auto; color: var(--fx-blue); }
-.fx-mini:hover, .fx-mini[aria-expanded=true] { text-decoration: underline; }
+.fx-mini:hover, .fx-mini[aria-expanded=true] { background: var(--fx-hover); }
 .fx-picker { background: var(--fx-card); border: 1px solid var(--fx-border); border-radius: 10px; padding: 8px; }
 .fx-options { max-height: 210px; ${scrollPane} overscroll-behavior: contain; }
 .fx-option { width: 100%; display: grid; gap: 3px; text-align: left; border: 0; background: transparent; padding: 7px; color: var(--fx-ink); font-size: 12px; border-radius: 6px; overflow-wrap: anywhere; }

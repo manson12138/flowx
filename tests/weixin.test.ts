@@ -982,7 +982,7 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   Object.defineProperties(list, { scrollHeight: { value: 1500 }, clientHeight: { value: 500 } })
   list.scrollTop = 800
   list.dispatchEvent(new window.Event('scroll'))
-  await until(() => !!find('.ag-latest'))
+  await until(() => !!find('.ag-latest:not([inert])'))
   type('新草稿')
   await until(() => restore.disabled)
   assert.equal(find('[aria-label="填回输入框"]'), restore)

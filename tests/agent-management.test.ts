@@ -111,6 +111,14 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
     const another = await start({})
     await run('cancel', { runId: another })
     assert.equal((await ctx.workflows.get(another))?.status, 'cancelled')
+    onAsk = () => {
+      const record = ctx.definitions.get(id)!
+      const original = ctx.definitions.load(record)
+      ctx.definitions.deleteGraph(id)
+      ctx.definitions.saveGraph({ id, title: record.title, ...original.graph }, { disableTriggers: true })
+    }
+    await edit('delete', { revision: saved.revision }, true)
+    assert.equal(ctx.definitions.get(id)?.revision, saved.revision)
     onAsk = () => ctx.definitions.setDisplayTitle(id, 'concurrent')
     await edit('delete', { revision: saved.revision }, true)
     assert.equal(ctx.definitions.get(id)?.title, 'concurrent')

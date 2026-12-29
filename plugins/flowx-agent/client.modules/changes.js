@@ -2,7 +2,7 @@ import { createElement as h, memo, useEffect, useId, useLayoutEffect, useRef, us
 import { icon, Reveal, useAgentRead } from './ui.js'
 import { codeTokens } from './markdown.js'
 
-function stats({ added, removed }) {
+export function stats({ added, removed }) {
   return h('span', { className: 'ag-change-stats' },
     h('span', null, '+' + added), h('span', null, '-' + removed))
 }
@@ -35,7 +35,7 @@ function sourceLine(text, language, other) {
 const Diff = memo(function Diff({ preview, path }) {
   const language = path.split('.').at(-1)
   const { lines, truncated } = preview
-  if (!lines.length) return h('div', { className: 'ag-diff-note' }, '没有可预览的文本差异')
+  if (!lines.length) return h('div', { className: 'ag-diff-note' }, truncated ? '差异过长，未保留完整内容' : '没有可预览的文本差异')
   return h('div', { className: 'ag-diff-body', tabIndex: 0, 'aria-label': '文件差异' },
     lines.map(([sign, number, text], key) => {
       if (sign === 'gap') return h('div', { key, className: 'ag-diff-gap' }, number + ' 行未更改')
@@ -47,6 +47,13 @@ const Diff = memo(function Diff({ preview, path }) {
     }),
     truncated && h('div', { className: 'ag-diff-note' }, '仅显示部分差异'))
 })
+
+export function DiffCard({ file, preview = file.preview, error, ...props }) {
+  return h('div', { className: 'ag-diff ag-inline-diff', role: 'region', 'aria-label': file.path, ...props },
+    h('div', { className: 'ag-diff-head' }, h('span', null, file.path), stats(file)),
+    preview ? h(Diff, { preview, path: file.path })
+      : h('div', { className: 'ag-diff-note' }, error ? '无法加载文件差异' : '正在加载…'))
+}
 
 function Preview({ id, file, chat, turn, index, close }) {
   const ref = useRef(null)
@@ -81,10 +88,7 @@ function Preview({ id, file, chat, turn, index, close }) {
     window.addEventListener('resize', close, { signal })
     return () => controller.abort()
   }, [])
-  return h('div', { id, ref, popover: 'manual', className: 'ag-diff', role: 'region', 'aria-label': file.path },
-    h('div', { className: 'ag-diff-head' }, h('span', null, file.path), stats(file)),
-    preview ? h(Diff, { preview, path: file.path })
-      : h('div', { className: 'ag-diff-note' }, error ? '无法加载文件差异' : '正在加载…'))
+  return h(DiffCard, { id, ref, popover: 'manual', className: 'ag-diff', file, preview, error })
 }
 
 export function FileChanges({ turn: { id: turn, chat, changes } }) {

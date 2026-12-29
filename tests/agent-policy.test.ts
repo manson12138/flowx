@@ -126,6 +126,7 @@ test('a different provider can use its own mode IDs for host policy and in-proce
   await assert.rejects(ctx.agents.call({ provider, project, strategy: 'new', mode: 'owner', text: 'no' },
     { runId: 'workflow', callIndex: 1 }, new AbortController().signal), /手动确认/)
   const location = { definitionId: 'demo', nodeId: 'step' }
+  ctx.definitions.saveGraph({ id: location.definitionId, nodes: [], edges: [] })
   const mode = 'owner'
   const { accessGrant } = await post('/workflow-access', { ...location, provider, project, mode, confirmed: true })
   const config = { provider, project, mode, accessGrant }

@@ -96,6 +96,7 @@ export function configSummary(node, state) {
   if (node.type === 'flow.loop') {
     return `循环 ${String(config.count ?? 1)} 次`
   }
+  if (node.type === 'workflow.disableTriggers') return '无需配置 · 本次运行继续'
   if (node.type === 'agent.call') {
     const label = key => node.fieldLabels?.[key]?.value === config[key] && node.fieldLabels?.[key]?.label
     const mode = label('mode') || config.mode || (config.provider && config.provider !== 'codex' ? '默认权限' : '帮我批准')

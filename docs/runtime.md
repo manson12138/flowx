@@ -44,6 +44,8 @@
 7. `DELETE /api/workflows/:id` 调用 `SqliteDefinitions.deleteGraph`。按登记路径删除画布文件，并在 SQLite 事务中清除 `definition_current`、`workflow_titles` 和 `disabled_workflow_triggers` 中该 ID 的记录。若文件在工作流目录以外或内容与登记的 `sourceHash` 不符，返回 409。保留 `definitions` 中的版本与 journal，已有运行仍可按固定版本恢复、继续和回放。后续按已删除的 ID 启动、克隆或再次删除均返回 404。
 8. 只有画布文件对应的数据快照可列出、读取和执行。缺少固定版本时只展示运行记录，不用当前图代替。
 
+`workflow_instances` 用外键关联 `definition_current`。首次登记时生成实例标识，保存新版本或重启扫描时保留，删除时级联清除。运行启动时固定该标识，重放时从日志恢复。即使重新创建的工作流具有相同 ID 和相同 `revision`，也会获得新的实例标识。
+
 `PUT /api/workflows/:id/title` 接受非空 `title`，在 SQLite 的 `workflow_titles` 按工作流 ID 保存显示名称。当前定义查询优先显示该名称，指定 revision 的查询保留历史标题。改名不会改写画布文件或重排定时器。下一次保存画布时，文件写入新名称并清除覆盖记录。
 
 ### 图解释器与变量
@@ -103,7 +105,7 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 
 | type | 关键字段 |
 |---|---|
-| `run/created` | definitionId, revision, input, trigger?, target?, upstream? |
+| `run/created` | definitionId, workflowInstanceId, revision, input, trigger?, target?, upstream? |
 | `step/started` | callIndex, node, effect, input, inputHash, attempt, graph, graphContext? |
 | `step/completed` | callIndex, node, attempt, inputHash, output, graph, confirmed? |
 | `step/failed` | callIndex, node, attempt, inputHash, error, graph, itemFailure?, handled? |
@@ -215,7 +217,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 
 - **定时触发编辑**默认使用「面板选择」，也可切换到「Cron 表达式」。两个标签共用 `trigger.schedule.config.cron`，时区和输入独立保存。面板生成 5 段规则，固定间隔只列出能整除一小时的分钟数或整除一天的小时数。每天、周一至周五、每周多选和每月指定日期（含 `L` 月末）按配置时区执行。面板可回显对应的 5 段规则和秒为 0 的等价 6 段规则，其他表达式保留原文，用户选择新频率后才替换。
 - **触发器声明**由 `trigger.schedule`、`trigger.manual` 等画布节点派生。`definition.triggers` 保留每个触发器的 id 和配置，类型去掉 `trigger.` 前缀。这些节点只声明入口，不参与步骤执行。
-- **触发器的启动者是 host 插件**。`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务。到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。启动和无参数的 `flowx/definitions-changed` 会重建全部定时器。保存、克隆、导入或删除时，事件携带工作流 ID，只替换该工作流的定时器。在途记录按工作流 ID 与触发节点 ID 保留，调整节点顺序不会改变触发身份。`trigger-webhook` 为 host 配置的每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。
+- **触发器的启动者是 host 插件**。`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务。到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。启动和无参数的 `flowx/definitions-changed` 会重建全部定时器。保存、克隆、导入或删除时，事件携带工作流 ID，只替换该工作流的定时器。在途记录按工作流实例标识与触发节点 ID 保留，调整节点顺序不会改变触发身份。`trigger-webhook` 为 host 配置的每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。
 - **自动触发开关**由 `PUT /api/workflows/:id/triggers` 接收 `{ enabled: boolean, expectedEnabled?: boolean, expectedAutoPaused?: boolean }`。主机写入前核对请求中指定的预期开关值和自动停用状态。右键「开启」与「保持停用」均要求开关关闭且仍有自动停用记录。前者执行正常启用检查，后者全程保持开关关闭。SQLite 表 `disabled_workflow_triggers` 仅记录关闭的工作流 ID。含非手动触发节点的克隆副本和导入工作流默认关闭。首次加入某类插件触发器时也会关闭开关。开关独立于定义版本，修改时不改写画布文件，不重排定时器。定时器每次触发先检查开关，保留已有的在途记录。运行时在写入 journal 之前拒绝已关闭工作流的新自动启动请求（`INVALID_STATE`）。触发器插件调用 `start` 需提供 `trigger` 元数据。省略该参数的直接调用、`manual`、`workflow` 和已有运行的恢复不受影响。Webhook 的 start 入口关闭时返回 409，resume 仍可用。
 - **手动执行和子流程调用跳过触发器**：UI 的“手动运行”和 `POST /api/runs` 直接走 `ctx.workflows.start(..., { trigger: { type:'manual', source:'http' } })`，不会调用任何触发器插件，也不会执行画布里的 `trigger.*` 节点。`workflow.call` 节点同样直接 `start` 子工作流，记录 `trigger: { type:'workflow', parentRunId, parentCallIndex, node:'workflow.call', definitionId }`。子工作流自己声明的 schedule/webhook 触发器不会被激活。正常自动运行则是由触发器插件带着自己的 `trigger` 元数据调用 `start`。
 - `run/created.trigger` 记录来源。`RunView.trigger` 原样暴露（run 快照列表/详情/UI 都能看到本次是 manual、schedule、webhook 还是 workflow 调用）。
@@ -223,7 +225,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 - `only` 可用 `target.reuseRunId` 指定同一工作流已结束的来源运行。运行时取目标最后一次调用前的记录，或恰好停在目标之前的整段记录。SDK 沿实际分支逐步核对调用位置和节点类型，用来源版本的循环配置、已记录的输出和已处理的失败恢复 `prev`、节点输出及循环变量。恢复过程不执行节点。新运行将这些变量固定在 `run/created.upstream`，单步重试与恢复只读取本次快照。未指定来源时仍从空上下文开始。
 - **`workflow.call` 子流程节点** 由 `flowx-workflow-call` 插件提供，输入 `{ definitionId, input? }`，返回 `{ runId, status: 'completed', output }`。用父调用的幂等键派生稳定的 `sub-<hash>`，通过 `StartOptions.runId` 创建。重放时重接同一子运行，避免重复启动。插件先监听 `flowx/run-event`，再读取子运行。子运行处于 `running`、`waiting`、`retry_wait` 或 `interrupted` 时父调用继续等待。子运行恢复并成功后父调用正常返回。子运行失败或取消时，父调用分别抛出 `SUBFLOW_FAILED` 或 `SUBFLOW_CANCELLED`。取消正在等待的父运行会取消子运行，关闭宿主保留子运行。
 - **子调用边界** 在新建前沿父链检查，禁止直接或间接调用祖先工作流（`WORKFLOW_RECURSION`）。`plugins.flowx-workflow-call.maxDepth` 限制子调用层数，默认 32，范围 1–128。`maxCalls` 限制同一根运行创建的子运行总数，默认 1000，范围 1–100000。统计包含已结束的子运行，重启不重置，重接不重复计数。
-- 触发器负责外部事件去重。`flowx-schedule` 按 `(definitionId, triggerId)` 跟踪在途运行。主机恢复完成后才启动定时器。定时器在触发和计算下一次执行时间时都读取运行时维护的 `workflows.unfinished()`，无需再次扫描历史。`running`、`waiting`、`retry_wait` 和 `interrupted` 都会阻止下次定时启动。仅在 `completed`、`failed` 或 `cancelled` 后释放。手动运行和子流程调用不占用定时触发名额。
+- 触发器负责外部事件去重。`flowx-schedule` 按 `(workflowInstanceId, triggerId)` 跟踪在途运行。主机恢复完成后才启动定时器。删除后重建工作流会产生新实例。旧运行仍按固定版本回放，新实例不能在单节点运行时引用旧实例的上游结果，保存节点也不会停止旧实例的任务。定时器在触发和计算下一次执行时间时都读取运行时维护的 `workflows.unfinished()`，无需再次扫描历史。`running`、`waiting`、`retry_wait` 和 `interrupted` 都会阻止下次定时启动。仅在 `completed`、`failed` 或 `cancelled` 后释放。手动运行和子流程调用不占用定时触发名额。
 - **取消** `cancel(runId, reason?)`：running / waiting / retry_wait / interrupted 可取消，追加 `run/cancelled` 并向当前节点 `signal.abort()`。终态之后取消是 no-op。run 立即进入终态，正在执行的节点晚到的完成/失败/挂起记录全部丢弃。协作式取消，不撤销已发生的外部副作用。等待中的 run 被取消后 wait 永久失效。
 
 不同运行有独立的驱动器。父运行等待子流程时，子运行可以执行、等待和恢复。一个运行内部只沿一条路径推进。
@@ -251,6 +253,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 | `weixin.send`、`weixin.receive` | `flowx-app-weixin` | 通过已绑定的微信私聊收发文字和图片。发送为 `external`，收取为 `idempotent`，等待匹配消息后恢复。详见[微信工作流](apps.md)。 |
 | `human.confirm` | `flowx-node-human` | 输入 `{ question }`，调用 `exec.suspend({ question })` 挂起并等待外部 resume 提交 boolean，输出 boolean。effect=`external`。用于人工审批/确认后续流程。 |
 | `workflow.call` | `flowx-workflow-call` | 同步调用子工作流、确定性子 run id、崩溃重挂、父取消传播、跳过子流程触发器。 |
+| `workflow.disableTriggers` | `flowx-workflow-call` | 只关闭当前工作流的自动触发，无需配置。关闭成功或已经关闭时返回 `{ definitionId, triggersEnabled: false }`。原工作流已删除或同 ID 重建时返回 `{ definitionId, triggersEnabled: null, skipped: true }`，继续执行后续步骤。effect=`idempotent`。 |
 
 [TMM 市场插件](apps.md#tmm-消息与回复) `flowx-tmm` 另提供三个节点。`tmm.send` 和 `tmm.card` 的 effect 为 `external`，发送成功后返回回执。`tmm.receive` 的 effect 为 `idempotent`，挂起等待符合条件的新消息、引用回复或卡片按钮。
 

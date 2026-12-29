@@ -201,6 +201,27 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ data: thread && !option('missing') ? [thread] : [] })
     continue
   }
+  if (method === 'thread/items/list') {
+    assert.deepEqual(p.deferOutput, { commandExecution: true, mcpToolCall: true })
+    assert.ok(p.deferImages)
+    assert.equal(p.sortDirection, 'asc')
+    const { positions, history } = stored(p.threadId)
+    const position = positions.find(turn => turn.id === p.turnId)
+    assert.deepEqual(history[position.offset], ['user', 'stream'])
+    const items = p.cursor === 'more' ? [
+      { id: 'cmd', type: 'commandExecution', command: 'cat package.json', durationMs: 2431,
+        commandActions: [{ type: 'read', name: 'package.json', path: '/repo/package.json', command: 'cat package.json' }],
+        aggregatedOutput: 'private output' },
+      { id: 'final', type: 'agentMessage', text: 'private message' },
+    ] : [
+      { id: 'a', type: 'agentMessage' },
+      { id: 'unrelated', type: 'commandExecution', command: 'private' },
+      { id: 'search', type: 'commandExecution', command: 'rg hello',
+        commandActions: [{ type: 'search', command: 'rg hello', query: 'hello' }] },
+    ]
+    reply({ data: items.map(item => ({ turnId: p.turnId, item })), nextCursor: p.cursor ? null : 'more' })
+    continue
+  }
   if (method === 'thread/images/read') {
     assert.equal(p.index, 0)
     assert.equal(p.itemId, 'ref')

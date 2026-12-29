@@ -34,7 +34,7 @@
     button { font:inherit; border:0; border-radius:8px; font-weight:550 }
     button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
     #history { background:none; border-radius:0; padding:0; font-weight:inherit; color:inherit }
-    #history:enabled span { color:var(--warn); text-decoration:underline; text-underline-offset:3px }
+    #history:enabled span { color:var(--warn) }
     #history:enabled:hover { background:var(--line) }
     #refresh { padding:2px 4px; margin-left:auto; background:none; color:var(--accent); font-size:12px }
     #refresh:hover { background:var(--line) }

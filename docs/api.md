@@ -40,7 +40,7 @@
 | POST | `/api/runs` | body `{ definitionId, revision?, input?, target? }` → `{ runId }`。手动执行，跳过触发器。指定 revision 时仅允许启动匹配的当前版本，版本已变更或删除返回 412 |
 | GET | `/api/runs/:runId/terminal` | 当前 Bash 调用的 SSE 流。连接时和输出更新时发送 `terminal` 快照，字段为 `runId, callIndex, attempt, chunks`。每个片段含 `stream`（stdout 或 stderr）和 `chunk` 文本。最多保留 64 段、8192 个 UTF-16 码元。调用结束发送 `end` 并关闭，无在途 Bash 调用返回 204 |
 | GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的版本 `revision`、显示名 `title`、启用状态、在途状态、当前中断数量 `interrupted` 和下次定时时间。因依赖问题自动停用的工作流另带 `autoPaused: true`，是否已可开启以 `needsManualEnable` 为准 |
-| GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。分页时 `overview=1` 还返回当前工作流的在途运行 `activeRuns` |
+| GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。启用 `overview=1` 时，列表和概览仅统计当前实例，分页时还返回当前实例的在途运行 `activeRuns`。省略概览参数仍可查询同 ID 工作流的全部历史 |
 | GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null`。包含 Bash 调用时，`run.terminalPrompts` 按 `callIndex` 提供只读提示符，主机信息不可用时省略 |
 | POST | `/api/runs/:runId/cancel` | body `{ reason? }` |
 | POST | `/api/runs/:runId/retry` | 仅 `interrupted` 可用。必须传 `{ callIndex, attempt }`，两者均为正整数。缺失或格式错误返回 400，目标已变化返回 409。 |
@@ -48,6 +48,8 @@
 | GET | `/api/waits?onlyOpen=1&runId=` | wait 列表 |
 | GET | `/api/waits/:waitId` | 单个 wait |
 | POST | `/api/waits/:waitId/resume` | body `{ payload }`，插件托管的等待（`managed: true`）不接受手动应答 |
+
+运行详情和摘要中的 `workflowInstanceId` 标识启动时的工作流实例。保存新版本保留该标识，删除后用相同的 `definitionId` 重建会生成新标识。
 
 省略 `target` 会运行整个工作流。指定 `"target":{"mode":"through","nodeId":"build"}` 会从入口执行到 build，包含该步骤。指定 `mode: "only"` 仅执行 build，默认上下文只有输入和空的 `prev`。两种方式都要求完整可运行的画布。未知节点、触发器、单独运行循环控制节点或无效模式返回 400 `INVALID_TARGET`。分支无法到达目标时，运行以 `TARGET_NOT_REACHED` 失败。运行详情和摘要均包含本次指定的 `target`。
 
@@ -192,12 +194,13 @@
 |---|---|---|
 | GET | `/api/agent/mascot.webp` | Agent 新聊天的默认吉祥物头像，透明 WebP，独立于节日插件 |
 | GET | `/api/agent/running` | 导航角标的会话列表 `{ chats }`。按当前轮次启动顺序返回 `id`、`title`、`project`、`projectName`、`channel`（非通讯会话为 `null`）和 `workflow`（是否由工作流调用）。不含消息正文、排队和直发任务 |
-| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。`chats` 和 `channels` 的 `pinned` 表示是否置顶。`chats` 中的 `workflowRun` 提供创建会话的首轮 `definitionId` 和 `runId`，手动会话为 `null`。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
+| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、普通会话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。手动会话未命名时，`chats[].title` 优先显示首条消息的单行文字预览，常见凭据已遮盖。`chats` 中未绑定项目的会话以 `project: ""` 标识。`chats` 和 `channels` 的 `pinned` 表示是否置顶。`chats` 中的 `workflowRun` 提供创建会话的首轮 `definitionId` 和 `runId`，手动会话为 `null`。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
 | GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新。包含工具操作的成功轮次通过 `turn.durationMs` 返回执行用时（毫秒），从实际启动算起，不含排队时间。通讯会话额外返回 `workflowMessages`。SSE 的 `workflow-message` 按 `chat`、`id` 新增或替换同一条记录，`direction` 为 `sent` 或 `received`，`afterTurn` 为上一轮次 ID 或 `null`，`runs` 列出关联运行及工作流信息。`turn.steerable` 为真时可补充文字和文件，`turn.steerImages` 为真时还可补充图片。`requests` 中异步提问带 `async: true`、`itemId` 和 `questions`，其他请求使用 `reply` |
 | POST | `/api/agent/chats/:id/mode` | 需 `X-Flowx-Agent: 1`。仅已连接的通讯会话可提交 `{ previous, mode, confirmed? }`。模式须来自所属提供者。带 `confirmation` 的模式要求额外确认并传 `confirmed: true`。当前值与 `previous` 不符时返回 409。修改后清空会话授权，从下一轮起使用新权限。`GET /api/agent` 中的 `channels[].runningMode` 表示在途轮次的模式，`mode` 表示下一轮模式。不能通过发消息切换权限 |
 | POST | `/api/agent/attachments?name=<文件名>` | 携带 `X-Flowx-Agent: 1`、`Content-Type: application/octet-stream` 和 `Content-Length` 上传单个文件的原始字节，返回一次性引用 `{ upload }`。名称不含路径分隔符或控制字符，最长 255 字节。未提交的上传在 30 分钟后或主机重启时清理 |
 | POST | `/api/agent/chats/:id/steer` | 提交 `{ turn, text?, images?, files?, request?, answers? }`，`request` 指定异步提问 ID。提供者确认收到后写入本轮 `user` 消息。请求失效、发送冲突或无法确认送达时返回 409，不会自动重发或另开轮次。若提问已成为上一轮的最终消息，可用 `/api/agent/turns` 发送答案并传 `after` 指定上一轮 ID，期间若已有新轮次则返回 409 |
 | GET | `/api/agent/chats/:id/summary` | 会话开始时间 `startedAt`、消息条数 `messageCount` 和最后消息时间 `lastMessageAt`。时间为 Unix 毫秒，未记录时为 `null`。不返回消息正文 |
+| POST | `/api/agent/chats/:id/activity-order` | 需 `X-Flowx-Agent: 1`。传入已完成的项目轮次 ID `turn`。主机用该轮保存的原生会话位置读取记录，按原生顺序返回本轮已有的 `{ id, action? }` 列表。命令的 `action` 可含子操作 `steps` 和耗时 `durationMs`。不返回消息正文、命令输出或图片。没有可用的原生记录时返回空数组 |
 | POST | `/api/agent/chats/:id/file-preview` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和 `turn.changes` 中从零开始的序号 `index`。该列表每项包含 `path`、`added`、`removed`。预览返回 `lines`，每行为 `[符号, 行号, 文本]`（符号为加号、减号或空格），省略段为 `["gap", 行数]`。超过行数上限时有 `truncated: true`。序号格式无效返回 400，记录不存在或不属于该会话时返回 404 |
 | POST | `/api/agent/chats/:id/tool-details` | 需 `X-Flowx-Agent: 1`。传入轮次 ID `turn` 和调用 ID `item`，返回该调用已有的 `arguments` 和 `result` 文本。有图片时附上已存张数 `imageCount`，有未保存的图片时附上 `omittedImages`。会话、轮次、调用不匹配或未记录详情时返回 404。展开的操作收到新的 `tool.detailsVersion` 后重新读取 |
 | POST | `/api/agent/chats/:id/workflow-image` | 需 `X-Flowx-Agent: 1`。传入工作流消息的数字 ID `message` 和从零开始的图片序号 `index`。只返回当前会话中该条消息的本机图片，找不到返回 404 |
@@ -205,14 +208,14 @@
 | POST | `/api/agent/chats/:id/viewed-image` | 需 `X-Flowx-Agent: 1`。传入 `turn`、`item` 和 `index: 0`，按成功的查看图片记录读取当前本机图片。返回原图二进制，禁止缓存和类型嗅探。传入路径或其他序号返回 400，记录不匹配或文件不可预览返回 404 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
-| GET | `/api/agent/archive` | 已归档项目对话，含与 `chats` 相同的首轮运行信息 `workflowRun`。通讯会话不参与普通改名、归档和恢复 |
+| GET | `/api/agent/archive` | 返回已归档对话，包括未绑定项目的会话。标题和首轮运行信息 `workflowRun` 的规则与 `chats` 相同。通讯会话不参与普通改名、归档和恢复 |
 | GET、POST | `/api/agent/settings` | 读取或保存完整设置。整数 `archiveDays` 为 0 到 3650，默认 3，0 关闭归档。整数 `concurrency` 为 1 到 8，默认 1 |
 | POST | `/api/agent/tasks/issue` | 传 `app`、`site`、`project`、`id` 和 TAPD 的 `kind`，列出对应事项的任务，含已归档会话。TAPD 的 `site` 可省略 |
 | POST | `/api/agent/tasks/:id/open`、`/api/agent/tasks/step` | 前者按轮次 ID 传空对象，后者传 `runId`、`callIndex`、`attempt`。必要时恢复原会话，返回 `project`、`chat`、`turn` |
 | POST | `/api/agent/tasks/:id/undo` | 以已合并的修复轮次 ID 和空对象创建撤回任务，返回新任务的 `project`、`chat`、`turn`。重复撤回返回 409，合并需在会话中另行确认 |
 | POST | `/api/agent/chats/:id/pin` | 传入布尔字段 `pinned` 置顶或取消置顶。可在运行期间操作。置顶期间不自动归档，取消置顶不改变会话活动时间 |
 | POST | `/api/agent/chats/:id/branch` | 需 `X-Flowx-Agent: 1`。对话快照的 `canBranch` 表示是否支持分支。会话空闲时提交 `{ turn }`，从该会话中已完成的指定轮次创建同项目、同提供者的新聊天，返回 `{ chat, project, provider }`。不支持时返回 400，运行中或目标轮次失效时返回 409 |
-| POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复。已连接的通讯会话可传 `direct: true` 直发文本给绑定账号。缺少微信回复凭据时，直发返回 409 `CHANNEL_NOT_READY`，普通提问记录 `input.localOnly: true` |
+| POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复。发送时省略 `project` 或传空字符串表示未绑定项目。续聊时项目必须与原会话一致。已连接的通讯会话可传 `direct: true` 直发文本给绑定账号。缺少微信回复凭据时，直发返回 409 `CHANNEL_NOT_READY`，普通提问记录 `input.localOnly: true` |
 
 面板提交异步回答时，`steer` 传 `turn` 和 `request`，`turns` 用 `after` 指定刚结束的提问轮次。两者均传 `answers`（问题 ID 到答案的映射，每题 1 至 8192 个字符），不同时传正文或附件。主机保留纯文本 `text`，并在本轮用户消息或新轮次的 `input` 中返回按顺序排列的 `responses` 数组，每项为 `{ question, answer }`。
 

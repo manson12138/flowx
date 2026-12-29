@@ -49,6 +49,7 @@ test('navigation streams running project, private channel and workflow chats ind
   await read(h, '/turns', { project, provider, chat: wx.chat, text: 'send as-is', direct: true })
   const local = await read(h, '/turns', { project, provider, text: 'local' })
   await check(1, 0)
+  assert.equal((await read(h)).chats[0].title, 'local')
   const messages = [wx, tg].map(({ channel }) => channel.receive({ id: '1', text: 'private' }))
   await check(2, 0)
   await check(3, 0)
@@ -159,7 +160,10 @@ test('Agent nodes without a project keep their own directories, sessions and que
   await assert.rejects(agents.call({ ...input, issue }, origin, signal), /选择本地项目/)
   assert.equal((await agents.call(resume, origin, signal)).chat, first.chat)
   assert.equal((await read(h, '/turns', { ...resume, project: '' })).chat, first.chat)
-  assert.equal((await api(h, '/turns', { ...input, project: '' })).status, 400)
+  assert.equal((await api(h, '/turns', { ...input, project: '', chat: bound.chat })).status, 400)
+  const tasks = agents.sessions(query)
+  await read(h, '/turns', { ...input, project: '' })
+  assert.deepEqual(agents.sessions(query), tasks)
 })
 
 test('automatic titles cannot echo truncated credentials or rename a replaced first turn', async t => {
@@ -173,12 +177,13 @@ test('automatic titles cannot echo truncated credentials or rename a replaced fi
   const { chat, turn } = await read(h, '/turns', { project, provider: 'fixture', text: '配置 sk-abcdef1234567890 的服务' })
   const path = '/chats/' + chat
   await until(async () => (await read(h, path)).turns[0].status === 'completed')
+  assert.equal((await read(h)).chats[0].title, '配置 ••• 的服务')
   assert.equal(suggest('配置 sk-abcdef…'), false)
   assert.equal(suggest('配置 [Flowx redacted credential] 服务'), false)
   const edited = await read(h, path + '/edit-message', { turn, after: turn, text: '检查列表排版' })
   await until(async () => (await read(h, path)).turns[0].id === edited.turn)
   assert.equal(suggest('原项目配置'), false)
-  assert.match((await read(h)).chats[0].title, /^新聊天 · /)
+  assert.equal((await read(h)).chats[0].title, '检查列表排版')
 })
 
 test('only first personal turns offer a title and late results respect manual names and activity order', async t => {
@@ -198,7 +203,7 @@ test('only first personal turns offer a title and late results respect manual na
   const first = await send()
   const second = await send()
   const before = (await read(h)).chats
-  assert.ok(before.every((c: any) => c.title.startsWith('新聊天 · ')))
+  assert.ok(before.every((c: any) => c.title === '请检查消息动画 第二行'))
   assert.equal(suggestions[0]('请检查消息动画…'), false)
   assert.equal(suggestions[0]('   '), false)
   assert.equal(suggestions[0]('动画'.repeat(30)), false)
@@ -211,6 +216,28 @@ test('only first personal turns offer a title and late results respect manual na
   await send(first)
   await h.host.ctx.agents.call({ ...input, strategy: 'new' }, { runId: 'r', callIndex: 1 }, new AbortController().signal)
   assert.equal(suggestions.length, 2)
+})
+
+test('a personal chat keeps its first preview through follow-ups and archive until the title arrives', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  let suggest!: (title: string) => boolean
+  register(h, async (_, sink) => {
+    if (sink.chatTitle) suggest = sink.chatTitle.suggest
+    sink.item({ id: 'reply', type: 'message', text: '你好！' })
+  })
+  const provider = 'fixture'
+  const { chat } = await read(h, '/turns', { provider, text: '你好' })
+  const path = '/chats/' + chat
+  await until(async () => (await read(h, path)).turns[0].status === 'completed')
+  assert.equal((await read(h)).chats[0].title, '你好')
+  await read(h, '/turns', { provider, chat, text: '继续' })
+  await until(async () => (await read(h, path)).turns[1].status === 'completed')
+  assert.equal((await read(h)).chats[0].title, '你好')
+  await read(h, path + '/edit', { archive: true })
+  assert.equal((await read(h, '/archive'))[0].title, '你好')
+  assert.equal(suggest('简短的开场问候'), true)
+  await read(h, path + '/restore', {})
+  assert.equal((await read(h)).chats[0].title, '简短的开场问候')
 })
 
 test('Text history edits keep workflow turns and only replay the retained messages', async t => {
@@ -250,8 +277,9 @@ test('workflow chat titles use the first task time, preserving personal chats an
   }
   assert.equal(store.chat('first')!.title, '天气简报 · 02-03 09:04:02')
   assert.equal(store.chat('second')!.title, '天气简报 · 02-03 09:04:09')
-  assert.equal(store.chat('personal')!.title, '新聊天 · 02-03 09:04:12')
-  assert.equal(store.chats().find(chat => chat.id === 'personal')!.workflowRun, null)
+  const personal = store.chats().find(chat => chat.id === 'personal')!
+  assert.equal(personal.title, input.text.slice(0, 99) + '…')
+  assert.equal(personal.workflowRun, null)
   assert.equal(store.chat('unnamed')!.title, 'daily · 02-03 09:04:24')
   store.edit('first', '自定义标题', true)
   assert.equal(store.chats(true)[0].title, '自定义标题')

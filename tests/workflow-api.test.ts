@@ -188,6 +188,59 @@ test('cloning uses the current title and a new ID, deleting preserves the revisi
   assert.equal(detail.workflow.title, '审批')
 })
 
+for (const change of ['delete', 'recreate', 'edit'] as const) {
+  test(`workflow.disableTriggers respects workflow identity after ${change} and restart`, async t => {
+    const first = await startExampleHost()
+    const id = 'daily'
+    const graph = {
+      id,
+      nodes: [
+        { id: 'timer', type: 'trigger.schedule', config: { cron: '0 9 29 2 *' } },
+        { id: 'ask', type: 'human.confirm', config: { question: 'Continue?' } },
+        { id: 'off', type: 'workflow.disableTriggers' },
+        { id: 'after', type: 'delay', config: { durationMs: 0 } },
+      ],
+      edges: [{ id: 'a', from: 'timer', to: 'ask' }, { id: 'b', from: 'ask', to: 'off' }, { id: 'c', from: 'off', to: 'after' }],
+    }
+    let runId: string, waitId: string
+    try {
+      const { definitions, workflows } = first.host.ctx
+      const original = definitions.saveGraph(graph)
+      const trigger = { type: 'schedule', definitionId: id, triggerId: 'timer' }
+      runId = (await workflows.start(id, null, { trigger })).runId
+      await workflows.waitForIdle()
+      waitId = (await workflows.get(runId))!.wait!.waitId
+      if (change === 'edit') {
+        assert.notEqual(definitions.saveGraph({ ...graph, title: 'Renamed' }).revision, original.revision)
+      } else {
+        definitions.deleteGraph(id)
+        if (change === 'recreate') assert.equal(definitions.saveGraph(graph).revision, original.revision)
+      }
+    } finally {
+      await first.host.stop()
+    }
+
+    const { host: { ctx } } = await hostFor(t, { dataDir: first.dataDir, enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'] })
+    const schedule = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')!
+    assert.equal(schedule.nextRuns().has(id), change === 'recreate', 'only the original workflow owns the waiting run')
+    const disabled: string[] = []
+    ctx.on('flowx/triggers-disabled', id => disabled.push(id))
+    await ctx.workflows.resume(waitId, true)
+    await ctx.workflows.waitForIdle()
+    const result = await ctx.workflows.get(runId)
+    assert.equal(result?.status, 'completed', result?.error?.message)
+    assert.deepEqual(result.output, { durationMs: 0 })
+    const events = await ctx.workflows.getEvents(runId)
+    const step = events.find(e => e.type === 'step/completed' && e.data.node === 'workflow.disableTriggers')
+    const same = change === 'edit'
+    assert.deepEqual(step?.data.output, same ? { definitionId: id, triggersEnabled: false }
+      : { definitionId: id, triggersEnabled: null, skipped: true })
+    assert.deepEqual(disabled, same ? [id] : [])
+    assert.equal(ctx.definitions.triggersEnabled(id), !same)
+    assert.equal(!!ctx.definitions.get(id), change !== 'delete')
+  })
+}
+
 test('unfinished canvases persist across restarts and cannot start runs until reconnected', async (t) => {
   const workflowDir = makeTempDir('workflow-incomplete-')
   const first = await startExampleHost({ workflowDir })
@@ -255,6 +308,34 @@ test('revision checks cover the gap between planning and committing a confirmed 
   assert.deepEqual(definitions.load(definitions.get(id)!).graph.nodes, newer.nodes)
   assert.equal((await host.url(path + '/triggers', { method: 'PUT', headers, body: { enabled: false } })).status, 412)
   assert.equal(definitions.triggersEnabled(id), true)
+})
+
+test('an identical replacement cannot adopt, reuse or cancel runs of the deleted workflow', async t => {
+  const h = await hostFor(t)
+  const { definitions, workflows } = h.host.ctx
+  const id = 'replacement'
+  const graph = { id, nodes: [{ id: 'ask', type: 'human.confirm', config: { question: 'OK?' } }], edges: [] }
+  const { revision } = definitions.saveGraph(graph)
+  const first = await workflows.start(id)
+  const second = await workflows.start(id)
+  await workflows.waitForIdle()
+  await workflows.resume((await workflows.get(first.runId))!.wait!.waitId, true)
+  await workflows.waitForIdle()
+  definitions.deleteGraph(id)
+  assert.equal(definitions.saveGraph(graph).revision, revision)
+  const path = '/api/runs?definitionId=' + id
+  assert.equal((await (await h.url(path)).json()).runs.length, 2)
+  const overview = await (await h.url(path + '&overview=1&page=1')).json()
+  assert.deepEqual(overview.activeRuns, [])
+  assert.equal(overview.overview.find((item: { id: string }) => item.id === id).status, null)
+  assert.equal(overview.total, 0)
+  await assert.rejects(workflows.start(id, undefined, {
+    target: { nodeId: 'ask', mode: 'only', reuseRunId: first.runId },
+  }), { code: 'UPSTREAM_UNAVAILABLE' })
+  const save = await h.url('/api/workflows/' + id + '/graph', { method: 'PUT',
+    body: { nodes: [{ id: 'ask', type: 'human.confirm', config: { question: 'New?' } }], edges: [], confirmStop: true } })
+  assert.equal(save.status, 200)
+  assert.equal((await workflows.get(second.runId))?.status, 'waiting')
 })
 
 test('editing nodes requires confirmation and stops only live runs of the edited workflow', async t => {

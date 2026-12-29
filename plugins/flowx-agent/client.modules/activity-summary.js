@@ -1,3 +1,5 @@
+import { editFiles } from './activity-edits.js'
+
 // Project the stored activity once for both the group header and its rows.
 // The original command, approval request and individual call IDs stay intact.
 const shell = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-(?:lc|c)\s+([\s\S]+)$/
@@ -13,10 +15,18 @@ function displayCommand(text) {
 
 // A conditional chain can skip some of the reported reads. Keep it as one
 // shell operation when it has alternatives or mixes && with other sequences.
-function conditionalCommand(command) {
+function conditionalCommand(command, failed, first) {
   if (!/&&|\|\|/.test(command)) return false
+  if (first && command.trim().startsWith(first) && command.trim() !== first) return false
   const operators = command.trim().replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gu, '_').replace(/&&\s+/g, '&& ')
-  return operators.includes('||') || (operators.includes('&&') && /[;\n]./s.test(operators))
+  return operators.includes('||') || (operators.includes('&&') && (failed || /[;\n]./s.test(operators)))
+}
+
+function elapsed(ms) {
+  if (!(ms >= 1000)) return ''
+  const seconds = Math.floor(ms / 1000)
+  const units = [Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60]
+  return units.map((n, i) => n + ['d', 'h', 'm', 's'][i]).slice(units.findIndex(Boolean)).join(' ')
 }
 
 const integrations = new Intl.ListFormat('zh-CN')
@@ -153,10 +163,10 @@ function summary(item, type, active, status, command, paths) {
         return { glyph: internal ? 'knowledge' : 'tool', category: 'skill', label: active ? '正在读取' : '已读取',
           target: internal ? '内部知识' : skill + ' 技能', imageSkill: skill === 'Imagegen' }
       }
-      return { glyph: 'book', label: active ? '正在读取 ' : '已读取 ', target: target || path, file: true }
+      return { glyph: 'book', label: active ? '正在读取 ' : '已读取 ', target: (target || path)?.split('/').at(-1), file: true }
     }
     case 'list': return { glyph: 'folder', heading: folder ? '正在列出 ' + folder + ' 文件夹中的文件' : '正在列出文件',
-      label: (active ? '正在列出' : '已列出') + (path && path !== '.' ? ' ' + path + ' 中的文件' : '文件') }
+      label: (active ? '正在列出' : '已列出') + (folder ? ' ' + path + ' 中的文件' : '文件') }
     case 'search': {
       const heading = folder ? '正在搜索 ' + folder + ' 文件夹中的文件' : target ? '正在搜索 ' + target : '正在搜索文件'
       const query = target ? '“' + target + '”' : '文件'
@@ -171,9 +181,10 @@ function summary(item, type, active, status, command, paths) {
         return { glyph: 'terminal', label: '命令执行失败（' + text + '）', inlineStatus: true }
       }
       const web = (active || item.exitCode === 0) && webCommand(command)
+      const time = elapsed(action?.durationMs)
       return { glyph: web ? 'web' : 'terminal', category: web ? 'web' : 'command',
         heading: web ? '正在搜索网页' : '正在运行命令',
-        label: status === '等待批准' ? '' : active ? '正在运行 ' : '已运行 ', target: command }
+        label: status === '等待批准' ? '' : active ? '正在运行 ' : time ? '已在 ' + time + ' 内运行 ' : '已运行 ', target: command }
     }
     case 'web': return { glyph: 'search', label: active ? '正在搜索网页' : '已搜索网页',
       target: text && '：' + webQuery(text) + (item.detail?.includes('\n') ? ' ...' : '') }
@@ -183,7 +194,7 @@ function summary(item, type, active, status, command, paths) {
       const prefix = cancelled ? '已停止' : active ? '正在' : status === '成功' ? '已' : ''
       return { glyph: 'rename', heading: '正在编辑文件', label: prefix + verb + ' ', file: true,
         category: cancelled && change === 'add' ? 'stoppedCreate' : 'edit',
-        target: text.split('、').map(p => p.split('/').at(-1)).join('、') || '文件' }
+        target: paths.length === 1 && folder ? folder : text || '文件' }
     }
     case 'image': return { glyph: 'image', label: active ? '正在查看图片 ' : '已查看图片 ', target: text }
     case 'generate': return { glyph: 'image', label: active ? '正在生成图像' : stopped ? '图像生成已中断'
@@ -198,25 +209,47 @@ function summary(item, type, active, status, command, paths) {
   }
 }
 
-export function describeActivity(item, running, waiting) {
+export function describeActivity(item, running, waiting, step) {
   const active = running && !waiting && item.status === 'inProgress'
   const status = waiting ? '等待批准' : active ? '正在运行' : item.status === 'declined' ? '已拒绝'
     : ['stopped', 'interrupted', 'inProgress'].includes(item.status) ? '已停止'
     : item.exitCode ? '退出代码 ' + item.exitCode : item.status === 'failed' ? '失败' : '成功'
   const failed = !active && !waiting && status !== '成功'
-  let type = item.action?.type ?? (!item.tool && shell.test(item.text) ? 'command' : 'tool')
+  const action = step ?? item.action
+  let type = action?.type ?? (!item.tool && shell.test(item.text) ? 'command' : 'tool')
   let command
   if (['read', 'list', 'search', 'command'].includes(type)) {
-    command = displayCommand(item.text)
-    if (failed || waiting || (type !== 'command' && conditionalCommand(command))) {
+    command = displayCommand(step?.command || item.text)
+    const conditional = !step && (type !== 'command' || action?.steps) && conditionalCommand(command, failed)
+    if (waiting || (!step && failed) || conditional) {
       type = 'command'
       command = item.text
     }
   }
   const paths = type === 'read' || type === 'edit'
-    ? (item.action.path || item.action.target || item.id).split('\n').map(p => readPath(p, item.action.cwd)) : []
+    ? (action.path || action.target || item.id).split('\n').map(p => readPath(p, item.action.cwd)) : []
   return { item, type, category: type, command, paths, active, status, failed, waiting,
-    ...summary(item, type, active, status, command, paths) }
+    ...summary(step ? { ...item, action: step } : item, type, active, status, command, paths) }
+}
+
+export function activityRows(item, running, waiting) {
+  if (item.action?.type === 'edit' && item.action.path) {
+    return editFiles(item).map((edit, index) => {
+      const row = describeActivity(item, running, waiting, { type: 'edit', path: edit.path, change: edit.change })
+      return { ...row, edit, key: JSON.stringify([item.id, index]) }
+    })
+  }
+  const steps = item.action?.steps
+  const failed = item.exitCode || ['failed', 'interrupted', 'stopped'].includes(item.status)
+  if (!steps?.length || waiting || item.status === 'declined' ||
+      (steps[0].type !== 'command' && conditionalCommand(displayCommand(item.text), failed,
+        steps.length === 1 && steps[0].command))) {
+    return [describeActivity(item, running, waiting)]
+  }
+  return steps.map((step, index) => ({
+    ...describeActivity(item, running, waiting, { ...step, durationMs: item.action.durationMs }),
+    key: steps.length > 1 ? JSON.stringify([item.id, index]) : item.id, original: item.text,
+  }))
 }
 
 // The header uses the first segment's icon, independent of arrival order.
@@ -238,10 +271,10 @@ export function groupSummary(rows) {
   const sources = new Map()
   const totals = new Map()
   const actions = new Map()
-  let failed = 0
+  const failed = new Set()
   for (const row of rows) {
     const { category, source } = row
-    if (row.failed) failed++
+    if (row.failed) failed.add(row.item)
     if (source) {
       if (!sources.has(source)) sources.set(source, row.glyph)
     } else if (Object.hasOwn(counts, category)) {
@@ -267,13 +300,13 @@ export function groupSummary(rows) {
     glyph ??= row.glyph
     parts.push(row.label)
   }
-  return { glyph, text: parts.join(''), failed }
+  return { glyph, text: parts.join(''), failed: failed.size }
 }
 
 // A call being inspected must keep its panel mounted. Compare original
 // commands (including the shell) and cwd, never their shortened labels.
 function repeatKey({ item, failed, waiting, type, glyph, source, label }) {
-  if (item.status !== 'completed' || failed || waiting) return
+  if (item.status !== 'completed' || failed || waiting || item.action?.steps?.length > 1) return
   if (type === 'command' && item.action?.type === 'command' && item.exitCode === 0) {
     return JSON.stringify(['command', item.action.cwd, item.text])
   }

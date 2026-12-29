@@ -20,7 +20,7 @@ test('run history filters before paging and leaves the full snapshot API intact'
 
   const append = (id: string, trigger?: unknown, definitionId = 'daily') => {
     runStore.append(id, [
-      { type: 'run/created', data: { definitionId, revision, input: id, trigger } },
+      { type: 'run/created', data: { definitionId, workflowInstanceId: definitions.instanceId(definitionId), revision, input: id, trigger } },
       { type: 'run/completed', data: { output: id } },
     ])
   }

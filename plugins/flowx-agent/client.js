@@ -10,7 +10,7 @@ import { css } from './client.modules/style.js'
 export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
-  const state = { drafts: new Map() }
+  const state = { drafts: new Map(), storage: ctx.storage }
   // Keep the grid tracks for scroll restoration, without retaining a source,
   // an in-flight read or the viewer portal while the cached page is detached.
   function Placeholders({ images, renderThumbnail }) {

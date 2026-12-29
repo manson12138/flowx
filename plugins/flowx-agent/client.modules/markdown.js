@@ -237,6 +237,32 @@ function renderToken(token, key, stream, inLink) {
   }
 }
 
+// The rail is a read-only excerpt. Keep emphasis and labels without mounting
+// code controls, loading images or making truncated links keyboard stops.
+function excerpt(tokens) {
+  return tokens.map((token, key) => {
+    if (token.type === 'table') {
+      return [token.header, ...token.rows].map(row => row.map(cell => cell.text).join('  ')).join('\n')
+    }
+    if (token.type === 'space' || token.type === 'br' || token.type === 'hr') return '\n'
+    if (token.type === 'list') return excerpt(token.items)
+    if (token.type === 'codespan') return h('code', { key }, token.text)
+    const content = token.tokens ? excerpt(token.tokens) : decode(token.text || '')
+    if (['em', 'strong', 'del'].includes(token.type)) return h(token.type, { key }, content)
+    if (token.type === 'heading') return h('strong', { key }, content, '\n')
+    if (token.type === 'list_item') return ['• ', content, '\n']
+    return content
+  })
+}
+
+export const ReplyPreview = memo(function ReplyPreview({ text }) {
+  const prefix = text.trim().slice(0, 1024)
+  let content
+  try { content = excerpt(Lexer.lex(prefix, { gfm: true, breaks: true, tokenizer: new MessageTokenizer() })) }
+  catch { content = prefix }
+  return h('div', { className: 'ag-rail-reply' }, content)
+})
+
 function parse(text, live) {
   try {
     const tokens = Lexer.lex(text, { gfm: true, breaks: true, tokenizer: new MessageTokenizer() })

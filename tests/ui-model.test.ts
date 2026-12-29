@@ -122,6 +122,23 @@ test('the graph model inserts a condition after shared triggers without moving l
   ])
 })
 
+test('closing automatic triggers needs no configuration and preserves the scheduled task on insertion', () => {
+  const state = createState()
+  state.nodeMeta = [{ name: 'workflow.disableTriggers', inputSchema: { properties: {} } }]
+  state.draft = {
+    nodes: [{ id: 'timer', type: 'trigger.schedule' }, { id: 'task', type: 'bash' }],
+    edges: [{ id: 'start', from: 'timer', to: 'task' }],
+  }
+  const node = createNode(state, 'workflow.disableTriggers')
+  assert.deepEqual(node.config, {})
+  assert.equal(configSummary(node, state), '无需配置 · 本次运行继续')
+  insertNode(state, node, { fromId: 'timer' }, () => ({ x: 320, y: 0 }))
+  assert.deepEqual(state.draft.edges, [
+    { id: 'start', from: 'timer', to: node.id },
+    { id: 'edge-1', from: node.id, to: 'task' },
+  ])
+})
+
 test('generated plugin node IDs avoid reserved template and prototype names', () => {
   for (const key of ['input', 'prev', 'prototype', '__proto__', '__defineGetter__', '__lookupSetter__']) {
     assert.equal(uniqueNodeId(createState(), 'plugin.' + key), key + '-node')

@@ -8,6 +8,7 @@ import { GeneratedImages } from './generation.js'
 import { FileChanges } from './changes.js'
 import { RichText } from './markdown.js'
 import { UserMessage } from './user-message.js'
+import { MessageRail } from './message-rail.js'
 
 function generation(item) {
   return item?.type === 'activity' && item.action?.type === 'generate'
@@ -20,25 +21,47 @@ function activityGroup(item) {
     ? ImageGroup : ActivityGroup
 }
 
-// Keep each run of tools or inspected images anchored to its first item as the stream grows.
+// Sort only matched slots within one user message. Keep Flowx-only items
+// and the original IDs, output and approval state in the local transcript.
+function recordedWork(items, order) {
+  if (!order?.size) return items
+  const recorded = items.filter(item => order.has(item.id))
+  recorded.sort((a, b) => order.get(a.id).index - order.get(b.id).index)
+  let index = 0
+  return items.map(local => {
+    if (!order.has(local.id)) return local
+    const item = recorded[index++]
+    const { action } = order.get(item.id)
+    return action && item.type === 'activity' ? { ...item, action } : item
+  })
+}
+
+// A gallery occupies its own slot at the first image, without closing the
+// tool group. Both slots keep their first ID as later calls arrive.
 function groupActivities(turn, items, render, { owner, pending, history }) {
-  const rows = []
-  for (let i = 0; i < items.length;) {
-    const item = items[i++]
-    // A generation separates tool groups but its gallery belongs to the reply.
-    if (generation(item)) continue
+  const slots = []
+  let tools, gallery
+  for (const item of items) {
     const Group = activityGroup(item)
-    if (!Group) {
-      rows.push(render(item))
-      continue
+    if (Group === ImageGroup) {
+      if (!gallery) slots.push(gallery = { Group, items: [] })
+      gallery.items.push(item)
+    } else if (Group === ActivityGroup) {
+      if (!tools) slots.push(tools = { Group, items: [] })
+      tools.items.push(item)
+    } else {
+      if (generation(item)) {
+        if (tools) tools.nextImage = item
+      } else slots.push({ Group, items: [item] })
+      if (item.action?.type !== 'compact' || item.status !== 'inProgress') tools = null
     }
-    const group = [item]
-    while (Group !== StandaloneActivity && activityGroup(items[i]) === Group) group.push(items[i++])
-    const current = group.includes(owner) ? owner : null
-    rows.push(h(Group, { key: item.id, items: group, turn, pending, history, nextImage: generation(items[i]) && items[i],
-      owner: current && !pending ? group.findLast(entry => entry.status === 'inProgress') ?? current : current }))
   }
-  return rows
+  return slots.map(({ Group, items: group, nextImage }) => {
+    if (!Group) return render(group[0])
+    const current = group.includes(owner) ? owner : null
+    return h(Group, { key: group[0].id, items: group, turn, pending, history, nextImage,
+      owner: current && !pending ? group.findLast(entry => entry.status === 'inProgress') ?? current : current })
+  })
 }
 
 function elapsed(ms) {
@@ -64,6 +87,29 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
   const count = tools.length
   // Keep the standalone skill read and commentary visible on image replies.
   const grouped = final && count > 0 && !(images.length && count === 1 && describeActivity(tools[0]).imageSkill)
+  const [order, setOrder] = useState(null)
+  const loadOrder = grouped && !order && tools.some(item => ['command', 'read', 'list', 'search'].includes(item.action?.type))
+  const visit = actions?.visit
+  useEffect(() => {
+    if (!expanded || !loadOrder || visit?.aborted) return
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    visit?.addEventListener('abort', cancel)
+    // Resolve the order before mounting any disclosures. A slow or absent
+    // provider must never reorder an already open list under the pointer.
+    // Allow for starting the local Codex process on the first visit.
+    const timer = setTimeout(() => { cancel(); setOrder(new Map()) }, 4000)
+    api('/chats/' + encodeURIComponent(turn.chat) + '/activity-order', { turn: turn.id }, controller.signal)
+      .catch(() => []).then(entries => {
+        clearTimeout(timer)
+        if (!controller.signal.aborted) setOrder(new Map(entries.map((entry, index) => [entry.id, { ...entry, index }])))
+      })
+    return () => {
+      clearTimeout(timer)
+      visit?.removeEventListener('abort', cancel)
+      cancel()
+    }
+  }, [expanded, loadOrder, turn.chat, turn.id, visit])
   const total = '已执行 ' + count + ' 项操作'
   // The last tool group owns the status even between calls. Never append a
   // second row just because the next command hasn't arrived yet.
@@ -105,8 +151,8 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
       // Replacing a shrinking summary with hundreds of rows would multiply
       // its current height by the size of the new content in one frame.
       const id = items[first].id
-      if (grouped) rows.push(h(Reveal, { key: 'history-' + id, open: expanded }, () =>
-        h('div', { className: 'ag-process' }, groupActivities(turn, items.slice(first, i), render, { history: true }))))
+      if (grouped) rows.push(h(Reveal, { key: 'history-' + id, open: expanded && !loadOrder }, () =>
+        h('div', { className: 'ag-process' }, groupActivities(turn, recordedWork(items.slice(first, i), order), render, { history: true }))))
       if (!grouped || startedLive) rows.push(h(Reveal, { key: 'work-' + id, live: !grouped, open: !grouped }, () =>
         h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render,
           { owner, pending }))))
@@ -126,8 +172,8 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
     h(UserMessage, { message: turn.input, images: turn.input.images,
       sentAt: turn.input.sentAt ?? task?.created ?? startedAt, edit: edit && (() => edit(turn.id)), editor }),
     grouped && button('查看工作过程', () => toggle(!expanded),
-      [h('span', null, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
-      { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded }),
+      [h('span', { className: expanded && loadOrder ? 'ag-shimmer' : undefined }, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
+      { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded, 'aria-busy': expanded && loadOrder }),
     rows,
     !final && changes,
     running && !owner && (pending || !images.some(item => item.status === 'inProgress')) &&
@@ -190,10 +236,42 @@ function useChatTimes(first, latest, connected) {
   return times
 }
 
-export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount, actions }) {
+// A disclosure can grow over many frames, then grow again when its data arrives.
+// Keep the last measured position so a resize can't be mistaken for a scroll.
+function useMessageScroll(list, editing) {
+  const position = useRef({ top: 0, gap: 0, following: true })
+  const [showLatest, setShowLatest] = useState(false)
+  const follow = useCallback(value => { position.current.following = value }, [])
+  const followTail = useCallback(() => {
+    const el = list.current
+    if (!el?.isConnected) return
+    const last = position.current
+    const { scrollTop: top, scrollHeight: height, clientHeight } = el
+    const gap = height - clientHeight - top
+    if (gap <= 0) last.following = true
+    else if (top !== last.top) {
+      // A user scroll can precede its scroll event, even mid-transition.
+      last.following = top > last.top && gap <= 24
+    } else if (last.following && !editing && gap > last.gap) {
+      el.scrollTop = height
+    }
+    last.top = el.scrollTop
+    last.gap = Math.max(0, height - clientHeight - last.top)
+    setShowLatest(last.gap > 112)
+  }, [list, editing])
+  useLayoutEffect(() => {
+    if (!window.ResizeObserver) return
+    const observer = new window.ResizeObserver(followTail)
+    observer.observe(list.current)
+    observer.observe(list.current.firstElementChild)
+    return () => observer.disconnect()
+  }, [list, followTail])
+  return { follow, followTail, showLatest }
+}
+
+export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount, actions, storage }) {
   const list = useRef(null)
   const visited = useRef(null)
-  const [following, follow] = useState(true)
   const latest = turns.at(-1)
   const times = useChatTimes(turns[0], latest, connected)
   const running = ['running', 'queued'].includes(latest?.status)
@@ -201,10 +279,7 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
   const beginEdit = useCallback(id => setEditing({ id, after: latest?.id }), [latest?.id])
   const editingIndex = editing ? turns.findIndex(turn => turn.id === editing.id) : -1
   const lastTask = turns.findLastIndex(turn => turn.task || turn.runId)
-  const followTail = useCallback(() => {
-    const el = list.current
-    if (following === true && editingIndex < 0 && el && el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight
-  }, [following, editingIndex])
+  const { follow, followTail, showLatest } = useMessageScroll(list, editingIndex >= 0)
   useLayoutEffect(() => {
     if (target && target !== visited.current && turns.length) {
       const index = turns.findIndex(t => t.id === target.turn)
@@ -215,28 +290,8 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
         return
       }
     }
-    if (following === false) return
-    // Recheck after a manual resize. The next streamed chunk must not pull an
-    // expanded block out from under the reader, even if they were at the end.
-    if (typeof following === 'object') {
-      const el = list.current
-      // The first frame still has the old height. Pause following until the
-      // track settles, then respect the reader's latest scroll position.
-      const { button } = following
-      const region = button.matches('.ag-steps') ? button.closest('article').querySelector(':scope > .ag-reveal')
-        : button.closest('header')?.nextElementSibling ?? button.querySelector('.ag-reveal')
-        ?? (button.matches('.ag-change-more') ? button.previousElementSibling : button.nextElementSibling)
-      const motion = region?.getAnimations?.().find(a => a.transitionProperty === 'grid-template-rows')
-      if (!motion) return follow(el.scrollHeight - el.clientHeight - el.scrollTop <= 1)
-      let active = true
-      function finish() {
-        if (active) follow(el.scrollHeight - el.clientHeight - el.scrollTop <= 1)
-      }
-      motion.finished.then(finish, finish)
-      return () => { active = false }
-    }
     followTail()
-  }, [target, turns, workflowMessages, following, pending, attachmentCount, followTail])
+  }, [target, turns, workflowMessages, follow, pending, attachmentCount, followTail])
   const rows = []
   let next = 0
   function appendMessages(afterTurn) {
@@ -265,18 +320,13 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
     appendMessages(turn.id)
   }
   return h('div', { className: 'ag-thread' },
-    h('div', { className: 'ag-messages fx-scroll', ref: list, onClick: e => {
-      const button = e.target.closest('button[aria-expanded]')
-      if (button && !button.matches('.ag-change-row,[aria-haspopup]')) follow({ button })
-    }, onScroll: e => {
-      const el = e.currentTarget
-      follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
-    } }, h('div', null, rows)),
-    following === false && button('回到最新消息', () => {
+    h('div', { className: 'ag-messages fx-scroll', ref: list, onScroll: followTail }, h('div', null, rows)),
+    h(MessageRail, { list, turns, follow, storage, visit: actions?.visit }),
+    button('回到最新消息', () => {
       list.current.scrollTop = list.current.scrollHeight
-      follow(true)
+      followTail()
     }, running
       ? h('svg', { width: 20, height: 12, fill: 'currentColor', 'aria-hidden': true },
         [2, 10, 18].map(cx => h('circle', { key: cx, cx, cy: 6, r: 2 })))
-      : icon('bottom', 19), { className: 'ag-latest' }))
+      : icon('bottom', 19), { className: 'ag-latest', inert: !showLatest }))
 })

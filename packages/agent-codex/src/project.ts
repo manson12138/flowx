@@ -1,4 +1,5 @@
-import type { Model } from '@flowx/agent'
+import type { Item, Model } from '@flowx/agent'
+import { commandAction } from './events.ts'
 import type { Connection, Payload } from './rpc.ts'
 
 // Keep project config out of the shared model catalog and the browser response.
@@ -44,6 +45,29 @@ export async function projectImage(rpc: Connection, cwd: string, session: string
   if (signal.aborted) return
   const image = await rpc.call('thread/images/read', { threadId, turnId, itemId, index: 0 })
   if (typeof image.result === 'string' && !signal.aborted) return image.result
+}
+
+// A background command can finish several messages after it started. The
+// persisted item order is the order Codex uses when reopening a thread.
+export async function projectActivities(rpc: Connection, cwd: string, session: string, signal: AbortSignal) {
+  const { threadId, turnId } = position(session)
+  await checkThread(rpc, cwd, threadId, true)
+  const order: Pick<Item, 'id' | 'action'>[] = []
+  let cursor: string | undefined
+  do {
+    signal.throwIfAborted()
+    const page = await rpc.call('thread/items/list', {
+      threadId, turnId, cursor, limit: 100, sortDirection: 'asc', deferImages: true,
+      deferOutput: { commandExecution: true, mcpToolCall: true },
+    })
+    for (const entry of page.data) {
+      const { item } = entry
+      if (entry.turnId !== turnId || !item?.id) continue
+      order.push(item.type === 'commandExecution' ? { id: item.id, action: commandAction(item) } : { id: item.id })
+    }
+    cursor = page.nextCursor
+  } while (cursor)
+  return order
 }
 
 export async function projectThread(rpc: Connection, cwd: string, session?: string, editSession?: string) {

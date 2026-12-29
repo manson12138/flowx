@@ -94,7 +94,7 @@ test('Agent accepts file drops throughout the conversation, previews drafts and 
   assert.equal(thread.scrollTop, 570)
   thread.scrollTop = 143
   thread.dispatchEvent(new window.Event('scroll'))
-  await wait('.ag-latest')
+  await wait('.ag-latest:not([inert])')
   find('[aria-label="移除文件 clip.mp4"]').click()
   await waitFor(() => !find('[aria-label="移除文件 clip.mp4"]'))
   assert.equal(thread.scrollTop, 143)

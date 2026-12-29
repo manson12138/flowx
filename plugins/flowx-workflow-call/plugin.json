@@ -1,6 +1,6 @@
 {
   "name": "flowx-workflow-call",
   "version": "0.1.0",
-  "description": "workflow.call 节点：从工作流内调用另一个工作流（跳过触发器）",
+  "description": "调用子工作流或关闭当前工作流的自动触发",
   "entry": "./src/index.ts"
 }

@@ -11,7 +11,7 @@ import { subscription } from './subscription.ts'
 import { channelHome, channelModels, channelProject, type ChannelOptions } from './channel.ts'
 import { privateServer } from './login.ts'
 import { commandGuard } from './guard.ts'
-import { projectImage, projectModels, projectThread } from './project.ts'
+import { projectActivities, projectImage, projectModels, projectThread } from './project.ts'
 
 export const inject = ['agents']
 
@@ -421,6 +421,16 @@ export function apply(ctx: Context, raw: unknown) {
     models: (channel, cwd) => withCodex(async (rpc, list) => channel?.space ? channelModels(list)
       : cwd ? projectModels(rpc, list, cwd) : list, channel?.signal),
     generatedImage: (cwd, session, item, signal) => withCodex(rpc => projectImage(rpc, cwd, session, item, signal), signal),
+    async activityOrder(cwd, session, signal) {
+      // History needs the current account and project, but no model catalog.
+      // Viewing it must not change the connection state in Apps.
+      const apps = ctx.get<AppsService>('apps')
+      if (signal.aborted || (apps && !apps.hasBinding(appId))) return []
+      const { rpc } = ordinary.get()
+      await checkAccount(rpc)
+      signal.throwIfAborted()
+      return projectActivities(rpc, cwd, session, signal)
+    },
     run: (input, sink) => withCodex(async (rpc, available) => {
       const list = input.channel?.space ? channelModels(available)
         : input.projectChat && (!input.model || !input.effort) ? await projectModels(rpc, available, input.cwd) : available

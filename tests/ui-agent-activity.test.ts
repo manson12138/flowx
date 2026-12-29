@@ -4,7 +4,7 @@ import test from 'node:test'
 import type { Item } from '../packages/agent/src/provider.ts'
 import { activity } from '../packages/agent-codex/src/events.ts'
 // @ts-expect-error The browser projection is a plain JS module.
-import { activityRuns, describeActivity, groupSummary } from '../plugins/flowx-agent/client.modules/activity-summary.js'
+import { activityRows, activityRuns, describeActivity, groupSummary } from '../plugins/flowx-agent/client.modules/activity-summary.js'
 import { setupClient, windowStream } from './dom.ts'
 import { waitFor } from './helpers.ts'
 
@@ -132,6 +132,93 @@ test('only successful, identical shell executions in one working directory form 
   assert.equal(groupSummary(rows).text, '已运行5 条命令')
   assert.deepEqual(activityRuns(rows, new Set()).map(({ rows }: { rows: Item[] }) => rows.length), [2, 1, 1, 1])
   assert.equal(activityRuns(rows, new Set(['b'])).length, 5)
+})
+
+test('Agent follows expanding tools from the bottom until the reader scrolls away', async t => {
+  const mount = setupClient(t, { unmountMs: 20 })
+  const observers = new Map<Element, () => void>()
+  Object.assign(window, { ResizeObserver: class {
+    callback: () => void
+    constructor(callback: () => void) { this.callback = callback }
+    observe(node: Element) { observers.set(node, this.callback) }
+    disconnect() {
+      for (const [node, callback] of observers) if (callback === this.callback) observers.delete(node)
+    }
+  } })
+  const project = { id: 'p', name: 'flowx', bindings: {} }
+  const chat = { id: 'c', project: project.id, title: '工具', mode: 'ask', provider: 'codex' }
+  const turn = { id: 't', chat: chat.id, input: { text: '检查交互' }, status: 'running',
+    items: [command('one', 'pwd'), call('two', 'action:workflow.get')] }
+  const details = Promise.withResolvers<Response>()
+  windowStream(t)
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
+      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }] })
+    if (url === '/api/agent/models/codex') return Response.json([])
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    if (url === '/api/agent/chats/c/tool-details') return details.promise
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
+  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const group = await wait('.ag-group-toggle')
+  const feed = await wait('.ag-messages')
+  const resize = observers.get(feed.firstElementChild!)!
+  let height = 900
+  let top = 0
+  Object.defineProperties(feed, {
+    clientHeight: { value: 400 },
+    scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(height - 400, value) } },
+  })
+  const scroll = (gap: number) => {
+    feed.scrollTop = height - 400 - gap
+    feed.dispatchEvent(new window.Event('scroll'))
+  }
+  function grow(by: number, expected: number) {
+    height += by
+    resize()
+    assert.equal(feed.scrollTop, expected)
+  }
+  resize()
+  assert.equal(feed.scrollTop, 500)
+  group.click()
+  const tool = await wait('.ag-activity:last-child > button')
+  grow(5, 505)
+  grow(92, 597)
+  grow(1, 598)
+  tool.click()
+  await wait('.ag-tool-payload')
+  grow(50, 648)
+  details.resolve(Response.json({ arguments: '参数', result: '返回结果' }))
+  await wait('pre[aria-label="返回结果"]')
+  grow(220, 868)
+  assert.ok(document.querySelector('.ag-latest[inert]'))
+
+  // A scroll can reach the viewport before its event is delivered.
+  feed.scrollTop -= 12
+  grow(34, 856)
+  feed.dispatchEvent(new window.Event('scroll'))
+  grow(66, 856)
+  assert.ok(document.querySelector('.ag-latest[inert]'))
+  grow(1, 856)
+  await wait('.ag-latest:not([inert])')
+  scroll(25)
+  await wait('.ag-latest[inert]')
+  grow(10, 944)
+  scroll(24)
+  grow(55, 1034)
+  scroll(190)
+  tool.click()
+  await wait('.ag-activity:last-child > button[aria-expanded=false]')
+  grow(-80, 844)
+  tool.click()
+  await wait('.ag-activity:last-child > button[aria-expanded=true]')
+  grow(80, 844)
+  const latest = await wait('.ag-latest:not([inert])')
+  latest.click()
+  grow(36, 1070)
 })
 
 test('Agent renders the same integration, read and command groups live and in completed history', async t => {
@@ -303,4 +390,113 @@ test('Agent renders the same integration, read and command groups live and in co
   update([one, two, final], 'completed')
   await get('.ag-steps')
   assert.ok(!find('[data-motion]'))
+})
+
+test('Codex shell steps retain one output and approval, distinguish conditional chains and use the recorded duration', () => {
+  const actions = [{ type: 'read', name: 'foo.ts', path: 'src/foo.ts', command: 'cat src/foo.ts' },
+    { type: 'search', query: 'bar', command: 'rg bar' }]
+  const shell = (text: string, status = 'completed', commandActions = actions) => activity({
+    type: 'commandExecution', id: 'shell', command: text, commandActions, status, cwd: '/repo', aggregatedOutput: 'one output',
+  })!
+  const full = 'cat src/foo.ts && rg bar'
+  const split = shell(full)
+  const rows = activityRows(split, false, false)
+  assert.deepEqual(rows.map((r: any) => [r.type, r.target || r.label]), [['read', 'foo.ts'], ['search', '已对“bar”进行搜索']])
+  assert.ok(rows.every((row: any) => row.item === split && row.original === full))
+  assert.equal(new Set(rows.map((row: any) => row.key)).size, 2)
+  for (const source of [shell(full, 'failed'), shell(full, 'declined'), shell('cat src/foo.ts || rg bar'),
+    shell(full + '; cat another')]) {
+    assert.deepEqual(activityRows(source, false, false).map((r: any) => r.type), ['command'])
+  }
+  assert.equal(activityRows(shell(full, 'inProgress'), true, true).length, 1)
+  const one = shell('cat src/foo.ts || echo failed', 'completed', [actions[0]])
+  assert.equal(activityRows(one, false, false)[0].type, 'read')
+  const failed = activityRows(shell('cat src/foo.ts; rg bar', 'failed'), false, false)
+  assert.deepEqual(failed.map((r: any) => r.type), ['read', 'search'])
+  assert.equal(groupSummary(failed).failed, 1)
+  const repeated = ['first', 'second'].flatMap(id => activityRows(activity({
+    id, type: 'commandExecution', command: "/bin/zsh -lc 'pwd'", commandActions: [{ type: 'unknown', command: 'pwd' }],
+    status: 'completed', exitCode: 0,
+  }), false, false))
+  assert.equal(activityRuns(repeated, new Set()).length, 1)
+  const timed = activity({ type: 'commandExecution', id: 't', command: 'pnpm test', durationMs: 138981, status: 'completed' })
+  assert.equal(activityRows(timed, false, false)[0].label, '已在 2m 18s 内运行 ')
+})
+
+test('file activities split by real paths and render per-edit statistics, including raw, renamed and clipped files', () => {
+  const patch = (changes: object[]) => activityRows(activity({ id: 'patch', type: 'fileChange', changes, status: 'completed' }), false, false)
+  const changed = { path: 'src/a、b.ts', kind: { type: 'update' }, diff: '@@ -8,2 +8,3 @@\n-old\n+next\n+extra\n tail' }
+  const mixed = patch([changed, { path: 'a.txt', kind: { type: 'add' }, diff: 'one\nb.txt\n+three\n' },
+    { path: 'b.txt', kind: { type: 'delete' }, diff: 'removed\n' },
+    { ...changed, kind: { type: 'update', move_path: 'renamed.ts' } }])
+  assert.deepEqual(mixed.map((r: any) => [r.label, r.target, r.edit.added, r.edit.removed]), [
+    ['已编辑 ', 'a、b.ts', 2, 1], ['已创建 ', 'a.txt', 3, 0], ['已删除 ', 'b.txt', 0, 1], ['已编辑 ', 'renamed.ts', 2, 1],
+  ])
+  assert.deepEqual(mixed[0].edit.preview.lines, [['gap', 7], ['-', 8, 'old'], ['+', 8, 'next'], ['+', 9, 'extra'], [' ', 10, 'tail']])
+  const sameName = patch([changed, { ...changed, path: 'other/a、b.ts' }])
+  assert.equal(groupSummary([...sameName, ...patch([changed])]).text, '已编辑2 个文件')
+  const clipped = patch([{ path: 'big', kind: { type: 'add' }, diff: '123456789\n'.repeat(4000) }, changed])
+  assert.equal(clipped[0].edit.added, 4000)
+  assert.ok(clipped[0].edit.preview.truncated)
+  assert.deepEqual(clipped[1].edit.preview, mixed[0].edit.preview)
+})
+
+test('Agent replays a background command at completion, keeps interleaved image views separate and reuses the reply diff card', async t => {
+  const mount = setupClient(t, { unmountMs: 20 })
+  const project = { id: 'p', name: 'project', bindings: {} }
+  const chat = { id: 'c', project: 'p', title: '文件', mode: 'ask', provider: 'codex' }
+  const cmd = (id: string) => command(id, 'echo ' + id)
+  const message = (id: string) => ({ id, type: 'message', text: id, phase: 'commentary' })
+  const image = (id: string) => ({ id, type: 'activity', text: '/tmp/view.png', action: { type: 'image' }, status: 'completed' })
+  const names = ['README.md', 'docs/agent.md', 'docs/architecture.md', 'docs/workbench.md']
+  const edit = activity({ id: 'files', type: 'fileChange', status: 'completed', changes: names.map((path, i) => ({
+    path, kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-old' + i + '\n+new' + i + '\n',
+  })) })!
+  const steps = [
+    { type: 'list', command: 'ls', path: 'turn-rail' },
+    { type: 'read', command: 'cat check.mjs', path: 'check.mjs' },
+    ...[1, 2, 3, 4].map(i => ({ type: 'search', command: 'rg test' + i, target: 'test' + i })),
+  ]
+  const start = { ...cmd('start'), activityLabel: { summary: '检查', past: '已检查' } }
+  const tail = Array.from({ length: 7 }, (_, i) => cmd('next' + i))
+  const turn = { id: 't', chat: 'c', status: 'completed', input: { text: 'hello' },
+    items: [cmd('bg'), message('note'), start, image('one'), cmd('compound'), edit, ...tail, image('two'),
+      { id: 'steer', type: 'user', text: '补充' }, image('three'), { ...message('answer'), phase: 'final_answer' }] }
+  let reads = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
+      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }] })
+    if (url === '/api/agent/models/codex') return Response.json([])
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    if (url === '/api/agent/chats/c/activity-order') {
+      reads++
+      return Response.json([{ id: 'note' }, { id: 'start' }, { id: 'one' }, { id: 'compound', action: { type: 'command', steps } },
+        { id: 'files' }, ...tail.map(({ id }) => ({ id })), { id: 'bg', action: { type: 'command', durationMs: 138981 } }, { id: 'two' }])
+    }
+    throw new Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: 'p', chat: 'c' })
+  const find = (s: string) => document.querySelector<HTMLElement>(s)
+  const get = (s: string) => waitFor(() => find(s), s)
+  const expand = await get('.ag-steps')
+  assert.equal(reads, 0)
+  expand.click()
+  const header = await get('.ag-history-group:not(.ag-viewed) .ag-group-toggle')
+  assert.equal(reads, 1)
+  assert.equal(header.textContent, '已编辑4 个文件已读取一个文件已搜索文件 4 次已列出文件 1 次已运行9 条命令')
+  assert.deepEqual([...document.querySelectorAll('.ag-viewed .ag-group-label')].map(n => n.textContent),
+    ['已查看 2 张图像', '已查看 1 张图像'])
+  header.click()
+  await get('.ag-activity-row .ag-change-stats')
+  const files = [...document.querySelectorAll<HTMLButtonElement>('.ag-activity-row:has(.ag-change-stats)')]
+  assert.deepEqual(files.map(b => b.textContent), names.map(p => '已编辑 ' + p.split('/').at(-1) + '+1-1'))
+  assert.equal(find('.ag-activity:last-child .ag-summary')!.textContent, '已在 2m 18s 内运行 echo bg')
+  files[2].click()
+  const card = await get('.ag-inline-diff')
+  assert.equal(card.getAttribute('aria-label'), 'docs/architecture.md')
+  assert.deepEqual([...card.querySelectorAll('code')].map(n => n.textContent), ['old2', 'new2'])
+  assert.equal(find('.ag-output'), null)
+  assert.equal(find('.ag-viewed button')!.getAttribute('aria-expanded'), 'false')
+  assert.equal(files[1].getAttribute('aria-expanded'), 'false')
 })

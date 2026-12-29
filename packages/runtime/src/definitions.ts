@@ -63,6 +63,8 @@ export interface TriggerPause {
 
 export interface DefinitionsService {
   list(): DefinitionSummary[]
+  /** Stable across saves and restarts, retired when the workflow is deleted. */
+  instanceId(id: string): string | undefined
   /** Counts and a bounded, metadata-only sample. A zero limit requests counts alone. */
   catalog?(query: string, limit: number): {
     total: number
@@ -164,6 +166,10 @@ export class SqliteDefinitions implements DefinitionsService {
         revision TEXT NOT NULL
       )
     `)
+    this.db.exec(`CREATE TABLE IF NOT EXISTS workflow_instances (
+      id TEXT PRIMARY KEY REFERENCES definition_current(id) ON DELETE CASCADE,
+      instance_id TEXT NOT NULL
+    )`)
     // The switch belongs to the workflow, independent of its source revisions.
     this.db.exec('CREATE TABLE IF NOT EXISTS workflow_titles (id TEXT PRIMARY KEY, title TEXT NOT NULL)')
     this.db.exec('CREATE TABLE IF NOT EXISTS disabled_workflow_triggers (id TEXT PRIMARY KEY)')
@@ -187,6 +193,11 @@ export class SqliteDefinitions implements DefinitionsService {
   setDisplayTitle(id: string, title: string): void {
     this.requireCurrent(id)
     this.db.prepare('INSERT OR REPLACE INTO workflow_titles (id, title) VALUES (?, ?)').run(id, title)
+  }
+
+  instanceId(id: string): string | undefined {
+    const row = this.db.prepare('SELECT instance_id FROM workflow_instances WHERE id = ?').get(id)
+    return row && String(row.instance_id)
   }
 
   triggersEnabled(id: string): boolean {
@@ -288,6 +299,8 @@ export class SqliteDefinitions implements DefinitionsService {
            ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`,
         )
         .run(id, revision)
+      // An identical graph can be recreated with the same ID and revision.
+      this.db.prepare('INSERT OR IGNORE INTO workflow_instances (id, instance_id) VALUES (?, ?)').run(id, randomUUID())
       if (options.clearTitle) this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
       if (options.disableTriggers) this.db.prepare('INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)').run(id)
     })

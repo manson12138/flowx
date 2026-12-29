@@ -168,7 +168,7 @@ export function Composer({ visit, project, projects, select, settings, open, dra
       providers.length > 1 && h(Menu, { title: '选择 Agent', trigger: [h('span', null, provider.name), icon('down', 12)] },
         providers.map(p => button(p.name, () => chooseProvider(p.id), [p.name, p.id === provider?.id && icon('check')], { key: p.id }))),
       h(Menu, { title: '选择项目', className: 'ag-project-picker', trigger: [icon('folder'), h('span', null, project.name)] },
-        projects.map(p => button(p.cwd, () => select(p.id), [p.name, p.id === project.id && icon('check')], { key: p.id })),
+        projects.map(p => button(p.cwd ?? p.name, () => select(p.id), [p.name, p.id === project.id && icon('check')], { key: p.id })),
         button('添加项目', () => open({ type: 'add' }))),
       settings && button('项目设置与绑定', settings, icon('more')),
       bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · '))),

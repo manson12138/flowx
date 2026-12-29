@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { hash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { setupClient, withoutMapGroupBy } from './dom.ts'
+import { moduleUrl, setupClient, withoutMapGroupBy } from './dom.ts'
 
 function appsClient(t: TestContext) {
   const start = setupClient(t)
@@ -683,6 +683,41 @@ test('disconnect can retry a failed preview, rechecks changed schedules and neve
   find('dialog button:first-child').click()
   assert.equal(find('dialog[open]'), null)
   assert.equal(confirmations, 1)
+})
+
+test('a local detail can display its own connection status without a second success notice', async t => {
+  const start = appsClient(t)
+  const fixture = { name: 'local-view', url: moduleUrl(`
+    export function apply(ctx) {
+      ctx.provide('apps.view.fixture', ({el, button, probe}) => {
+        const node = el('section', 'inline-status', '已连接')
+        node.append(button('检测', '', probe))
+        return { node, showsConnectionStatus: true, dispose() {} }
+      })
+    }
+  `) }
+  let connected = false, failed = false
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/connect')) { connected = true; return Response.json({ ok: true }) }
+    if (url.endsWith('/probe')) return failed
+      ? Response.json({ error: { message: '本机不可用' } }, { status: 503 })
+      : Response.json({ ok: true })
+    return Response.json([{ id: 'fixture', view: 'fixture', category: '办公', method: 'local',
+      name: '本机工具', icon: '/example.svg', status: connected ? 'connected' : 'disconnected' }])
+  })
+  await start([fixture, 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
+  await flush()
+  find('.fx-apps-connect').click()
+  await flush()
+  assert.match(find('.inline-status').textContent, /已连接/)
+  assert.equal(find('.fx-apps-message').textContent, '')
+  find('.inline-status button').click()
+  await flush()
+  assert.equal(find('.fx-apps-message').textContent, '')
+  failed = true
+  find('.inline-status button').click()
+  await flush()
+  assert.equal(find('.fx-apps-message').textContent, '本机不可用')
 })
 
 test('local ChatGPT-Codex connects directly, shows failures and rechecks without credential forms or popups', async t => {

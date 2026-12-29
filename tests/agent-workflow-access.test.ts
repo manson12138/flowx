@@ -57,6 +57,15 @@ test('one workflow grant survives repeated runs and restart, with Codex guards a
   await read(h, '/chats/' + chat + '/reply', { request: prompt.id, accept: true, answers: { q: 'yes' } })
   await h.host.ctx.workflows.waitForIdle()
   assert.equal((await h.host.ctx.workflows.get(runId))!.status, 'completed')
+  const { definitions, workflows } = h.host.ctx
+  const revision = definitions.get('daily')!.revision
+  definitions.deleteGraph('daily')
+  assert.equal(definitions.saveGraph({ id: 'daily', ...graph }).revision, revision)
+  assert.match((await workflow()).check.issues[0]?.message ?? '', /手动确认/)
+  const denied = await workflows.start('daily', { text: 'full' })
+  await workflows.waitForIdle()
+  assert.match((await workflows.get(denied.runId))?.error?.message ?? '', /手动确认/)
+  assert.notEqual((await read(h, '/workflow-access', { ...permission, confirmed: true })).accessGrant, accessGrant)
 })
 
 test('a linked private chat serializes workflow and native prompts, rejects stale decisions and recovers after reconnect', async t => {

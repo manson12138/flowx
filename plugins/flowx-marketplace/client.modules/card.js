@@ -17,7 +17,7 @@ const css = `
 .fx-agent .fx-market-card button[aria-disabled=true] { color:var(--fx-muted); background:var(--fx-panel-2); cursor:default }
 .fx-agent .fx-market-card button[data-installed=true] { color:var(--fx-green) }
 .fx-agent .fx-market-card button:not(:disabled):hover { background:var(--fx-tint) }
-.fx-agent .fx-market-card button[aria-disabled=false]:hover { text-decoration:underline }
+.fx-agent .fx-market-card button[aria-disabled=false]:hover { color:var(--fx-ink) }
 @media (max-width:520px) {
   .fx-market-card { grid-template-columns:32px minmax(0,1fr) auto; gap:8px; padding:12px }
   .fx-agent .fx-market-card button { width:64px }

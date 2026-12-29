@@ -122,7 +122,7 @@ Codex 的 `agentMessage.questions` 映射为异步问题，由[提问面板](../
 
 绑定私聊的连接器通过 `attachChannel` 返回的 `recordWorkflowMessage` [记录工作流收发](../packages/agent/src/channel-history.ts)。发送按服务端确认的消息分段记录。接收以等待成功恢复或触发运行创建为准。等待载荷保存工作流 ID 和当时的名称，重启或改名后仍指向原运行。同一条 Telegram 消息触发多个工作流时合并运行链接，群会话不会混入本人私聊。展示记录写入失败不重发外部消息。
 
-`agent_channel_workflow_messages` 按专属会话、方向和渠道消息 ID 去重，保存正文、图片附件引用、接收或发送时间及运行来源。记录以最近开始的轮次为位置标记，首轮之前的消息也可展示。它们在 `agent_turns` 之外，通过独立的 `workflow-message` 事件实时推送。客户端合并快照和增量时按记录 ID 原位更新。模型历史、最新轮次、待审批回调和线程轮换都只使用真实 Agent 轮次。已投递给工作流的入站 ID 也参与重复投递检查。
+`agent_channel_workflow_messages` 按专属会话、方向和渠道消息 ID 去重，保存正文、图片附件引用、接收或发送时间及运行来源。记录以最近开始的轮次为位置标记，首轮之前的消息也可展示。它们通过独立的 `workflow-message` 事件实时推送。切换会话只取消旧历史请求，离开 Agent 页时同时关闭事件流和轮询。客户端合并快照和增量时按记录 ID 原位更新。模型历史、最新轮次、待审批回调和线程轮换都只使用真实 Agent 轮次。已投递给工作流的入站 ID 也参与重复投递检查。
 
 [私聊进度](../packages/agent/src/channel-progress.ts)由主机为可向本人私聊投递的 Agent 轮次独立计时。微信和 Telegram 共用 `AgentChannel.send`。Codex 适配器在 `item/completed` 时标记已写完的说明。轮次队列只取首次完成、无提问的 `message`，要求 `phase=commentary` 和 `status=completed`。过滤常见凭据、路径、命令和链接后，主机合并 1 秒内的连续说明，保留最新的一条。每轮按文本去重，两条说明至少间隔 10 秒。
 
@@ -306,7 +306,7 @@ Telegram、微信、TMM、Jira 和 TAPD 节点声明固定的应用 ID，包括�
 
 - `GET /api/workflows/:id/export` 返回 `*.flowx.json`。画布仍使用 `id`、`title`、`description` 和 `graph`。有外部依赖时，传输层增加 `plugins` 数组。[插件管理器](../packages/plugin-manager/src/index.ts)按节点所有者和已知的停用记录找出外部插件，按主机服务注入关系先收集提供方，相同插件只打包一次。系统插件不打包。缺失且无法确定来源的节点保留原配置，接收方检查本机可用性。
 - `GET /api/plugins/:name/export` 单独下载 `*.flowx-plugin.json`。每个插件包包含 `name`、`version` 和 `files`，文件项包含相对路径 `path` 和 `contentBase64`。热加载主机插件使用生效中的快照，其他插件读取插件目录。跳过点开头的隐藏项，拒绝链接及特殊文件。每个插件上限为 4000 个文件和 32 MiB 原始内容。
-- 工作流与插件详情共用目录选择器，可选浏览器下载。保存到主机时，工作台向对应的 `POST /api/workflows/:id/export` 或 `POST /api/plugins/:name/export` 提交 `directory`，携带 `x-flowx-export: 1`，工作流另带当前版本的 `If-Match`。主机生成内容和文件名，通过[共用保存逻辑](../packages/server/src/export.ts)在已有目录排他创建文件，重名时编号。工作流禁止直接写入受管的画布目录，插件包禁止写入自身目录、运行快照及两者的子目录。
+- 工作流与插件详情共用目录选择器，可选浏览器下载。保存到主机时，工作台向对应的 `POST /api/workflows/:id/export` 或 `POST /api/plugins/:name/export` 提交 `directory`，携带 `x-flowx-export: 1`。克隆工作流、下载画布和保存到主机均携带画布版本 `If-Match`，版本变化或工作流已删除时返回 412。主机生成内容和文件名，通过[共用保存逻辑](../packages/server/src/export.ts)在已有目录排他创建文件，重名时编号。工作流禁止直接写入受管的画布目录，插件包禁止写入自身目录、运行快照及两者的子目录。
 - 工作台按内容识别拖入或多选的文件，插件目录递归读取。预览将画布交给 `POST /api/workflows/preview` 校验和检查本机配置，将插件文件交给 `POST /api/plugins/preview/local` 静态审核。预览不执行候选插件，不保存工作流。相同指纹合并，同名不同内容须先选定一个版本。
 - 单项确认只提交所选项。批量确认先按顺序用原文件和预审指纹调用 `POST /api/plugins/install/local`，再调用 `POST /api/workflows/import`。每项单独显示结果，成功项不重复执行。画布接口剥离传输层插件，不能借工作流导入安装代码。插件安装后重新检查关联画布，诊断和插件包都不进入工作流版本。
 

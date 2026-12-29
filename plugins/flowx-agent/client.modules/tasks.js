@@ -1,7 +1,7 @@
 import { confirmModal } from '@flowx/client-modules/modal'
 import { createElement as h, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, button, Dropdown } from './ui.js'
+import { api, button, Dropdown, useAgentRead } from './ui.js'
 
 const css = `
 .ag-queue { flex:1; padding:clamp(20px,4vw,50px) 18px }
@@ -122,23 +122,14 @@ export function Queue({ data, shell, open }) {
 }
 
 function IssueTasks({ issue, shell }) {
-  const [tasks, set] = useState()
-  const [error, fail] = useState('')
+  const { data: tasks, error, retry } = useAgentRead('/tasks/issue', issue)
   useEffect(() => {
-    let live = true, rev = 0
-    const load = async () => {
-      const id = ++rev
-      try {
-        const result = await api('/tasks/issue', issue)
-        if (live && rev === id) { set(result); fail('') }
-      } catch (e) { if (live && rev === id) fail(e.message) }
-    }
-    load()
-    const events = window.EventSource ? new window.EventSource('/api/agent/events') : null
-    events?.addEventListener('hello', load)
-    events?.addEventListener('refresh', load)
-    return () => { live = false; events?.close() }
-  }, [issue])
+    if (!window.EventSource) return
+    const events = new window.EventSource('/api/agent/events')
+    events.addEventListener('hello', retry)
+    events.addEventListener('refresh', retry)
+    return () => events.close()
+  }, [retry])
   return h('div', null, h('style', null, css),
     error ? h('p', { role: 'alert' }, error) : !tasks ? h('p', null, '正在读取任务…') :
       !tasks.length ? h('p', null, '此事项暂未关联 Agent 任务。') :

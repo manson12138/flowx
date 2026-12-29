@@ -107,7 +107,12 @@ function ownerLine(plugin, ctx, signal) {
   return row
 }
 
-export function details(plugin, client, busy, signal, ctx) {
+export function details(plugin, ctx, busy, signal, onAction) {
+  const client = ctx.slots.describePlugin?.(plugin.name)
+  const button = (action, text) => h('button', {
+    type: 'button', class: action === 'remove' ? 'fx-btn fx-btn-danger' : 'fx-btn',
+    'data-action': action + '-plugin', disabled: busy, text, onClick: () => onAction(plugin, action),
+  })
   const [kind, label] = status(plugin)
   const { host } = plugin
   const system = plugin.source === 'system'
@@ -131,15 +136,11 @@ export function details(plugin, client, busy, signal, ctx) {
     h('header', { class: 'fx-plugin-heading' },
       h('h1', { text: plugin.name }),
       !system && h('div', { class: 'fx-plugin-actions' },
-        h('button', { type: 'button', class: 'fx-btn', 'data-action': 'export-plugin', disabled: busy, text: '导出插件' }),
+        button('export', '导出插件'),
         (plugin.active || plugin.loadError) && plugin.enabled && plugin.hasHostEntry && plugin.hotReloadable &&
-          h('button', { class: 'fx-btn', 'data-action': 'reload-plugin', disabled: busy, text: '重新加载' }),
-        !plugin.platformError && plugin.allowed !== false && h('button', {
-          class: 'fx-btn', 'data-action': 'toggle-plugin', disabled: busy, text: plugin.enabled ? '停用' : '启用',
-        }),
-        h('button', {
-          class: 'fx-btn fx-btn-danger', 'data-action': 'remove-plugin', disabled: busy, text: installed ? '删除' : '移除',
-        }))),
+          button('reload', '重新加载'),
+        !plugin.platformError && plugin.allowed !== false && button('toggle', plugin.enabled ? '停用' : '启用'),
+        button('remove', installed ? '删除' : '移除'))),
     h('div', { class: 'fx-plugin-meta' },
       h('span', { class: 'fx-plugin-status ' + kind, text: label }),
       h('span', { text: 'v' + plugin.version }),

@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { api, button, icon, Menu } from './ui.js'
+import { api, button, icon, Menu, useAgentRead } from './ui.js'
 import { Sidebar, Dialog, scrollTitle } from './projects.js'
 import { Queue } from './tasks.js'
 import { Messages } from './messages.js'
@@ -11,9 +11,12 @@ import { uploadFiles } from './files.js'
 const empty = { projects: [], providers: [], chats: [], channels: [], sources: [] }
 
 function merge(history, change, live = false) {
-  if (!change || history?.id !== change.turn.chat || !history.turns.some(t => t.id === change.turn.id)) return history
-  return { ...history, requests: change.requests,
-    turns: history.turns.map(t => t.id === change.turn.id ? { ...t, ...change.turn, live } : t) }
+  if (!change || history?.id !== change.turn.chat) return history
+  const index = history.turns.findLastIndex(turn => turn.id === change.turn.id)
+  if (index < 0) return history
+  const turns = history.turns.slice()
+  turns[index] = { ...turns[index], ...change.turn, live }
+  return { ...history, turns, requests: change.requests }
 }
 
 function mergeWorkflow(history, messages) {
@@ -32,62 +35,72 @@ function useChatStream(id, refresh, fail, visit) {
   const pending = useRef()
   const snapshot = useEffectEvent(async () => {
     if (!id || visit.aborted) return
-    const request = pending.current = { id, workflowMessages: [] }
+    pending.current?.controller.abort()
+    const controller = new AbortController()
+    const request = pending.current = { id, controller, workflowMessages: [] }
     try {
-      const result = await api('/chats/' + id)
-      if (!visit.aborted && pending.current === request) setHistory(mergeWorkflow(merge({ ...result, id }, request.latest), request.workflowMessages))
+      const result = await api('/chats/' + encodeURIComponent(id), undefined, controller.signal)
+      if (!controller.signal.aborted) setHistory(mergeWorkflow(merge({ ...result, id }, request.latest), request.workflowMessages))
     } catch (e) {
-      if (!visit.aborted && pending.current === request) fail(e.message)
+      if (!controller.signal.aborted) fail(e.message)
     } finally {
       if (pending.current === request) pending.current = null
     }
   })
   const sync = useEffectEvent(event => {
     refresh()
+    if (!event && pending.current) return
     if (!event || event.type === 'hello' || JSON.parse(event.data).started === id) snapshot()
   })
+  // A snapshot already in flight must include newer stream events when it lands.
   const update = useEffectEvent(event => {
     const change = JSON.parse(event.data)
-    if (change.turn.chat !== id) return
-    // A full turn can arrive while the HTTP history is still downloading.
-    if (pending.current?.id === id) pending.current.latest = change
-    setHistory(old => merge(old, change, true))
-  })
-  const workflow = useEffectEvent(event => {
-    const message = JSON.parse(event.data)
-    if (message.chat !== id) return
-    if (pending.current?.id === id) pending.current.workflowMessages.push(message)
-    setHistory(old => old?.id === id ? mergeWorkflow(old, [message]) : old)
+    const turn = event.type === 'turn'
+    if ((turn ? change.turn.chat : change.chat) !== id) return
+    const request = pending.current
+    if (request?.id === id && !request.controller.signal.aborted) {
+      if (turn) request.latest = change
+      else request.workflowMessages.push(change)
+    }
+    setHistory(old => {
+      if (old?.id !== id) return old
+      return turn ? merge(old, change, true) : mergeWorkflow(old, [change])
+    })
   })
   useEffect(() => {
-    if (visit.aborted) return
     snapshot()
-    return () => { pending.current = null }
+    return () => pending.current?.controller.abort()
   }, [id, visit, revision])
   useEffect(() => {
     if (visit.aborted) return
     refresh()
-    if (!window.EventSource) return
-    const events = new window.EventSource('/api/agent/events')
-    events.addEventListener('hello', event => { disconnect(false); sync(event) })
-    events.addEventListener('refresh', sync)
-    events.addEventListener('turn', update)
-    events.addEventListener('workflow-message', workflow)
-    events.onerror = () => disconnect(true)
-    const stop = () => events.close()
-    visit.addEventListener('abort', stop, { once: true })
-    return () => {
-      visit.removeEventListener('abort', stop)
-      if (!visit.aborted) stop()
+    let timer
+    const events = window.EventSource && new window.EventSource('/api/agent/events')
+    function poll() {
+      timer ??= setInterval(sync, 2500)
+      disconnect(!!events)
     }
+    if (events) {
+      events.addEventListener('hello', event => {
+        clearInterval(timer)
+        timer = undefined
+        disconnect(false)
+        sync(event)
+      })
+      events.addEventListener('refresh', sync)
+      events.addEventListener('turn', update)
+      events.addEventListener('workflow-message', update)
+      events.onerror = poll
+    } else poll()
+    function stop() {
+      visit.removeEventListener('abort', stop)
+      pending.current?.controller.abort()
+      clearInterval(timer)
+      if (events) events.close()
+    }
+    visit.addEventListener('abort', stop)
+    return stop
   }, [visit])
-  useEffect(() => {
-    if (visit.aborted || (window.EventSource && !offline)) return
-    const timer = setInterval(sync, 2500)
-    const stop = () => clearInterval(timer)
-    visit.addEventListener('abort', stop, { once: true })
-    return () => { visit.removeEventListener('abort', stop); stop() }
-  }, [offline, visit])
   return { history, offline, reload }
 }
 
@@ -95,9 +108,6 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const [data, setData] = useState(empty)
   const selection = state.selection || {}
-  const [models, setModels] = useState([])
-  const [modelError, setModelError] = useState('')
-  const [retry, setRetry] = useState(0)
   const [dialog, open] = useState(null)
   const [busy, wait] = useState(false)
   const [branching, setBranching] = useState(null)
@@ -117,7 +127,8 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const modelProject = !channelId && provider?.projectSessions && project?.id
   const key = chat?.id || project?.id
   // Only model preferences carry over. A chat snapshot must never refill sent content.
-  const draft = state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
+  const currentDraft = () => state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
+  const draft = currentDraft()
   // Even a second file can resize the composer when WebKit adds a scrollbar.
   const attachmentCount = (draft.images?.length || 0) + (draft.files?.length || 0)
   const selectedMode = chat?.channel ? chat.mode : draft.mode ?? chat?.mode ?? provider?.defaultChatMode
@@ -138,7 +149,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const pending = running ? history.requests[0] : question
 
   function change(fields) {
-    const current = state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
+    const current = currentDraft()
     const patch = typeof fields === 'function' ? fields(current) : fields
     state.drafts.set(key, { ...current, ...patch })
     edit(n => n + 1)
@@ -175,19 +186,11 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
     finally { await refresh(); wait(false) }
   }
 
-  useEffect(() => {
-    let live = true
-    setModels([])
-    setModelError('')
-    const query = channelId ? '?channel=' + encodeURIComponent(channelId)
-      : modelProject ? '?project=' + encodeURIComponent(modelProject) : ''
-    if (provider && !queue && !disconnected) api('/models/' + provider.id + query).then(result => {
-      if (!live) return
-      setModels(result)
-      if (!result.length) setModelError('没有可用模型')
-    }).catch(e => { if (live) setModelError(e.message) })
-    return () => { live = false }
-  }, [provider?.id, retry, queue, disconnected, channelId, modelProject])
+  const query = channelId ? '?channel=' + encodeURIComponent(channelId)
+    : modelProject ? '?project=' + encodeURIComponent(modelProject) : ''
+  const modelsPath = provider && !queue && !disconnected && '/models/' + provider.id + query
+  const { data: models = [], loading, error: loadError, retry } = useAgentRead(modelsPath)
+  const modelError = loadError || (modelsPath && !loading && !models.length && '没有可用模型')
 
   async function submit(payload, question) {
     if (busy) return
@@ -287,7 +290,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
           : h('p', null, '可以了解项目代码、实现新功能、修复问题或运行测试。'))),
     (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
       !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
-      error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
+      error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', retry)),
     data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
     pending && !pending.async && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
     question && h(Request, { key: latest.id + '/' + question.itemId, request: question, hidden: question !== pending,

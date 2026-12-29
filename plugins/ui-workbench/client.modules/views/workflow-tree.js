@@ -39,6 +39,9 @@ function updateTriggerSwitch(row, item, automatic, problem) {
 
 function updateStatus(row, item, state) {
   const info = state.overview.get(item.id)
+  const interrupted = row.parentElement.querySelector('.fx-interrupted')
+  interrupted.disabled = row.disabled
+  updateInterruption(interrupted, item, info)
   const current = item === state.workflow
   const automatic = hasAutomaticTrigger(item) || hasCanvasAutomation(current ? state.draft : item.edit?.draft)
   const enabled = item.triggersEnabled !== false
@@ -78,9 +81,7 @@ export function updateWorkflowStatuses(app) {
   const items = new Map(state.workflows.map((item) => [item.id, item]))
   for (const row of tree.querySelectorAll('[data-workflow-id]')) {
     const item = items.get(row.dataset.workflowId)
-    if (!item) continue
-    updateStatus(row, item, state)
-    updateInterruption(row.parentElement.querySelector('.fx-interrupted'), item, state.overview.get(item.id))
+    if (item) updateStatus(row, item, state)
   }
 }
 
@@ -178,15 +179,12 @@ export function renderWorkflowTree(app) {
     const container = existing.get(item.id) || workflowRow(state, item)
     existing.delete(item.id)
     const row = container.firstElementChild
-    if (item.id === state.selectedWorkflowId) row.setAttribute('aria-current', 'page')
+    if (item.id === state.workflow?.id) row.setAttribute('aria-current', 'page')
     else row.removeAttribute('aria-current')
     row.disabled = state.busy !== null
     const name = row.querySelector('bdi')
     const title = item.title || item.id
     if (name.textContent !== title) name.textContent = title
-    const interrupted = container.querySelector('.fx-interrupted')
-    interrupted.disabled = row.disabled
-    updateInterruption(interrupted, item, state.overview.get(item.id))
     updateStatus(row, item, state)
     return container
   })

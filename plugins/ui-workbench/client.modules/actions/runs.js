@@ -35,22 +35,17 @@ function canShowLiveView(app) {
     !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid')
 }
 
-function refreshEditorResults(app, options, runListChanged) {
+function refreshEditorResults(app, options, runListChanged, previous) {
   const { state } = app
-  const run = state.latest?.run
-  const signature = run
-    ? `${run.runId}:${run.status}:${run.updatedAt || ''}:${state.latest.events.length}`
-    : 'none'
-  const changed = signature !== state.lastRunPanelSignature
+  const changed = runChanged(state.latest?.run, previous?.run) || state.latest?.events.length !== previous?.events.length
   if (!options.silent || (options.preservePanel !== false && (runListChanged || changed))) replaceRunPanel(app)
-  state.lastRunPanelSignature = signature
   if (!state.history.open && (changed || options.forceDetail)) {
     refreshEditorNodeContext(app)
     if (syncTerminals(app)) drawEdges(app)
   }
 }
 
-async function refreshManualRun(app, pending, options, runListChanged) {
+async function refreshManualRun(app, pending) {
   const { state } = app
   // A request already in flight when the timer fires can contain stale
   // progress. Only switch on a detail fetched after the delay.
@@ -65,10 +60,18 @@ async function refreshManualRun(app, pending, options, runListChanged) {
     updateRunControls(app)
     showRunResult(app, detail)
   } else if ((ready || (run.wait && !run.wait.managed)) && canShowLiveView(app)) {
-    return openHistory(app, run.runId, { live: true, detail })
+    await openHistory(app, run.runId, { live: true, detail })
+    return
   }
   updateActiveRun(app)
-  refreshEditorResults(app, options, runListChanged)
+}
+
+function refreshViewedRun(app, force, runs = []) {
+  const { open, loading, run, runId } = app.state.history
+  if (!open || loading) return
+  const listed = runs.find(item => item.runId === runId)
+  const changed = listed ? runChanged(listed, run) : isLiveRun(run) || run?.status === 'interrupted'
+  if (force || changed) return refreshHistoryDetail(app, { background: !force })
 }
 
 export async function refreshRuns(app, options = {}) {
@@ -78,38 +81,32 @@ export async function refreshRuns(app, options = {}) {
     if (options.forceDetail || !app.refreshRunsQueued) app.refreshRunsQueued = options
     return
   }
-  const workflowId = state.selectedWorkflowId
-  const pending = state.pendingRun
+  const { workflow, pendingRun: pending, latest: previous } = state
+  const stale = () => !app.rootEl || state.workflow !== workflow || state.pendingRun !== pending
   // A context menu can change any row while this overview is in flight.
   const enabledBeforeRefresh = new Map(state.workflows.map(item => [item, item.triggersEnabled]))
   app.refreshRunsInFlight = true
   try {
-    if (!workflowId) {
-      if (state.history.open && !state.history.loading && (options.forceDetail ||
-          isLiveRun(state.history.run) || state.history.run?.status === 'interrupted')) {
-        await refreshHistoryDetail(app, { background: !options.forceDetail })
-      }
+    if (!workflow) {
+      await refreshViewedRun(app, options.forceDetail)
       await discoverWorkflows(app)
       return
     }
-    const body = await apiRequest(`/runs?definitionId=${encodeURIComponent(workflowId)}&overview=1&page=1&pageSize=${RECENT_RUNS}`)
-    if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
+    const body = await apiRequest(`/runs?definitionId=${encodeURIComponent(workflow.id)}&overview=1&page=1&pageSize=${RECENT_RUNS}`)
+    if (stale()) return
     if (body.overview) {
       state.overview = new Map(body.overview.map((item) => [item.id, item]))
       for (const item of state.workflows) {
         const info = state.overview.get(item.id)
-        if (!info) continue
-        if (item.savingTriggers || item.triggersEnabled !== enabledBeforeRefresh.get(item)) continue
+        if (!info || item.savingTriggers || item.triggersEnabled !== enabledBeforeRefresh.get(item)) continue
         // Keeping a workflow off in another window clears its pause without flipping the switch.
         if (!info.autoPaused) item.needsManualEnable = false
-        if (item.triggersEnabled === info.triggersEnabled) continue
         item.triggersEnabled = info.triggersEnabled
       }
       updateWorkflowStatuses(app)
       await discoverWorkflows(app, body.overview)
-      if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
+      if (stale()) return
     }
-    if (pending !== state.pendingRun) return
     const runs = body.runs || []
     const recent = new Set(runs.map((run) => run.runId))
     for (const run of body.activeRuns || []) {
@@ -119,42 +116,32 @@ export async function refreshRuns(app, options = {}) {
       runs.some((run, index) => runChanged(run, state.runs[index]))
     state.runs = runs
     if (pending) {
-      await refreshManualRun(app, pending, options, runListChanged)
+      await refreshManualRun(app, pending)
+      if (app.rootEl && workflow === state.workflow && !state.history.open) refreshEditorResults(app, options, runListChanged, previous)
       return
     }
     const latest = runs[0] || null
     // Keep an explicitly selected run pinned, including when a different
     // run of this workflow is updated more recently.
-    const hist = state.history
     let viewedDetail
-    if (!hist.open) {
-      const active = activeRun(runs.filter((run) => !state.dismissedRunIds.has(run.runId)))
-      if (active && canShowLiveView(app)) {
-        viewedDetail = await openHistory(app, active.runId, { live: true })
-      } else if (runListChanged) {
-        updateActiveRun(app)
-      }
+    if (state.history.open) {
+      viewedDetail = await refreshViewedRun(app, options.forceDetail, runs)
     } else {
-      const listed = runs.find((item) => item.runId === hist.runId)
-      const current = hist.run
-      const changed = listed
-        ? runChanged(listed, current)
-        : isLiveRun(current) || current?.status === 'interrupted'
-      if (!hist.loading && (changed || options.forceDetail)) {
-        viewedDetail = await refreshHistoryDetail(app, { background: !options.forceDetail })
-      }
+      const active = activeRun(runs.filter(run => !state.dismissedRunIds.has(run.runId)))
+      if (active && canShowLiveView(app)) viewedDetail = await openHistory(app, active.runId, { live: true })
+      else if (runListChanged) updateActiveRun(app)
     }
-    if (!app.rootEl || state.selectedWorkflowId !== workflowId || pending !== state.pendingRun) return
+    if (stale()) return
     // Install details atomically. If a request fails, the previous snapshot
     // remains consistent and the next poll still detects the changed run.
     if (!latest) state.latest = null
     else if (viewedDetail?.run.runId === latest.runId) state.latest = viewedDetail
     else if (runChanged(latest, state.latest?.run) || options.forceDetail) {
       const detail = await apiRequest(`/runs/${encodeURIComponent(latest.runId)}`)
-      if (!app.rootEl || state.selectedWorkflowId !== workflowId || pending !== state.pendingRun) return
+      if (stale()) return
       state.latest = runSnapshot(detail)
     }
-    refreshEditorResults(app, options, runListChanged)
+    refreshEditorResults(app, options, runListChanged, previous)
   } catch {
     // A transient polling failure should not disturb editing; the next tick
     // or SSE event retries. Initial load errors are handled by loadAll(app).

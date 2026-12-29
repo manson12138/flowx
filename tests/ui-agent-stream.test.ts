@@ -114,3 +114,31 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   await waitFor(() => !find('.ag-latest'))
   assert.equal(feed.scrollTop, feed.scrollHeight)
 })
+
+test('Agent releases superseded history reads on reconnect and page deactivation', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const reads: RequestInit[] = []
+  const pending = Promise.withResolvers<Response>()
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent') return Response.json({ projects: [{ id: 'p', name: 'Demo', bindings: {} }],
+      chats: [{ id: 'c', project: 'p', title: '阅读历史', provider: 'demo' }], channels: [], providers: [] })
+    if (url === '/api/plugins') return Response.json({ plugins: [] })
+    if (url === '/api/agent/chats/c') {
+      reads.push(init)
+      return pending.promise
+    }
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-plugins'])
+  const shell = kernel.get('shell')
+  shell.navigate('agent', { project: 'p', chat: 'c' })
+  await waitFor(() => reads.length === 1)
+  stream().emit('hello', {})
+  await waitFor(() => reads.length === 2)
+  assert.equal(reads[0].signal?.aborted, true)
+  assert.equal(reads[1].signal?.aborted, false)
+  shell.navigate('plugins')
+  assert.equal(reads[1].signal?.aborted, true)
+  pending.resolve(Response.json({ turns: [], requests: [] }))
+})

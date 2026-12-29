@@ -21,7 +21,6 @@ export function createState() {
 
 export function workflowState() {
   return {
-    selectedWorkflowId: null,
     workflow: null,
     draft: null,
     selectedNodeId: null,
@@ -31,7 +30,6 @@ export function workflowState() {
     pendingRun: null,
     dismissedRunIds: new Set(),
     latest: null,
-    lastRunPanelSignature: null,
     runPanelOpen: false,
     resumeWaitId: null,
     resumeText: 'true',

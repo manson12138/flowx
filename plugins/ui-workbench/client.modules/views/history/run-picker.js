@@ -24,7 +24,7 @@ export function showRunPicker(app, onChoose, { definitionId, interrupted, opener
   const title = definitionId ? state.workflows.find(item => item.id === definitionId)?.title || definitionId : '所有工作流 · 已中断'
   const query = { status: '', trigger: '', q: '', page: 1, ...(interrupted ? { status: 'interrupted' } : state.history.query) }
   const dialog = h('dialog', {
-    class: 'fx-run-picker', 'aria-label': '查询执行历史', 'data-editor-id': state.selectedWorkflowId,
+    class: 'fx-run-picker', 'aria-label': '查询执行历史', 'data-editor-id': state.workflow?.id,
   })
   const results = h('div', { class: 'fx-run-results' })
   const count = h('span', { role: 'status' })

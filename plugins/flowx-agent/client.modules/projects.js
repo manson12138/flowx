@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
-import { ActionMenu, api, button, Dropdown, icon, Reveal } from './ui.js'
+import { ActionMenu, api, button, Dropdown, icon, Reveal, useAgentRead } from './ui.js'
 
 export function scrollTitle(text) {
   return h('span', { 'data-scroll-title': '' }, h('bdi', null, text))
@@ -188,19 +188,13 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
 }
 
 function Binding({ source, project, update, connect }) {
-  const [rows, setRows] = useState([])
-  const [loading, load] = useState(true)
-  const [error, fail] = useState('')
+  const { data: rows = [], loading, error: readError } = useAgentRead('/sources/' + source.id)
+  const [error, fail] = useState()
   const [busy, wait] = useState(false)
   const binding = project.bindings[source.id]
   const [key, setKey] = useState(binding?.key || '')
   const [site, setSite] = useState(binding?.site || '')
-  useEffect(() => {
-    let live = true
-    api('/sources/' + source.id).then(items => { if (live) setRows(items) })
-      .catch(e => { if (live) fail(e.message) }).finally(() => { if (live) load(false) })
-    return () => { live = false }
-  }, [source.id])
+  const message = error ?? readError
   async function save(value) {
     wait(true)
     fail('')
@@ -230,7 +224,7 @@ function Binding({ source, project, update, connect }) {
         placeholder: loading ? '正在加载项目…' : source.id === 'tapd' ? 'TAPD 项目 ID' : '项目键，如 FLOW',
         onChange: e => setKey(e.target.value) }),
       h('button', { className: 'ag-primary', disabled: busy || !key.trim() }, busy ? '验证中…' : '验证并绑定')),
-    error && h('div', { className: 'ag-error' }, error, connect && button('前往 Apps', connect)))
+    message && h('div', { className: 'ag-error' }, message, connect && button('前往 Apps', connect)))
 }
 
 export function Dialog({ dialog, close, data, update, select, shell, insert, FilePicker }) {
@@ -243,10 +237,7 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
   const [busy, wait] = useState(false)
   const bindings = Object.keys(project?.bindings ?? {})
   const [source, setSource] = useState(bindings[0])
-  const [archive, setArchive] = useState(null)
-  useEffect(() => {
-    if (type === 'archive') api('/archive').then(setArchive).catch(e => fail(e.message))
-  }, [type])
+  const { data: archive, error: archiveError } = useAgentRead(type === 'archive' && '/archive')
   async function restore(entry) {
     wait(true)
     try {
@@ -328,5 +319,5 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
         h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !value.trim() }, busy ? '处理中…' : labels[2]))),
     browsing && h(FilePicker, { mode: 'directory', initial: value.trim() || undefined,
       onClose: path => { browse(false); if (path) { set(path); fail('') } } }),
-    error && h('div', { className: 'ag-error' }, error))
+    (error || archiveError) && h('div', { className: 'ag-error' }, error || archiveError))
 }

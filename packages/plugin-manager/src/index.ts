@@ -89,7 +89,6 @@ interface Preview {
 interface Review {
   preview?: boolean
   fingerprint?: unknown
-  owner?: string
 }
 
 type MarketEntry = { name: string; version?: string; owner?: string; platforms?: string[] }
@@ -227,12 +226,12 @@ class PluginManager {
 
   restoreDisabledNodes() {
     if (!this.state.disabled.length || !this.ctx.nodes) return
-    for (const plugin of this.list().plugins) {
-      if (plugin.source === 'system' || !this.state.disabled.includes(plugin.name) || !plugin.hasHostEntry) continue
+    for (const plugin of this.manifests()) {
+      if (plugin.source === 'system' || !this.state.disabled.includes(plugin.name) || !plugin.entry) continue
       // Dynamic registrations are known only after apply. Never execute a disabled plugin.
       const stored = this.ctx.storage.get('nodes:' + plugin.name)
       try {
-        const names = Array.isArray(stored) ? stored : registrations(readPluginManifest(plugin.dir)).nodes
+        const names = Array.isArray(stored) ? stored : registrations(plugin).nodes
         this.ctx.nodes.setPluginState(plugin.name, 'disabled', names)
       } catch (error) {
         console.warn('Could not read disabled plugin registrations', plugin.name, error)
@@ -292,19 +291,20 @@ class PluginManager {
     return info
   }
 
-  list(): { plugins: PluginInfo[]; installedDir: string } {
-    const plugins = [
-      ...this.system.map((manifest) => this.describe(manifest, 'system')),
-      ...this.externalManifests().map((manifest) => this.describe(manifest, 'external')),
-      ...discoverPlugins([this.installedDir]).map((manifest) => this.describe(manifest, 'installed')),
-    ]
-    return {
-      plugins: plugins.filter((p) => p.source === 'system' || !this.state.removed.includes(p.name)),
-      installedDir: this.installedDir,
-    }
+  manifests() {
+    const from = (source: PluginSource, items: PluginManifest[]) => items.map(item => ({ ...item, source }))
+    return [
+      ...from('system', this.system),
+      ...from('external', this.externalManifests()),
+      ...from('installed', discoverPlugins([this.installedDir])),
+    ].filter(p => p.source === 'system' || !this.state.removed.includes(p.name))
   }
 
-  private pack(plugin: PluginInfo) {
+  list() {
+    return this.manifests().map(p => this.describe(p, p.source))
+  }
+
+  private pack(plugin: Pick<PluginInfo, 'name' | 'dir'>) {
     return packPlugin(plugin.name, this.revisions.snapshotDirectory(plugin.name) ?? plugin.dir)
   }
 
@@ -329,12 +329,10 @@ class PluginManager {
   }
 
   exportForNodes(types: string[]) {
-    const catalog = new Map(this.list().plugins.map(plugin => [plugin.name, plugin]))
-    const owners = new Map(this.ctx.nodes.disabledNodes().map(node => [node.name, node.plugin]))
-    for (const name of catalog.keys()) {
-      for (const type of this.ctx.nodes.pluginTypes(name)) owners.set(type, name)
-    }
+    const catalog = new Map(this.manifests().map(plugin => [plugin.name, plugin]))
+    const disabled = new Map(this.ctx.nodes.disabledNodes().map(node => [node.name, node.plugin]))
     const services = this.ctx.kernel.pluginServices()
+    const requires = new Map(services.map(p => [p.name, p.requires]))
     const providers = new Map(services.flatMap(p => p.provides.map(key => [key, p.name] as const)))
     const visited = new Set<string>()
     const packages: ReturnType<typeof packPlugin>[] = []
@@ -344,10 +342,10 @@ class PluginManager {
       if (!plugin || plugin.source === 'system') return
       visited.add(name)
       // Install service providers before the plugins that inject them.
-      for (const key of services.find(p => p.name === name)?.requires ?? []) include(providers.get(key))
+      for (const key of requires.get(name) ?? []) include(providers.get(key))
       packages.push(this.pack(plugin))
     }
-    for (const type of types) include(owners.get(type))
+    for (const type of types) include(this.ctx.nodes.entry(type)?.plugin ?? disabled.get(type))
     return packages
   }
 
@@ -358,10 +356,10 @@ class PluginManager {
 
   private managed(name: unknown): PluginInfo {
     if (typeof name !== 'string' || !name) throw new HttpError(400, 'BAD_REQUEST', 'name is required')
-    const plugin = this.list().plugins.find((item) => item.name === name)
+    const plugin = this.manifests().find(item => item.name === name)
     if (!plugin) throw new HttpError(404, 'PLUGIN_NOT_FOUND', '未找到插件')
     if (plugin.source === 'system') throw new HttpError(403, 'SYSTEM_PLUGIN', '系统插件不可修改')
-    return plugin
+    return this.describe(plugin, plugin.source)
   }
 
   async exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -471,41 +469,40 @@ class PluginManager {
         ? [...this.state.removed, name]
         : this.state.removed,
     }
-    if (plugin.source === 'external') {
+    if (plugin.source === 'external') return this.save(state)
+    if (dirname(dir) !== this.installedDir) {
+      throw new HttpError(409, 'INVALID_PLUGIN_DIR', '只能删除安装目录下的插件子目录')
+    }
+    // If rollback itself fails, leave the backup in place for recovery.
+    const staging = mkdtempSync(join(this.dataDir, '.plugin-remove-'))
+    const backup = join(staging, 'plugin')
+    try {
+      renameSync(dir, backup)
       this.save(state)
-    } else {
-      if (dirname(dir) !== this.installedDir) {
-        throw new HttpError(409, 'INVALID_PLUGIN_DIR', '只能删除安装目录下的插件子目录')
-      }
-      // Move the discovered directory out of the catalog before committing removal.
-      const staging = mkdtempSync(join(this.dataDir, '.plugin-remove-'))
-      const backup = join(staging, 'plugin')
-      try {
-        renameSync(dir, backup)
-        try {
-          this.save(state)
-        } catch (error) {
-          renameSync(backup, dir)
-          throw error
-        }
-      } finally {
-        if (!existsSync(backup) || this.state === state) rmSync(staging, { recursive: true })
-      }
+    } catch (error) {
+      if (existsSync(backup)) renameSync(backup, dir)
+      throw error
+    } finally {
+      if (!existsSync(backup) || this.state === state) rmSync(staging, { recursive: true })
     }
   }
 
   private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal: AbortSignal): Promise<InstallResult>
-  private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal: AbortSignal, review: Review): Promise<InstallResult | Preview>
+  private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal: AbortSignal, review: Review, expected?: MarketEntry): Promise<InstallResult | Preview>
   private async finalizeStagedPlugin(
-    stagingRoot: string, stagedDir: string, signal: AbortSignal, review: Review = {},
+    stagingRoot: string, stagedDir: string, signal: AbortSignal, review: Review = {}, expected?: MarketEntry,
   ): Promise<InstallResult | Preview> {
     signal.throwIfAborted()
     const manifest = validateStagedPlugin(stagedDir)
-    if (
-      [...this.system, ...this.externalManifests()].some(
-        (item) => item.name === manifest.name,
-      )
-    ) {
+    if (expected) {
+      if (manifest.name !== expected.name || (expected.version !== undefined && manifest.version !== expected.version)) {
+        throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的名称或版本与市场索引不一致')
+      }
+      if (expected.platforms && !isDeepStrictEqual(manifest.platforms?.toSorted(), expected.platforms.toSorted())) {
+        throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的支持平台与市场索引不一致')
+      }
+    }
+    if ([...this.system, ...this.externalManifests()].some(item => item.name === manifest.name)) {
       throw new HttpError(
         409,
         'PLUGIN_CONFLICT',
@@ -542,7 +539,7 @@ class PluginManager {
         throw new HttpError(409, 'PLUGIN_CHANGED', '插件内容或本地状态已变化，请重新核对后再操作')
       }
     }
-    const commit = () => this.replaceFiles(stagingRoot, stagedDir, target, manifest, review.owner)
+    const commit = () => this.replaceFiles(stagingRoot, stagedDir, target, manifest, expected?.owner)
     if (hot) {
       await this.revisions.change(manifest.name, manifest, commit, { signal, installedDir: target })
     } else {
@@ -582,7 +579,7 @@ class PluginManager {
     dir: string, expected: MarketEntry, signal: AbortSignal,
     review: Review & { updateFrom?: string },
   ) {
-    const current = this.list().plugins.find(plugin => plugin.name === expected.name)
+    const current = this.manifests().find(plugin => plugin.name === expected.name)
     if (review.updateFrom !== undefined) {
       if (current?.source !== 'installed' || current.version !== review.updateFrom ||
           !isNewer(expected.version, current.version)) {
@@ -594,14 +591,7 @@ class PluginManager {
     }
     return this.withStaging(async (staging, staged) => {
       copyRepositoryPlugin(dir, staged)
-      const manifest = validateStagedPlugin(staged)
-      if (manifest.name !== expected.name || (expected.version !== undefined && manifest.version !== expected.version)) {
-        throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的名称或版本与市场索引不一致')
-      }
-      if (expected.platforms && !isDeepStrictEqual(manifest.platforms?.toSorted(), expected.platforms.toSorted())) {
-        throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的支持平台与市场索引不一致')
-      }
-      return this.finalizeStagedPlugin(staging, staged, signal, { ...review, owner: expected.owner })
+      return this.finalizeStagedPlugin(staging, staged, signal, review, expected)
     })
   }
 
@@ -623,7 +613,7 @@ class PluginManager {
 
   developmentCatalog() {
     const system = new Set(this.system.map(item => item.name))
-    return this.list().plugins.filter(p => p.source !== 'system' && !system.has(p.name)).map(p => ({
+    return this.list().filter(p => p.source !== 'system' && !system.has(p.name)).map(p => ({
       name: p.name, version: p.version, description: p.description.slice(0, 256), source: p.source,
       enabled: p.enabled, active: p.active, hotReloadable: p.hotReloadable,
       hostEntry: p.hostEntry, clientEntry: p.clientEntry, dir: p.dir,
@@ -677,7 +667,7 @@ class PluginManager {
       await confirm(approve, action === 'install' ? '安装并加载插件' :
         external ? '重新加载外部插件' : '覆盖已安装副本并重新加载插件')
       const published = await this.exclusive(async () => {
-        const existing = this.list().plugins.find(p => p.name === name)
+        const existing = this.list().find(p => p.name === name)
         if (external) {
           if (!this.revisions.hasRevision(name) || existing?.source !== 'external' || !existing.enabled || !manifest.hotReload) {
             throw new Error('External host plugin must be active and declare hotReload')
@@ -729,16 +719,16 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     return result
   })
   ctx.provide('pluginInstaller', {
-    submissionSources: () => manager.list().plugins.map(({ name, source, dir }) => ({ name, source, dir })),
+    submissionSources: () => manager.manifests().map(({ name, source, dir }) => ({ name, source, dir })),
     exportForNodes: types => manager.exportForNodes(types),
-    installedVersions: () => new Map(manager.list().plugins.filter(p => p.source === 'installed').map(p => [p.name, p.version])),
+    installedVersions: () => new Map(manager.manifests().filter(p => p.source === 'installed').map(p => [p.name, p.version])),
     installDirectory: (dir, expected, signal, review) => change(() =>
       manager.installDirectory(dir, expected, operation(signal), review)),
   } satisfies PluginInstaller)
   ctx.provide('pluginDev', {
     hostPlatform: hostPlatform(),
     // Public metadata only. Development paths remain scoped to a selected external plugin.
-    catalog: () => manager.list().plugins.map(({ name, version, description, source, enabled, active,
+    catalog: () => manager.list().map(({ name, version, description, source, enabled, active,
       hasHostEntry, hasClient, hotReloadable, platforms, platformError }) => ({
       name, version, description: description.slice(0, 256), source, enabled, active, hasHostEntry, hasClient, hotReloadable,
       ...(platforms && { platforms, platformError }),
@@ -762,9 +752,9 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   ctx.server.route('POST', '/api/plugins/:name/export', request =>
     manager.savePlugin(request.params.name, exportDirectory(request)))
   ctx.server.route('GET', '/api/plugins', () => {
-    const catalog = manager.list()
     const services = new Map(ctx.kernel.pluginServices().map(host => [host.name, host]))
-    return { ...catalog, plugins: catalog.plugins.map(plugin => ({ ...plugin, host: services.get(plugin.name) })) }
+    const plugins = manager.list().map(plugin => ({ ...plugin, host: services.get(plugin.name) }))
+    return { installedDir: manager.installedDir, plugins }
   })
   ctx.server.route('POST', '/api/plugins/preview/stop', request => manager.previewStop(request.body))
   ctx.server.route('POST', '/api/plugins/enabled', request =>

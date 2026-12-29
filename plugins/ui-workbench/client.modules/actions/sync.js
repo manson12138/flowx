@@ -34,31 +34,31 @@ export async function discoverWorkflows(app, overview) {
   const { state } = app
   const blocked = () => !app.rootEl || app.importing || state.loading || state.busy || state.error
   if (blocked()) return
-  const known = new Map(state.workflows.map(item => [item.id, item]))
+  const known = new Map(state.workflows.map(item => [item.id, {
+    item, revision: item.revision, title: item.title, enabled: item.triggersEnabled,
+  }]))
   const changed = overview?.filter(({ id, revision, title }) => {
-    const item = known.get(id)
+    const item = known.get(id)?.item
     return !item || ((item.revision !== revision || item.title !== title) && canReplace(app, item))
   })
-  const removed = overview && state.workflows.filter(item => !state.overview.has(item.id) && canReplace(app, item))
-  if (changed && !changed.length && !removed.length) return
-  const before = new Map(state.workflows.map(item => [item, [item.revision, item.title, item.triggersEnabled]]))
+  const removed = overview && state.workflows.some(item => !state.overview.has(item.id) && canReplace(app, item))
+  if (changed && !changed.length && !removed) return
   const request = app.workflowRequest = Symbol()
   // Only fetch the affected graph for an edit. Batch additions and removals in one snapshot.
-  const single = changed?.length === 1 && known.has(changed[0].id) && !removed.length
+  const single = changed?.length === 1 && known.has(changed[0].id) && !removed
   const result = await apiRequest(single ? '/workflows/' + encodeURIComponent(changed[0].id) : '/workflows').catch(() => null)
   if (!result || blocked() || app.workflowRequest !== request) return
   const saved = new Map((single ? [result.workflow] : result.workflows).filter(item => item.graph).map(item => [item.id, item]))
-  const added = []
-  for (const [id, workflow] of saved) {
-    if (!known.has(id) && !state.workflows.some(item => item.id === id)) added.push(viewWorkflow(workflow))
-  }
+  const existing = new Set(state.workflows.map(item => item.id))
+  const added = [...saved.values()].filter(item => !known.has(item.id) && !existing.has(item.id)).map(viewWorkflow)
   const deleted = new Set()
   for (const item of state.workflows) {
-    const previous = before.get(item)
-    if (!previous || item.revision !== previous[0] || item.title !== previous[1] || item.triggersEnabled !== previous[2]) continue
+    const before = known.get(item.id)
+    if (before?.item !== item || before.revision !== item.revision || before.title !== item.title ||
+        before.enabled !== item.triggersEnabled) continue
     const workflow = saved.get(item.id)
     if (!workflow) {
-      if (!single && canReplace(app, item) && !(state.history.open && item === state.workflow)) deleted.add(item)
+      if (!single && !(state.history.open && item === state.workflow) && canReplace(app, item)) deleted.add(item)
     } else if ((item.revision !== workflow.revision || item.title !== (workflow.title || item.id)) && canReplace(app, item)) {
       replaceWorkflow(app, item, workflow)
     }

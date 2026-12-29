@@ -1,5 +1,5 @@
-import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { api, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages, useDisclosure } from './ui.js'
+import { createElement as h, useContext, useMemo, useLayoutEffect, useRef, useState } from 'react'
+import { useAgentRead, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages, useDisclosure } from './ui.js'
 import { activityRuns, describeActivity, groupSummary } from './activity-summary.js'
 import { ActivityIcon } from './activity-icon.js'
 
@@ -94,28 +94,22 @@ function ToolBlock({ label, text, children }) {
 
 function ToolPayload({ chat, turn, item, version, error }) {
   const Preview = useContext(PreviewContext)
-  const [loaded, setLoaded] = useState(null)
-  const [failed, fail] = useState(false)
-  const [attempt, retry] = useState(0)
-  useEffect(() => {
-    let live = true
-    fail(false)
-    api('/chats/' + encodeURIComponent(chat) + '/tool-details', { turn, item }).then(data => {
-      if (live) setLoaded({ version, args: pretty(data.arguments), result: pretty(data.result),
-        images: previewImages(chat, 'tool-image', { turn, item }, '工具截图', data.imageCount), omitted: data.omittedImages })
-    }).catch(() => { if (live) fail(true) })
-    return () => { live = false }
-  }, [chat, turn, item, version, attempt])
+  const { data, error: failed, retry, loading } = useAgentRead(
+    '/chats/' + encodeURIComponent(chat) + '/tool-details', { turn, item }, version)
+  const loaded = useMemo(() => data && {
+    args: pretty(data.arguments), result: pretty(data.result), omitted: data.omittedImages,
+    images: previewImages(chat, 'tool-image', { turn, item }, '工具截图', data.imageCount),
+  }, [data, chat, turn, item])
 
   // Keep the argument block (including its scroll position) while the result arrives.
   return h('div', { className: 'ag-tool-payload' },
     h(ToolBlock, { label: '调用参数', text: loaded?.args }),
-    h(ToolBlock, { label: '返回结果', text: loaded?.result ?? (failed || loaded?.version === version ? error : undefined) },
+    h(ToolBlock, { label: '返回结果', text: loaded?.result ?? (loading ? undefined : error) },
       !!(loaded?.images.length || loaded?.omitted) && h('div', { className: 'ag-tool-images' },
         !!loaded.images.length && (Preview ? h(Preview, { images: loaded.images }) : '启用「媒体预览」插件可查看图片'),
         !!loaded.omitted && h('div', null, loaded.omitted + ' 张图片未保存'))),
-    failed ? h('div', { role: 'alert' }, '无法加载工具详情', button('重试', () => retry(attempt + 1)))
-      : loaded?.version !== version && h('div', { role: 'status' }, '正在加载工具详情…'))
+    failed ? h('div', { role: 'alert' }, '无法加载工具详情', button('重试', retry))
+      : loading && h('div', { role: 'status' }, '正在加载工具详情…'))
 }
 
 function ToolDetails({ item }) {

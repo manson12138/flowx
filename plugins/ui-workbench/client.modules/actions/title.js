@@ -42,19 +42,25 @@ export function displayTitle(app, item, title) {
 }
 
 function commitTitle(app, item, title) {
-  const { id, title: previous } = item
+  const previous = item.title
   if (!title || title === previous) return
   displayTitle(app, item, title)
-  // A blur can be followed immediately by another rename.
-  const saving = item.titleSave = app.titleSave = Promise.resolve(app.titleSave).then(async () => {
+  item.titleSave ??= saveTitle(app, item, previous)
+}
+
+// Only a successful response advances the rollback title for this workflow.
+async function saveTitle(app, item, saved) {
+  while (item.title !== saved) {
+    const { title } = item
     try {
-      await apiRequest(`/workflows/${encodeURIComponent(id)}/title`, { method: 'PUT', body: { title } })
+      await apiRequest('/workflows/' + encodeURIComponent(item.id) + '/title', { method: 'PUT', body: { title } })
+      saved = title
     } catch (error) {
-      if (!app.tree || item.title !== title) return
-      displayTitle(app, item, previous)
-      showToast(app, `改名失败：${error.message}`, 'error')
-    } finally {
-      if (item.titleSave === saving) item.titleSave = null
+      if (item.title !== title) continue
+      if (!app.tree) break
+      displayTitle(app, item, saved)
+      showToast(app, '改名失败：' + error.message, 'error')
     }
-  })
+  }
+  item.titleSave = null
 }

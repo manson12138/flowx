@@ -3536,3 +3536,33 @@ test('export uses the selected host directory and a drop on another page only na
   assert.equal(host.host.ctx.definitions.list().length, 2)
   assert.equal(document.querySelectorAll('[data-workflow-id]').length, 2)
 })
+
+test('two rejected renames restore the last saved workflow title', async t => {
+  const workflowDir = makeTempDir('title-queue-')
+  writeSteps(workflowDir, 'alpha', ['delay', { durationMs: 0 }])
+  const host = await hostFor(t, { workflowDir })
+  const { root, row, rename } = mountWorkbench(t, host)
+  await waitFor(() => row('alpha')?.hasAttribute('aria-current'))
+  const first = Promise.withResolvers<Response>()
+  const fetch = globalThis.fetch
+  const titles: string[] = []
+  globalThis.fetch = async (url, init) => {
+    if (url !== '/api/workflows/alpha/title') return fetch(url, init)
+    titles.push(JSON.parse(String(init?.body)).title)
+    if (titles.length === 1) return first.promise
+    throw new TypeError('offline')
+  }
+  const change = (title: string) => {
+    const input = rename('alpha')
+    input.value = title
+    input.blur()
+  }
+  change('first')
+  await waitFor(() => titles.length === 1)
+  change('second')
+  first.reject(new TypeError('offline'))
+  await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('改名失败'))
+  assert.deepEqual(titles, ['first', 'second'])
+  assert.equal(row('alpha').querySelector('bdi')!.textContent, 'alpha')
+  assert.equal(root.querySelector('.fx-workflow-title bdi')!.textContent, 'alpha')
+})

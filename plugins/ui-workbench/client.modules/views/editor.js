@@ -34,7 +34,7 @@ export function renderEditor(app) {
   const picker = rootEl.querySelector('.fx-run-picker')
   const announcements = rootEl.querySelector('[data-announcements]')
   for (const child of [...rootEl.children]) {
-    if (child === announcements || (child === picker && (picker.dataset.editorId ?? null) === state.selectedWorkflowId)) continue
+    if (child === announcements || (child === picker && picker.dataset.editorId === state.workflow?.id)) continue
     child.remove()
   }
   rootEl.prepend(...page)

@@ -1,7 +1,7 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
-import { createContext, createElement as h, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, createElement as h, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 
 export const PreviewContext = createContext(null)
 
@@ -20,10 +20,31 @@ export function Dropdown({ label, options, value, onChange }) {
   return h('div', { ref: host })
 }
 
-export function api(path = '', data) {
-  return apiRequest('/agent' + path, data === undefined ? { cache: 'no-store' } : {
-    method: 'POST', headers: { 'x-flowx-agent': '1' }, body: data,
+export function api(path = '', data, signal) {
+  return apiRequest('/agent' + path, data === undefined ? { cache: 'no-store', signal } : {
+    method: 'POST', signal, headers: { 'x-flowx-agent': '1' }, body: data,
   })
+}
+
+// Read-only endpoints also use POST for structured parameters. Keep the last
+// result while refreshing the same resource, never across chats or projects.
+export function useAgentRead(path, body, version) {
+  const [attempt, retry] = useReducer(n => n + 1, 0)
+  const [result, set] = useState({})
+  const key = JSON.stringify([path, body])
+  useEffect(() => {
+    if (!path) return
+    const request = new AbortController()
+    const { signal } = request
+    api(path, body, signal).then(data => {
+      if (!signal.aborted) set({ key, version, attempt, data })
+    }, error => {
+      if (!signal.aborted) set(old => ({ key, version, attempt, error: error.message, data: old.key === key ? old.data : undefined }))
+    })
+    return () => request.abort()
+  }, [key, version, attempt])
+  const current = result.key === key && result.version === version && result.attempt === attempt
+  return { data: result.key === key ? result.data : undefined, error: current ? result.error : '', retry, loading: !!path && !current }
 }
 
 export function previewImage(chat, resource, fields, alt, index = 0) {

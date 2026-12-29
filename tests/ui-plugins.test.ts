@@ -1453,6 +1453,29 @@ test('plugin export uses a button and the shared host directory picker, with can
   assert.equal(saves, 1)
 })
 
+test('reloading the plugins module drops pending catalog reads from the disposed page', async t => {
+  const start = setupClient(t)
+  const old = Promise.withResolvers<Response>()
+  const requests: RequestInit[] = []
+  const catalog = (name: string) => Response.json({ plugins: [{ name, source: 'installed' }] })
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    requests.push(init)
+    return requests.length === 1 ? old.promise : catalog('current')
+  })
+  const kernel = await start(['ui-shell', 'flowx-plugins'])
+  find('[data-nav="plugins"]').click()
+  await waitFor(() => requests.length === 1, 'first catalog request')
+  find('[data-nav="main"]').click()
+  await kernel.updateModules([clientPlugin('ui-shell')])
+  await kernel.updateModules([clientPlugin('ui-shell'), clientPlugin('flowx-plugins')])
+  find('[data-nav="plugins"]').click()
+  old.resolve(catalog('disposed'))
+  await waitFor(() => find('.fx-plugin-row'), 'fresh catalog')
+  await sleep(0)
+  assert.equal(requests[0].signal?.aborted, true)
+  assert.equal(find('.fx-plugin-row').dataset.pluginName, 'current')
+})
+
 test('plugins page marks client-only plugins as hot reloadable and reports a hot install', async (t) => {
   const start = setupClient(t)
   const plugin = {

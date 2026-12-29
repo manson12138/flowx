@@ -37,9 +37,13 @@ function installedNotice(result) {
 
 function installPage() {
   const disabled = !!state.busy || state.loading
+  const field = (key, attr, label, placeholder) => h('input', {
+    class: 'fx-plugin-input', 'aria-label': label, ['data-plugin-' + attr]: '',
+    placeholder, value: state[key], disabled, onInput: event => { state[key] = event.target.value },
+  })
   const folder = h('input', {
     type: 'file', multiple: true, webkitdirectory: true, hidden: true,
-    'data-plugin-folder': '', disabled,
+    'data-plugin-folder': '', disabled, onChange: event => installFolder(event.target.files),
   })
   return [
     h('h1', { text: '安装插件' }),
@@ -54,26 +58,21 @@ function installPage() {
           }),
           h('span', { class: 'fx-plugin-hint', text: '上传上限 32 MiB' })),
         h('div', { class: 'fx-plugin-install-row' },
-          h('input', {
-            class: 'fx-plugin-input', 'aria-label': '本机插件路径', 'data-plugin-path': '',
-            placeholder: '/path/to/plugin-folder', value: state.localPath, disabled,
-          }),
-          h('button', { class: 'fx-btn', 'data-action': 'install-local-path', text: '从路径安装', disabled })))),
+          field('localPath', 'path', '本机插件路径', '/path/to/plugin-folder'),
+          h('button', {
+            class: 'fx-btn', 'data-action': 'install-local-path', text: '从路径安装', disabled, onClick: installLocalPath,
+          })))),
     h('section', { class: 'fx-plugin-install-card' }, icon('git'),
       h('div', { class: 'fx-plugin-install-card-body' },
         h('h2', { text: '从 Git 仓库安装' }),
         h('p', { text: '支持 HTTPS、SSH 和 Git 地址。仓库根目录或唯一的一级子目录需包含 plugin.json。' }),
         h('div', { class: 'fx-plugin-install-row' },
-          h('input', {
-            class: 'fx-plugin-input', 'aria-label': 'Git 仓库地址', 'data-plugin-git-url': '',
-            placeholder: 'https://github.com/you/flowx-plugin', value: state.gitUrl, disabled,
-          })),
+          field('gitUrl', 'git-url', 'Git 仓库地址', 'https://github.com/you/flowx-plugin')),
         h('div', { class: 'fx-plugin-install-row' },
-          h('input', {
-            class: 'fx-plugin-input', 'aria-label': '分支或标签', 'data-plugin-git-ref': '',
-            placeholder: '分支或标签（可选）', value: state.gitRef, disabled,
-          }),
-          h('button', { class: 'fx-btn fx-btn-primary', 'data-action': 'install-git', text: '安装 Git 仓库', disabled })))),
+          field('gitRef', 'git-ref', '分支或标签', '分支或标签（可选）'),
+          h('button', {
+            class: 'fx-btn fx-btn-primary', 'data-action': 'install-git', text: '安装 Git 仓库', disabled, onClick: installGit,
+          })))),
     h('div', { class: 'fx-plugin-installed-dir' }, '安装目录', h('code', { text: state.installedDir || '—' })),
   ]
 }
@@ -162,7 +161,7 @@ function refreshPolicies() {
 
 function render() {
   if (!view) return
-  const { root, install, market, marketOpen, refresh, slots } = view
+  const { root, install, market, marketOpen, refresh } = view
   const plugin = state.plugins.find(item => item.name === state.selected)
   if (!plugin && !marketOpen) install.setAttribute('aria-current', 'page')
   else install.removeAttribute('aria-current')
@@ -177,98 +176,99 @@ function render() {
   const notice = state.busy ? { kind: 'info', message: state.busy } : state.notice
   view.marketView = marketOpen && !state.loading ? view.marketplace({
     icon, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
-    refreshPlugins: refreshInstalled, scrollContainer: root, page: view.page,
+    refreshPlugins: loadPlugins, scrollContainer: root, page: view.page,
   }) : null
   const content = marketOpen ? view.marketView?.node
-    : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal, view.ctx) : installPage()
+    : plugin ? details(plugin, view.ctx, refresh.disabled, view.request.signal, managePlugin) : installPage()
   root.replaceChildren(h('div', { class: 'fx-settings-inner' },
     notice && h('div', { class: 'fx-plugin-notice ' + notice.kind, role: 'status', text: notice.message }),
     state.error && h('div', { class: 'fx-plugin-notice error', role: 'alert' }, state.error,
-      h('button', { class: 'fx-btn', 'data-action': 'reload-plugins', text: '重试' })),
+      h('button', { class: 'fx-btn', 'data-action': 'reload-plugins', text: '重试', onClick: () => loadPlugins() })),
     content))
 }
 
-async function refreshInstalled(results, signal) {
-  // Keep the view (and other approvals) mounted. Apply each result even if
-  // refreshing live services fails, and ignore out-of-order list responses.
-  const plugins = state.plugins
-  for (const { plugin } of results) {
-    const index = plugins.findIndex(item => item.name === plugin.name)
-    if (index < 0) plugins.push(plugin)
-    else plugins[index] = plugin
-  }
-  if (results.length) renderList()
-  const request = apiRequest('/plugins', { signal })
-  view.marketRefresh = request
-  try {
-    const latest = await request
-    if (signal.aborted || view.marketRefresh !== request) return
-    if (JSON.stringify(plugins) === JSON.stringify(latest.plugins)) return
-    const selected = plugins.find(item => item.name === state.selected)
-    plugins.splice(0, plugins.length, ...latest.plugins)
-    const current = plugins.find(item => item.name === state.selected)
-    if (selected && JSON.stringify(selected) !== JSON.stringify(current)) {
-      if (!current) state.selected = null
-      render()
-    } else {
-      renderList()
-      view.marketView?.syncSummary()
-    }
-  } catch {
-    // Retain the last successful list and any installation results.
-  }
-}
-
 function refreshPanel() {
-  if (view && !state.busy && !state.loading && !view.previewing) void refreshInstalled([], view.request.signal)
+  if (view && !state.busy && !state.loading && !view.previewing) void loadPlugins([], view.request.signal)
 }
 
-async function loadPlugins() {
-  if (state.loading) {
+function showInstalled() {
+  view.marketOpen = false
+  view.search.value = ''
+  view.filter.setOptions(filters, '')
+  view.root.scrollTop = 0
+  state.notice = null
+}
+
+async function loadPlugins(results = [], signal) {
+  if (!view || signal?.aborted || (signal && state.loading)) return
+  const plugins = state.plugins
+  if (signal) {
+    // Keep the marketplace mounted and successful installs visible even if the read fails.
+    for (const { plugin } of results) {
+      const index = plugins.findIndex(item => item.name === plugin.name)
+      if (index < 0) plugins.push(plugin)
+      else plugins[index] = plugin
+    }
+    if (results.length) renderList()
+  } else {
+    state.loading = true
+    state.error = null
     render()
-    return
   }
-  state.loading = true
-  state.error = null
-  render()
+  view.catalog?.abort()
+  const request = view.catalog = new AbortController()
   try {
-    const body = await apiRequest('/plugins')
-    state.plugins = body.plugins || []
-    if (view?.pluginDir) {
-      state.selected = state.plugins.find(item => item.source === 'installed' && item.dir === view.pluginDir)?.name
+    const body = await apiRequest('/plugins', { signal: request.signal })
+    if (request.signal.aborted || signal?.aborted) return
+    state.installedDir = body.installedDir || ''
+    if (signal && JSON.stringify(plugins) === JSON.stringify(body.plugins)) return
+    const selected = plugins.find(item => item.name === state.selected)
+    plugins.splice(0, plugins.length, ...body.plugins)
+    if (view.pluginDir) {
+      state.selected = plugins.find(item => item.source === 'installed' && item.dir === view.pluginDir)?.name
       if (!state.selected) state.notice = { kind: 'info', message: '未找到该目录对应的已安装插件。' }
       view.pluginDir = undefined
     }
-    if (!state.plugins.some(item => item.name === state.selected)) state.selected = null
-    state.installedDir = body.installedDir || ''
+    const current = plugins.find(item => item.name === state.selected)
+    if (!current) state.selected = null
+    if (signal && JSON.stringify(selected) === JSON.stringify(current)) {
+      // The mounted action buttons still refer to the selected plugin.
+      if (current) plugins[plugins.indexOf(current)] = selected
+      renderList()
+      view.marketView?.syncSummary()
+      return
+    }
   } catch (error) {
-    state.error = error instanceof Error ? error.message : String(error)
-  } finally {
-    state.loading = false
-    render()
+    if (signal || request.signal.aborted) return
+    state.error = error.message
   }
-}
-
-async function installed(result) {
-  if (view) {
-    view.marketOpen = false
-    state.selected = result.plugin.name
-    view.search.value = ''
-    view.filter.setOptions(filters, '')
-    view.root.scrollTop = 0
-  }
-  state.notice = { kind: 'success', message: installedNotice(result) }
-  state.busy = null
-  await loadPlugins()
-}
-
-async function install(kind, source, prepare) {
-  if (state.busy || state.loading) return
-  state.notice = null
-  state.busy = '正在读取插件信息…'
+  state.loading = false
   render()
-  const { root, request: { signal } } = view
+}
+
+async function operate(action, message, work) {
+  if (!view || state.busy || state.loading || view.previewing) return
+  const current = view
+  state.busy = message
+  state.notice = null
+  render()
+  // Only a committed installation or state change returns a mutation result.
+  let result
   try {
+    result = await work(current)
+  } catch (error) {
+    if (view === current) state.notice = { kind: 'error', message: action + '失败：' + error.message }
+  }
+  if (view !== current) return
+  state.busy = null
+  if (result) await loadPlugins()
+  else render()
+  return result
+}
+
+function install(kind, source, prepare) {
+  return operate('安装', '正在读取插件信息…', async current => {
+    const { root, request: { signal } } = current
     const body = await prepare()
     const preview = await apiRequest('/plugins/preview/' + kind, { method: 'POST', body, signal })
     if (signal.aborted) return
@@ -279,15 +279,12 @@ async function install(kind, source, prepare) {
     const result = await apiRequest('/plugins/install/' + kind, {
       method: 'POST', body: { ...body, fingerprint: preview.fingerprint }, signal: view.request.signal,
     })
-    await installed(result)
-  } catch (error) {
-    if (view?.root === root) state.notice = { kind: 'error', message: '安装失败：' + error.message }
-  } finally {
-    if (state.busy) {
-      state.busy = null
-      render()
-    }
-  }
+    if (view !== current) return
+    showInstalled()
+    state.selected = result.plugin.name
+    state.notice = { kind: 'success', message: installedNotice(result) }
+    return result
+  })
 }
 
 function installFolder(fileList) {
@@ -320,31 +317,12 @@ function installGit() {
   render()
 }
 
-function onInput(event) {
-  const target = event.target
-  if (!(target instanceof Element)) return
-  if (target.matches('[data-plugin-path]')) state.localPath = target.value
-  else if (target.matches('[data-plugin-git-url]')) state.gitUrl = target.value
-  else if (target.matches('[data-plugin-git-ref]')) state.gitRef = target.value
-}
-
-async function onChange(event) {
-  const target = event.target
-  if (!(target instanceof Element)) return
-  if (target.matches('[data-plugin-folder]')) {
-    await installFolder(target.files)
-  }
-}
-
-async function exportPlugin(name) {
-  if (state.busy || state.loading || view.previewing) return
-  const pick = view.ctx.get('pickExportDirectory')
-  const filename = name + '.flowx-plugin.json'
-  const path = '/plugins/' + encodeURIComponent(name) + '/export'
-  state.busy = '正在导出 ' + name + '…'
-  render()
-  const { signal } = view.request
-  try {
+function exportPlugin(name) {
+  return operate('导出', '正在导出 ' + name + '…', async current => {
+    const pick = current.ctx.get('pickExportDirectory')
+    const filename = name + '.flowx-plugin.json'
+    const path = '/plugins/' + encodeURIComponent(name) + '/export'
+    const { signal } = current.request
     const choice = pick ? await pick({
       caption: '导出插件', note: filename + ' · 包含插件源码与资源，分享前请检查敏感信息。',
     }) : { download: true }
@@ -356,22 +334,18 @@ async function exportPlugin(name) {
     const result = await apiRequest(path, {
       method: 'POST', body: { directory: choice.directory }, headers: { 'x-flowx-export': '1' },
     })
-    state.notice = { kind: 'success', message: '已导出到 ' + result.path }
-  } catch (error) {
-    state.notice = { kind: 'error', message: '导出失败：' + error.message }
-  } finally {
-    state.busy = null
-    render()
-  }
+    if (view === current) state.notice = { kind: 'success', message: '已导出到 ' + result.path }
+  })
 }
 
 async function managePlugin(plugin, operation, changed = false) {
   if (!plugin || state.busy || state.loading || view.previewing) return
   const current = view
   const { name, enabled } = plugin
+  if (operation === 'export') return exportPlugin(name)
   const installed = plugin.source === 'installed'
-  const remove = operation === 'remove-plugin'
-  const reload = operation === 'reload-plugin'
+  const remove = operation === 'remove'
+  const reload = operation === 'reload'
   const action = reload ? '重新加载' : remove ? (installed ? '删除' : '移除') : (enabled ? '停用' : '启用')
   let plan
   if (!reload && plugin.hasHostEntry && plugin.active && enabled) {
@@ -400,47 +374,28 @@ async function managePlugin(plugin, operation, changed = false) {
         changed && '影响范围已更新，请重新确认。', cancel].filter(Boolean).join('\n'),
       content: workflowImpact(plan?.workflows, '工作流', '画布和执行历史会保留。恢复插件后需手动开启自动触发。'),
     })) return
-    if (state.busy || state.loading || !state.plugins.includes(plugin)) return
+    if (view !== current || !state.plugins.includes(plugin)) return
   }
-  state.busy = `正在${action} ${name}…`
-  state.notice = null
-  render()
   let recheck = false
-  try {
+  const changedPlugin = await operate(action, `正在${action} ${name}…`, async () => {
     const result = await apiRequest(reload ? '/plugins/reload' : remove ? '/plugins/remove' : '/plugins/enabled', {
       method: 'POST', body: { name, enabled: remove || reload ? undefined : !enabled, confirmation: plan?.fingerprint },
+    }).catch(error => {
+      if (error.code !== 'PLUGIN_STOP_REQUIRED' || !plan) throw error
+      recheck = true
     })
+    if (!result || view !== current) return
     state.notice = {
       kind: result.restartRequired ? 'info' : 'success',
       message: result.restartRequired ? `${name} 将在重启 flowx 后完成${action}。` : `已${action} ${name}。`,
     }
     if (remove) state.selected = null
-    await loadPlugins()
-    if (!result.restartRequired) remindToEnableWorkflows(current.root, current.ctx.shell, result, `插件「${name}」已启用。`)
-  } catch (error) {
-    recheck = error.code === 'PLUGIN_STOP_REQUIRED' && !!plan && view === current && state.plugins.includes(plugin)
-    if (!recheck) state.notice = { kind: 'error', message: `${action}失败：${error.message}` }
-  } finally {
-    state.busy = null
-    render()
+    return result
+  })
+  if (changedPlugin && view === current && !changedPlugin.restartRequired) {
+    remindToEnableWorkflows(current.root, current.ctx.shell, changedPlugin, '插件「' + name + '」已启用。')
   }
-  if (recheck) return managePlugin(plugin, operation, true)
-}
-
-async function onClick(event) {
-  const target = event.target
-  if (!(target instanceof Element)) return
-  const actionEl = target.closest('[data-action]')
-  if (!actionEl) return
-  const action = actionEl.dataset.action
-  if (action === 'export-plugin') {
-    await exportPlugin(actionEl.closest('[data-plugin-name]').dataset.pluginName)
-  } else if (['toggle-plugin', 'remove-plugin', 'reload-plugin'].includes(action)) {
-    const name = actionEl.closest('[data-plugin-name]').dataset.pluginName
-    await managePlugin(state.plugins.find((plugin) => plugin.name === name), action)
-  } else if (action === 'reload-plugins') await loadPlugins()
-  else if (action === 'install-local-path') await installLocalPath()
-  else if (action === 'install-git') await installGit()
+  if (recheck && view === current && state.plugins.includes(plugin)) return managePlugin(plugin, operation, true)
 }
 
 function updateBadge(count) {
@@ -460,7 +415,7 @@ function createView({ sidebar, closeSidebar, page }, ctx, count) {
   }, icon('add', 18), '安装插件')
   const refresh = h('button', {
     class: 'fx-side-row fx-refresh', title: '刷新插件', 'aria-label': '刷新插件',
-    'data-action': 'reload-plugins', onClick: loadPlugins,
+    'data-action': 'reload-plugins', onClick: () => loadPlugins(),
   }, icon('refresh'))
   const search = h('input', { type: 'search', placeholder: '搜索已安装插件', 'aria-label': '搜索已安装插件', onInput: renderList })
   const filter = dropdown({
@@ -472,11 +427,8 @@ function createView({ sidebar, closeSidebar, page }, ctx, count) {
   sidebar.append(h('div', { class: 'fx-plugin-sidebar' }, marketplace && market,
     h('div', { class: 'fx-plugin-toolbar' }, install, refresh),
     h('div', { class: 'fx-plugin-search' }, h('label', {}, icon('search'), search), filter), list))
-  root.addEventListener('input', onInput)
-  root.addEventListener('change', onChange)
-  root.addEventListener('click', onClick)
   view = {
-    root, install, refresh, search, list, closeSidebar, ctx, slots: ctx.slots, market, marketplace,
+    root, install, refresh, search, list, closeSidebar, ctx, market, marketplace,
     page, filter, marketOpen: !!marketplace, ownerUpdates: [],
   }
   state.selected = null
@@ -485,13 +437,7 @@ function createView({ sidebar, closeSidebar, page }, ctx, count) {
     if (view.policiesChanged) refreshPolicies()
     if (initial || target?.pluginDir) {
       view.pluginDir = target?.pluginDir
-      if (view.pluginDir) {
-        view.marketOpen = false
-        search.value = ''
-        filter.setOptions(filters, '')
-        root.scrollTop = 0
-        state.notice = null
-      }
+      if (view.pluginDir) showInstalled()
       void loadPlugins()
     } else {
       view.marketView?.activate()
@@ -502,7 +448,10 @@ function createView({ sidebar, closeSidebar, page }, ctx, count) {
     node: root, activate,
     deactivate() { view.marketView?.deactivate() },
     dispose() {
+      view.catalog?.abort()
       view.request?.abort()
+      state.loading = false
+      state.busy = null
       view = null
     },
   }

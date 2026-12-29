@@ -2,22 +2,21 @@ import { workflowState } from './state.js'
 import { clone } from './values.js'
 import { clearPendingRun } from './history.js'
 
+// A graph save must not overwrite a concurrent rename or the open editor's draft.
+export function graphFields({ graph, revision, check, triggers, triggersEnabled, needsManualEnable, hasExternalTrigger }) {
+  return { graph, revision, check, triggers, triggersEnabled, needsManualEnable, hasExternalTrigger }
+}
+
 export function viewWorkflow(workflow) {
   return {
-    id: workflow.id,
-    revision: workflow.revision,
-    check: workflow.check,
+    ...graphFields(workflow),
     triggers: workflow.triggers || [],
     triggersEnabled: workflow.triggersEnabled !== false,
-    needsManualEnable: workflow.needsManualEnable,
-    hasExternalTrigger: workflow.hasExternalTrigger,
+    id: workflow.id,
     title: workflow.title || workflow.id,
     description: workflow.description || '',
     graph: {
-      nodes: workflow.graph.nodes.map((node) => ({
-        ...node,
-        position: node.position || { x: 120, y: 220 },
-      })),
+      nodes: workflow.graph.nodes.map(node => node.position ? node : { ...node, position: { x: 120, y: 220 } }),
       edges: workflow.graph.edges,
     },
   }
@@ -26,7 +25,6 @@ export function viewWorkflow(workflow) {
 export function applyWorkflow(state, workflow = null) {
   clearPendingRun(state)
   Object.assign(state, workflowState())
-  state.selectedWorkflowId = workflow?.id ?? null
   state.workflow = workflow
   state.draft = workflow ? workflow.edit?.draft ?? clone(workflow.graph) : null
 }

@@ -1,5 +1,5 @@
 import { createElement as h, memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { api, icon, Reveal } from './ui.js'
+import { icon, Reveal, useAgentRead } from './ui.js'
 import { codeTokens } from './markdown.js'
 
 function stats({ added, removed }) {
@@ -50,13 +50,7 @@ const Diff = memo(function Diff({ preview, path }) {
 
 function Preview({ id, file, chat, turn, index, close }) {
   const ref = useRef(null)
-  const [preview, set] = useState(null)
-  useEffect(() => {
-    let live = true
-    api('/chats/' + encodeURIComponent(chat) + '/file-preview', { turn, index })
-      .then(data => { if (live) set(data) }, () => { if (live) set(false) })
-    return () => { live = false }
-  }, [chat, turn, index])
+  const { data: preview, error } = useAgentRead('/chats/' + encodeURIComponent(chat) + '/file-preview', { turn, index })
   useLayoutEffect(() => {
     const panel = ref.current
     const row = panel.previousElementSibling
@@ -90,7 +84,7 @@ function Preview({ id, file, chat, turn, index, close }) {
   return h('div', { id, ref, popover: 'manual', className: 'ag-diff', role: 'region', 'aria-label': file.path },
     h('div', { className: 'ag-diff-head' }, h('span', null, file.path), stats(file)),
     preview ? h(Diff, { preview, path: file.path })
-      : h('div', { className: 'ag-diff-note' }, preview === false ? '无法加载文件差异' : '正在加载…'))
+      : h('div', { className: 'ag-diff-note' }, error ? '无法加载文件差异' : '正在加载…'))
 }
 
 export function FileChanges({ turn: { id: turn, chat, changes } }) {

@@ -148,20 +148,16 @@ export function apply(ctx: Context, config: unknown): void {
     return { workflowsToEnable: takeReadyWorkflows(ctx, { ids: new Set(ids) }) }
   })
 
-  const currentWorkflow = (request: FlowxRequest) => {
-    const id = request.params.id ?? ''
-    const record = definitions.get(id)
-    if (!record) throw new HttpError(404, 'DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
-    return record
-  }
+  const currentWorkflow = (request: FlowxRequest) => requireWorkflow(request.params.id, request.headers['if-match'])
 
-  function checkRevision(id: string, match: string | undefined) {
-    if (match === undefined) return
-    const current = definitions.get(id)
-    if (!current) throw new HttpError(412, 'DEFINITION_NOT_FOUND', '工作流已删除，请刷新页面')
-    if (match !== '*' && match !== `"${current.revision}"`) {
+  function requireWorkflow(id: string, match?: string) {
+    const record = definitions.get(id)
+    if (!record && match !== undefined) throw new HttpError(412, 'DEFINITION_NOT_FOUND', '工作流已删除，请刷新页面')
+    if (!record) throw new HttpError(404, 'DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
+    if (match !== undefined && match !== '*' && match !== JSON.stringify(record.revision)) {
       throw new HttpError(412, 'REVISION_CHANGED', '工作流版本已变化，请刷新后核对最新画布')
     }
+    return record
   }
 
   add('GET', '/api/workflows/:id', (request) => ({ workflow: editorView(currentWorkflow(request)) }))
@@ -189,7 +185,6 @@ export function apply(ctx: Context, config: unknown): void {
   add('POST', '/api/workflows/:id/export', request => {
     const directory = exportDirectory(request)
     const record = currentWorkflow(request)
-    checkRevision(record.id, request.headers['if-match'])
     return saveExport(directory, record.sourcePath, exportSpec(record))
   })
 
@@ -204,13 +199,12 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('POST', '/api/workflows/:id/clone', (request) => {
-    const copy = definitions.cloneGraph(request.params.id ?? '')
+    const copy = definitions.cloneGraph(currentWorkflow(request).id)
     return { ok: true, workflow: editorView(copy) }
   })
 
   add('DELETE', '/api/workflows/:id', (request) => {
-    checkRevision(request.params.id, request.headers['if-match'])
-    definitions.deleteGraph(request.params.id ?? '')
+    definitions.deleteGraph(currentWorkflow(request).id)
     return { ok: true }
   })
 
@@ -223,8 +217,7 @@ export function apply(ctx: Context, config: unknown): void {
   })
 
   add('PUT', '/api/workflows/:id/triggers', (request) => {
-    const id = request.params.id ?? ''
-    checkRevision(id, request.headers['if-match'])
+    const { id } = currentWorkflow(request)
     const { enabled, expectedEnabled, expectedAutoPaused } = objectBody(request.body)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be a boolean')
     if (expectedEnabled !== undefined && typeof expectedEnabled !== 'boolean') {
@@ -247,7 +240,7 @@ export function apply(ctx: Context, config: unknown): void {
     const id = request.params.id ?? ''
     const body = objectBody(request.body)
     const match = request.headers['if-match']
-    checkRevision(id, match)
+    if (match !== undefined) requireWorkflow(id, match)
     if (body.id !== undefined && body.id !== id) {
       throw new HttpError(400, 'BAD_REQUEST', 'body id does not match the URL id')
     }
@@ -269,7 +262,7 @@ export function apply(ctx: Context, config: unknown): void {
     }
     const plan = await planGraphSave(ctx, spec)
     // Planning can yield while another editor saves or deletes this workflow.
-    checkRevision(id, match)
+    if (match !== undefined) requireWorkflow(id, match)
     if ((plan.disableTriggers || plan.stop.length) && body.confirmStop !== true) {
       throw new HttpError(409, plan.disableTriggers ? 'TRIGGERS_ENABLED' : 'RUN_ACTIVE',
         'Saving these node edits requires confirmation to stop the workflow')
@@ -295,7 +288,7 @@ export function apply(ctx: Context, config: unknown): void {
     }
     if (body.revision !== undefined) {
       if (typeof body.revision !== 'string') throw new HttpError(400, 'BAD_REQUEST', 'revision must be a string')
-      checkRevision(body.definitionId, `"${body.revision}"`)
+      requireWorkflow(body.definitionId, `"${body.revision}"`)
     }
     return workflows.start(body.definitionId, body.input, {
       trigger: { type: 'manual', source: 'http' },

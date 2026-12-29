@@ -1,7 +1,7 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { activeRun } from '../model/history.js'
-import { hasAutomaticTrigger } from '../model/workflow.js'
+import { graphFields, hasAutomaticTrigger } from '../model/workflow.js'
 import { clone } from '../model/values.js'
 import { renderEditor } from '../views/editor.js'
 import { refreshCatalogCards } from '../views/node-card.js'
@@ -12,6 +12,13 @@ import { updateSelectedWorkflowStatus, updateWorkflowStatuses } from '../views/w
 
 const INPUT_DELAY = 400
 const MAX_INPUT_WAIT = 2000
+
+// Writes and copies use the last acknowledged graph revision.
+export function workflowRequest(workflow, suffix, init = {}) {
+  return apiRequest('/workflows/' + encodeURIComponent(workflow.id) + suffix, {
+    ...init, headers: { ...init.headers, 'If-Match': JSON.stringify(workflow.revision) },
+  })
+}
 
 function clearSaveTimers(edit) {
   if (!edit) return
@@ -124,21 +131,15 @@ async function writeGraph(app, workflow, edit) {
     const confirmed = edit.confirmStop
     if (confirmed) updateWorkflowStatuses(app)
     try {
-      const response = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/graph`, {
-        method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` },
+      const response = await workflowRequest(workflow, '/graph', {
+        method: 'PUT',
         body: { nodes: edit.draft.nodes, edges: edit.draft.edges, confirmStop: confirmed },
       })
       if (workflow.edit !== edit) return
       const saved = response.workflow
       pendingEnable = response.pendingEnable
       const recheck = workflow.check?.issues.length || saved.check?.issues.length
-      workflow.graph = saved.graph
-      workflow.check = saved.check
-      workflow.revision = saved.revision
-      workflow.triggers = saved.triggers
-      workflow.hasExternalTrigger = saved.hasExternalTrigger
-      workflow.triggersEnabled = saved.triggersEnabled
-      workflow.needsManualEnable = saved.needsManualEnable
+      Object.assign(workflow, graphFields(saved))
       if (recheck && app.rootEl && app.state.workflow === workflow) refreshCatalogCards(app, { checksOnly: true })
       if (confirmed) {
         // A fast second keystroke must not prompt on the just-stopped runs.

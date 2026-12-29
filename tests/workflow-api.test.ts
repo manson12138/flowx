@@ -295,3 +295,16 @@ test('editing nodes requires confirmation and stops only live runs of the edited
   assert.equal((await host.url(path, { method: 'PUT', body: { ...manual, confirmStop: true } })).status, 200)
   assert.equal((await workflows.get(other.runId))?.status, 'cancelled')
 })
+
+test('cloning and downloading a workflow reject a stale editor revision', async t => {
+  const workflowDir = makeTempDir('workflow-stale-')
+  writeLoopWorkflow(workflowDir)
+  const h = await hostFor(t, { workflowDir })
+  const headers = { 'If-Match': '"stale"' }
+  for (const [method, action] of [['GET', 'export'], ['POST', 'clone']]) {
+    const response = await h.url('/api/workflows/loop-test/' + action, { method, headers })
+    assert.equal(response.status, 412)
+    assert.equal((await response.json()).error.code, 'REVISION_CHANGED')
+  }
+  assert.equal(h.host.ctx.definitions.list().length, 1)
+})

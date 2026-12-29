@@ -56,8 +56,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
   // One job per chat. Queued jobs and direct deliveries don't run an Agent.
   const runningChats = new Set<string>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
-  type Grants = Map<string, { provider: string; project: string; keys: Set<string> }>
-  const grants: Grants = new Map()
+  const grants = new Map<string, { provider: string; project: string; keys: Set<string> }>()
 
   function stopTurns(providerId?: string) {
     for (const [id, grant] of grants) if (!providerId || grant.provider === providerId) grants.delete(id)
@@ -118,7 +117,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     let autoReview: (() => Promise<void>) | undefined
     let permissionsChanged = false
     // Session grants from an unattended job cannot authorize another run or a personal chat.
-    const sessionGrants: Grants = origin ? new Map() : grants
+    const keys = (!origin && grants.get(entry.id)?.keys) || new Set<string>()
     function syncDialog() {
       const first = job.pending.values().next().value
       if (origin && options.workflowApproval) {
@@ -221,7 +220,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           if (!running() || permissionsChanged) throw new Error('轮次或权限已变化')
           // The reviewer changed live. Keep this turn's original sandbox and discovery scope.
           if (!origin) store.channelMode(entry.id, autoMode)
-          sessionGrants.delete(entry.id)
+          if (!origin) grants.delete(entry.id)
           job.revokeChannelPermissions()
         }
       },
@@ -326,16 +325,15 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
             cancelled.removeEventListener('abort', decline)
             if (job.pending.delete(id) && turn.status === 'running') {
               if (grant && !permissionsChanged && answer.accept && answer.scope === 'session') {
-                const saved = sessionGrants.get(entry.id) ?? { provider: entry.provider, project: entry.project, keys: new Set<string>() }
-                saved.keys.add(grant.key)
-                sessionGrants.set(entry.id, saved)
+                keys.add(grant.key)
+                if (!origin) grants.set(entry.id, { provider: entry.provider, project: entry.project, keys })
               }
               flush(true)
             }
             resolve(answer)
           }
           if (cancelled.aborted || !running()) return decline()
-          if (grant && sessionGrants.get(entry.id)?.keys.has(grant.key)) {
+          if (grant && keys.has(grant.key)) {
             return resolve({ accept: true, scope: 'session', answers: {} })
           }
           cancelled.addEventListener('abort', decline, { once: true })

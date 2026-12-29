@@ -1,6 +1,6 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { confirmModal, copyModal } from '@flowx/client-modules/modal'
-import { discardDraft, flushAutosave, restoreDraft } from './autosave.js'
+import { discardDraft, flushAutosave, restoreDraft, workflowRequest } from './autosave.js'
 import { showPendingReminders } from './reminders.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { closeHistory, openHistory } from './history.js'
@@ -83,7 +83,7 @@ export async function loadAll(app) {
       restoreDraft(app, workflow, drafts.get(`draft:${workflow.id}`))
       if (workflow.edit?.pending) void flushAutosave(app, workflow)
     }
-    const preferred = state.workflows.find(item => item.id === state.selectedWorkflowId) ?? state.workflows[0]
+    const preferred = state.workflows.find(item => item.id === state.workflow?.id) ?? state.workflows[0]
     applyWorkflow(state, preferred)
     if (preferred) await refreshRuns(app, { silent: true, preservePanel: false })
     void showPendingReminders(app, workflowsBody.pendingEnable)
@@ -99,7 +99,7 @@ export async function loadAll(app) {
 export function browseRuns(app, { interrupted = false, definitionId, opener } = {}) {
   const { state, rootEl } = app
   if (!interrupted) {
-    definitionId = state.history.run?.definitionId || state.selectedWorkflowId
+    definitionId = state.history.run?.definitionId || state.workflow?.id
     if (!definitionId) return
   }
   if (state.runPanelOpen) {
@@ -109,7 +109,7 @@ export function browseRuns(app, { interrupted = false, definitionId, opener } = 
   rootEl.querySelector('.fx-run-picker')?.remove()
   showRunPicker(app, (run, query) => {
     // Keep the editor and its draft in place until a record is chosen.
-    if (run.definitionId !== state.selectedWorkflowId && state.workflows.some(item => item.id === run.definitionId)) {
+    if (run.definitionId !== state.workflow?.id && state.workflows.some(item => item.id === run.definitionId)) {
       void selectWorkflow(app, run.definitionId)
     }
     state.history.query = query
@@ -120,7 +120,7 @@ export function browseRuns(app, { interrupted = false, definitionId, opener } = 
 export async function selectWorkflow(app, id) {
   const { state } = app
   if (!id || state.busy) return
-  if (id === state.selectedWorkflowId) return closeHistory(app)
+  if (id === state.workflow?.id) return closeHistory(app)
   void flushAutosave(app)
   closeHistory(app)
   const workflow = state.workflows.find((item) => item.id === id)
@@ -150,8 +150,8 @@ async function saveTriggerSwitch(app, workflow, enabled) {
   state.busy = 'triggers'
   updateWorkflowStatuses(app)
   try {
-    await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/triggers`, {
-      method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` },
+    await workflowRequest(workflow, '/triggers', {
+      method: 'PUT',
       body: { enabled, expectedEnabled: workflow.triggersEnabled, ...(workflow.needsManualEnable && { expectedAutoPaused: true }) },
     })
     workflow.checkRequest = null
@@ -207,7 +207,7 @@ export async function runWorkflow(app, target) {
     }
     const result = await apiRequest('/runs', {
       method: 'POST',
-      body: { definitionId: state.selectedWorkflowId, revision: state.workflow.revision, input, target },
+      body: { definitionId: state.workflow?.id, revision: state.workflow.revision, input, target },
     })
     if (app.rootEl && !state.history.open) trackManualRun(app, result.runId)
   } catch (error) {
@@ -296,22 +296,19 @@ export async function copyWorkflowId(app, id) {
   }
 }
 
-async function withSavedWorkflow(app, id, action, label, perform) {
-  const { state } = app
-  const source = state.workflows.find((item) => item.id === id)
-  if (!source || state.busy || state.loading) return
+async function treeAction(app, action, label, perform, lockEditor = false) {
+  const { state, rootEl } = app
+  if (!rootEl || state.busy || state.loading) return
   state.busy = action
+  if (lockEditor) rootEl.inert = true
   renderWorkflowTree(app)
   try {
-    // A failed pending rename restores the previous title and shows its own error.
-    const title = source.title
-    await app.titleSave
-    if (!app.rootEl || source.title !== title) return
-    if (!await ensureSaved(app, source, label)) return
-    await perform(`/workflows/${encodeURIComponent(id)}`)
+    return await perform()
   } catch (error) {
-    showToast(app, `${label}失败：${error.message}`, 'error')
+    showToast(app, label + '失败：' + error.message, 'error')
   } finally {
+    if (lockEditor) rootEl.inert = false
+    // Opening a new workflow already unlocked and rendered the tree for renaming.
     if (state.busy === action) {
       state.busy = null
       renderWorkflowTree(app)
@@ -319,10 +316,21 @@ async function withSavedWorkflow(app, id, action, label, perform) {
   }
 }
 
+function withSavedWorkflow(app, id, action, label, perform) {
+  const source = app.state.workflows.find(item => item.id === id)
+  if (!source) return
+  return treeAction(app, action, label, async () => {
+    const title = source.title
+    await source.titleSave
+    if (!app.rootEl || source.title !== title || !await ensureSaved(app, source, label)) return
+    if (app.rootEl) return perform(source)
+  })
+}
+
 export function cloneWorkflow(app, id) {
-  return withSavedWorkflow(app, id, 'clone', '克隆', async (path) => {
-    if (id !== app.state.selectedWorkflowId) void flushAutosave(app)
-    const { workflow } = await apiRequest(`${path}/clone`, { method: 'POST' })
+  return withSavedWorkflow(app, id, 'clone', '克隆', async source => {
+    if (source !== app.state.workflow) void flushAutosave(app)
+    const { workflow } = await workflowRequest(source, '/clone', { method: 'POST' })
     if (!app.rootEl) return
     openNewWorkflow(app, workflow)
     showToast(app, workflow.triggersEnabled ? '已克隆工作流' : '已克隆工作流，副本的自动触发已关闭', 'success')
@@ -330,9 +338,9 @@ export function cloneWorkflow(app, id) {
 }
 
 export function exportWorkflow(app, id) {
-  return withSavedWorkflow(app, id, 'export', '导出', async (path) => {
-    const revision = app.state.workflows.find(item => item.id === id).revision
-    const spec = await apiRequest(`${path}/export`)
+  return withSavedWorkflow(app, id, 'export', '导出', async ({ revision }) => {
+    const source = { id, revision }
+    const spec = await workflowRequest(source, '/export')
     if (!app.rootEl) return
     const filename = (spec.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 64) + '.flowx.json'
     const pick = app.get('pickExportDirectory')
@@ -342,9 +350,9 @@ export function exportWorkflow(app, id) {
       const choice = await pick({ caption: '导出工作流', note })
       if (!choice || !app.rootEl) return
       if (choice.directory) {
-        const { path: saved } = await apiRequest(path + '/export', {
+        const { path: saved } = await workflowRequest(source, '/export', {
           method: 'POST', body: { directory: choice.directory },
-          headers: { 'x-flowx-export': '1', 'if-match': JSON.stringify(revision) },
+          headers: { 'x-flowx-export': '1' },
         })
         showToast(app, '已导出到 ' + saved, 'success')
         return
@@ -384,13 +392,10 @@ export async function acceptImports(app, saved) {
   showToast(app, `${message}${trigger}。${result}`, problems.length || incompleteReason ? 'error' : 'success')
 }
 
-export async function saveDraftCopy(app) {
-  const { state } = app
-  const source = state.workflow
-  if (state.busy || !source?.edit?.error?.conflict) return
-  state.busy = 'copy-draft'
-  app.rootEl.inert = true
-  try {
+export function saveDraftCopy(app) {
+  const source = app.state.workflow
+  if (!source?.edit?.error?.conflict) return
+  return treeAction(app, 'copy-draft', '另存', async () => {
     const { workflow } = await apiRequest('/workflows/import', {
       method: 'POST', body: {
         id: source.id, title: source.title + '（副本）', description: source.description, graph: source.edit.draft,
@@ -400,12 +405,7 @@ export async function saveDraftCopy(app) {
     source.edit = null
     openNewWorkflow(app, workflow)
     showToast(app, '已另存为副本，刷新页面可查看原工作流的最新版本', 'success')
-  } catch (error) {
-    showToast(app, `另存失败：${error.message}`, 'error')
-  } finally {
-    state.busy = null
-    if (app.rootEl) app.rootEl.inert = false
-  }
+  }, true)
 }
 
 export async function deleteWorkflow(app, id) {
@@ -420,24 +420,14 @@ export async function deleteWorkflow(app, id) {
   const index = state.workflows.indexOf(workflow)
   if (index < 0 || state.busy || state.loading) return
   const active = workflow === state.workflow
-  state.busy = 'delete'
-  if (active) app.rootEl.inert = true
-  renderWorkflowTree(app)
-  try {
-    await apiRequest(`/workflows/${encodeURIComponent(id)}`, {
-      method: 'DELETE', headers: { 'If-Match': `"${workflow.revision}"` },
-    })
+  const deleted = await treeAction(app, 'delete', '删除', async () => {
+    await workflowRequest(workflow, '', { method: 'DELETE' })
     discardDraft(app, workflow)
     state.workflows.splice(index, 1)
     state.overview.delete(id)
-  } catch (error) {
-    showToast(app, `删除失败：${error.message}`, 'error')
-    return
-  } finally {
-    state.busy = null
-    if (active && app.rootEl) app.rootEl.inert = false
-    renderWorkflowTree(app)
-  }
+    return true
+  }, active)
+  if (!deleted || !app.rootEl) return
   if (active) {
     closeHistory(app)
     applyWorkflow(state, state.workflows[index] ?? state.workflows.at(-1))
@@ -469,17 +459,11 @@ export async function createNewWorkflow(app) {
   if (step.type === 'bash' && !step.config.command) step.config.command = 'echo "hello flowx"'
   draft.nodes.push({ ...step, position: { x: 420, y: 240 } })
   if (trigger) draft.edges.push({ id: 'edge-1', from: trigger.id, to: step.id })
-  state.busy = 'create'
-  renderWorkflowTree(app)
-  try {
+  return treeAction(app, 'create', '创建', async () => {
     const body = await apiRequest(`/workflows/${encodeURIComponent(id)}/graph`, {
       method: 'PUT',
       body: { title, description: '通过画布新建', ...draft },
     })
     if (app.rootEl) openNewWorkflow(app, body.workflow)
-  } catch (error) {
-    state.busy = null
-    renderEditor(app)
-    showToast(app, `创建失败：${error instanceof Error ? error.message : String(error)}`, 'error')
-  }
+  })
 }

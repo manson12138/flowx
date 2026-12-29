@@ -77,13 +77,10 @@ export function apply(ctx: Context, raw: unknown) {
     store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'))
   const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
   // Keep waiting workflow requests independent of the connector's lifetime.
-  const approvals = new Map<string, Map<string, ChannelPrompt>>()
+  const approvals = new Map<string, { chat: string; prompt: ChannelPrompt }>()
   function routeApproval(chat: string, turn: string, prompt?: ChannelPrompt) {
-    const pending = approvals.get(chat) ?? new Map<string, ChannelPrompt>()
-    if (prompt) pending.set(turn, prompt)
-    else pending.delete(turn)
-    if (pending.size) approvals.set(chat, pending)
-    else approvals.delete(chat)
+    if (prompt) approvals.set(turn, { chat, prompt })
+    else approvals.delete(turn)
     const linked = channels.get(chat)
     if (!linked) return
     // A connector failure must not interrupt the local agent turn.
@@ -113,22 +110,21 @@ export function apply(ctx: Context, raw: unknown) {
     if (!entry) throw new HttpError(409, 'NO_AGENT', '请启用对应的 Agent 插件')
     return entry
   }
-  function messageText(entry: Chat) {
-    const current = providers.get(entry.provider)
-    return current?.owner === entry.owner ? current.provider.messageText : undefined
+  // A replacement provider with the same ID cannot inherit another plugin's chat.
+  function chatAgent(entry: Chat, required = false) {
+    const current = required ? provider(entry.provider) : providers.get(entry.provider)
+    if (current?.owner === entry.owner) return current.provider
   }
   function canResume(entry: Chat) {
-    if (entry.channel) return false
-    const current = providers.get(entry.provider)
-    if (current?.owner !== entry.owner) return false
-    if (current.provider.history === 'messages') return !!entry.completed
-    return !!entry.session && current.provider.canResume?.(entry.session) !== false
+    const agent = chatAgent(entry)
+    if (!agent || entry.channel) return false
+    if (agent.history === 'messages') return !!entry.completed
+    return !!entry.session && agent.canResume?.(entry.session) !== false
   }
   function branchMode(entry: Chat, worktree: boolean) {
-    const current = providers.get(entry.provider)
-    if (!entry.project || entry.channel || worktree || current?.owner !== entry.owner ||
-        current.provider.history !== 'messages') return
-    const modes = current.provider.modes
+    const agent = chatAgent(entry)
+    if (!entry.project || entry.channel || worktree || agent?.history !== 'messages') return
+    const { modes } = agent
     const selected = modes.find(mode => mode.id === entry.mode)
     // A confirmation or session grant belongs only to the original chat.
     return selected?.confirmation ? modes[0].id : selected?.id
@@ -241,9 +237,8 @@ export function apply(ctx: Context, raw: unknown) {
       ])).digest('hex')
       if (!store.bindChannelScope(id, memoryScope)) invalid('通讯会话与当前账号不匹配')
       function launch(message: ChannelMessage, responses?: TurnOptions['responses']) {
-        const { project, provider, model, effort, mode } = chat(id)
         const text = !message.text && message.loadImages ? '[图片]' : message.text
-        return start({ chat: id, project, provider, mode, model, effort, text }, { message, responses })
+        return continueChat(chat(id), text, [], { message, responses })
       }
       const dialog = channelDialog((text, signal) => {
         try { return channel.send(text, signal) } catch (error) { return Promise.reject(error) }
@@ -262,7 +257,7 @@ export function apply(ctx: Context, raw: unknown) {
         send: (text, turn) => channel.send(text, AbortSignal.any([signal, turn])),
       })
       function refresh() {
-        for (const [turn, prompt] of approvals.get(id) ?? []) routeApproval(id, turn, prompt)
+        for (const [turn, pending] of approvals) if (pending.chat === id) routeApproval(id, turn, pending.prompt)
         send('refresh')
       }
       refresh()
@@ -314,7 +309,8 @@ export function apply(ctx: Context, raw: unknown) {
       }
       // Lookup and reservation are synchronous on this single host.
       const { turn, done } = start({ ...input, chat: id }, {
-        signal, approvalChat: input.approvalChat, origin: {
+        signal, approvalChat: input.approvalChat,
+        origin: {
           nodeId: origin.nodeId, runId: origin.runId, callIndex: origin.callIndex, attempt: origin.attempt,
           definitionId: origin.definitionId, workflowTitle: origin.workflowTitle,
           taskKey: input.taskKey, issue: input.issue, worktree: input.worktree,
@@ -400,6 +396,9 @@ export function apply(ctx: Context, raw: unknown) {
       (!task.undoStatus || task.undoStatus === 'failed' || task.undoStatus === 'interrupted')
     return { ...task, waiting, canUndo }
   }
+  function worktreeOrigin({ runId, callIndex, attempt, definitionId, workflowTitle, issue }: Task) {
+    return { runId, callIndex, attempt, definitionId, workflowTitle, issue, worktree: true }
+  }
   function taskById(id: string) {
     const task = store.tasks.get(id)
     if (!task) throw new HttpError(404, 'UNKNOWN_TASK', '找不到 Agent 任务')
@@ -431,15 +430,14 @@ export function apply(ctx: Context, raw: unknown) {
       throw new HttpError(409, 'CANNOT_UNDO', '仅可撤回尚未撤回的已合并修复')
     }
     const original = store.chat(task.chat, true)!
-    if (provider(original.provider).owner !== original.owner) invalid('Agent 插件已变化')
+    if (!chatAgent(original, true)) invalid('Agent 插件已变化')
     const text = [
       '撤回修复 ' + (task.issue?.id || task.title),
       '只撤销这次修复的代码语义，保留之后的提交和其他功能。请检查原始差异和当前实现，运行相关测试并报告结果。',
       '原始差异请查看 git diff ' + ws.before + ' ' + ws.merged + '。',
     ].join('\n')
     const { turn } = start({ project: task.project, provider: original.provider, model: original.model,
-      effort: original.effort, text }, { origin: { runId: task.runId, callIndex: task.callIndex, definitionId: task.definitionId,
-      workflowTitle: task.workflowTitle, attempt: task.attempt, issue: task.issue, undoOf: task.turn, worktree: true } })
+      effort: original.effort, text }, { origin: { ...worktreeOrigin(task), undoOf: task.turn } })
     return { chat: turn.chat, turn: turn.id, project: task.project }
   })
   function activity(id: string) {
@@ -529,7 +527,7 @@ export function apply(ctx: Context, raw: unknown) {
   })
   ctx.server.route('GET', '/api/agent/chats/:id/summary', req => {
     const entry = chat(req.params.id)
-    return store.chatSummary(entry.id, messageText(entry))
+    return store.chatSummary(entry.id, chatAgent(entry)?.messageText)
   })
   function toolDetails(chatId: string, turn: string, item: string) {
     const saved = store.toolDetails(chatId, turn, item)
@@ -578,11 +576,11 @@ export function apply(ctx: Context, raw: unknown) {
     if (image && blobs?.has(image.id)) return imageResponse(blobs.get(image.id), image.type)
     // A generation can arrive as a provider reference instead of inline bytes.
     // Only the native handle saved for this exact project turn may resolve it.
-    const current = providers.get(entry.provider)
-    if (index === 0 && !entry.channel && current?.owner === entry.owner && current.provider.generatedImage) {
+    const agent = chatAgent(entry)
+    if (index === 0 && !entry.channel && agent?.generatedImage) {
       const session = store.generationSession(entry.id, turn, item)
       if (session) {
-        const source = await current.provider.generatedImage(checkedDirectory(project(entry.project).cwd), session, item, signal).catch(() => undefined)
+        const source = await agent.generatedImage(checkedDirectory(project(entry.project).cwd), session, item, signal).catch(() => undefined)
         const result = source && decodeImage(source)
         if (result && !signal.aborted && store.generationSession(entry.id, turn, item) === session) {
           return imageResponse(result.bytes, result.type)
@@ -607,7 +605,7 @@ export function apply(ctx: Context, raw: unknown) {
     const job = active.get(id)
     const records = store.tasks.forChat(id)
     const tasks = new Map(records.map(task => [task.turn, summary(task)]))
-    const turns = store.history(id, messageText(entry))
+    const turns = store.history(id, chatAgent(entry)?.messageText)
       .map(t => ({ ...t, ...(job && t.id === job.turn.id ? job.turn : {}), task: tasks.get(t.id) }))
     if (job?.replacing) {
       const index = turns.findIndex(turn => turn.id === job.replacing)
@@ -640,9 +638,8 @@ export function apply(ctx: Context, raw: unknown) {
   post('/chats/:id/mode', (data, id) => {
     const entry = chat(id)
     if (!entry.channel || !channels.has(id)) invalid('请选择已连接的通讯会话')
-    const current = provider(entry.provider)
-    const mode = current.provider.modes.find(m => m.id === data.mode)
-    if (!mode || entry.owner !== current.owner) invalid('无效的权限模式')
+    const mode = chatAgent(entry, true)?.modes.find(m => m.id === data.mode)
+    if (!mode) invalid('无效的权限模式')
     if (entry.mode !== data.previous) throw new HttpError(409, 'MODE_CHANGED', '权限已变化，请核对后重试')
     if (mode.confirmation && data.confirmed !== true) invalid('请在 Agent 页面确认权限范围')
     if (entry.mode !== mode.id) {
@@ -856,8 +853,7 @@ export function apply(ctx: Context, raw: unknown) {
     const previous = existing && !existing.channel ? store.tasks.latest(existing.id) : undefined
     if (previous?.worktree) {
       // Opening an archived repair must never silently switch writes to the original checkout.
-      if (!origin) origin = { definitionId: previous.definitionId, workflowTitle: previous.workflowTitle,
-        runId: previous.runId, callIndex: previous.callIndex, attempt: previous.attempt, issue: previous.issue, worktree: true, followup: true }
+      if (!origin) origin = { ...worktreeOrigin(previous), followup: true }
       else if (!origin.worktree) invalid('独立 worktree 会话续聊时需继续启用 worktree')
     }
     if (value && origin?.issue) checkBinding(value, origin.issue)
@@ -904,11 +900,16 @@ export function apply(ctx: Context, raw: unknown) {
     })
   }
 
+  function continueChat(entry: Chat, text: unknown, images: string[], options: TurnOptions) {
+    const { id, project, provider, mode, model, effort } = entry
+    return start({ chat: id, project, provider, mode, model, effort, text, images }, options)
+  }
+
   post('/chats/:id/edit-message', (data, id) => {
     const entry = chat(id)
     idle(id)
-    const agent = provider(entry.provider).provider
-    if (entry.channel || agent.history !== 'messages' || store.tasks.latest(id)?.worktree) {
+    const agent = chatAgent(entry, true)
+    if (entry.channel || agent?.history !== 'messages' || store.tasks.latest(id)?.worktree) {
       invalid('此对话不支持编辑消息')
     }
     if (store.latestTurn(id) !== string(data.after)) throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查后重新发送')
@@ -916,8 +917,7 @@ export function apply(ctx: Context, raw: unknown) {
     const { input: original, session } = store.editInput(id, target)
     const edit = { turn: target, session: agent.projectEdits && entry.session ? session ?? undefined : undefined }
     return attachments.submit(original.files, files => {
-      const { turn } = start({ chat: id, project: entry.project, provider: entry.provider, mode: entry.mode,
-        model: entry.model, effort: entry.effort, text: data.text, images: original.images }, { edit, files })
+      const { turn } = continueChat(entry, data.text, original.images, { edit, files })
       return { chat: id, turn: turn.id }
     })
   })

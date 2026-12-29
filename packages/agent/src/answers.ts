@@ -1,0 +1,19 @@
+import { HttpError } from '@flowx/server'
+import type { Question } from './provider.ts'
+
+// Keep display pairs and the plain-text prompt in the same order, even for multiline questions.
+export function answerMessage(questions: Question[] | undefined, answers: unknown) {
+  if (!questions?.length || questions.some(q => q.secret)) {
+    throw new HttpError(409, 'EXPIRED', '当前提问已失效，请检查最新消息')
+  }
+  const responses = questions.map(q => {
+    const answer = (answers as Record<string, unknown>)?.[q.id]
+    if (typeof answer !== 'string' || !answer.trim() || answer.length > 8192) {
+      throw new HttpError(400, 'INVALID_AGENT_INPUT', '请逐题回答，每题最多 8192 个字符')
+    }
+    return { question: q.text, answer: answer.trim() }
+  })
+  const text = responses.map(pair => pair.question + ' ' + pair.answer).join('\n')
+  if (text.length > 200000) throw new HttpError(400, 'INVALID_AGENT_INPUT', '请缩短回答')
+  return { text, responses }
+}

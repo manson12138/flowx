@@ -198,6 +198,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(available.length, 1)
   await click('.ag-dialog footer button:enabled')
   await wait('.ag-group .selected [aria-label="demo，/home/demo"]')
+  assert.equal(window.getComputedStyle(find('.ag-group')!).marginBottom, '8px')
+  for (const button of document.querySelectorAll('.ag-group > .ag-row button')) {
+    assert.equal(window.getComputedStyle(button).cursor, 'default')
+  }
   assert.ok(find('[aria-label="demo，切换项目"]'))
   assert.ok(find('[aria-label="demo，选择项目"]'))
   assert.match(find('.ag-empty p')!.textContent!, /实现新功能/)

@@ -60,7 +60,7 @@ export function Request({ request, chat, fail, answer, sending, hidden }) {
   const kind = kinds[request.kind]
   async function reply(accept, scope, answers = {}) {
     if (busy) return
-    if (request.async) return answer(questions.map(q => q.text + ' ' + answers[q.id]).join('\n'))
+    if (request.async) return answer(answers)
     wait(true)
     try {
       await api('/chats/' + chat + '/reply', { request: request.id, accept, scope, answers })

@@ -36,6 +36,7 @@ export interface Chat {
 
 export interface TurnInput {
   text: string
+  responses?: Item['responses']
   images: string[]
   files?: Attachment[]
   followupImages?: Record<string, string[]>
@@ -463,6 +464,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     latestTurn(id: string) {
       return db.prepare('SELECT id FROM agent_current_turns WHERE chat=? ORDER BY position DESC LIMIT 1').get(id)?.id
+    },
+    finalQuestions(turn: string): Item['questions'] {
+      const row = db.prepare(`SELECT value->'questions' AS questions FROM agent_current_turns t, json_each(t.items)
+        WHERE t.id=? AND t.status='completed' AND value->>'type' IN ('message','user')
+        ORDER BY key DESC LIMIT 1`).get(turn)
+      return row?.questions ? JSON.parse(String(row.questions)) : undefined
     },
     history(id: string, format?: MessageText) {
       return db.prepare(`SELECT t.id,t.chat,t.input,t.items,t.status,t.error, d.duration_ms AS durationMs, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,

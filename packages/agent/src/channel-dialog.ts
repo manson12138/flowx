@@ -1,5 +1,6 @@
 import { safeText } from '@flowx/discovery/privacy'
-import type { AgentChannel, Answer, Approval, ChannelMessage } from './provider.ts'
+import type { AgentChannel, Answer, Approval, ChannelMessage, Item } from './provider.ts'
+import { answerMessage } from './answers.ts'
 
 export type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: string; async?: boolean }
 
@@ -44,7 +45,8 @@ function describe({ request, autoReview, workflow }: ChannelPrompt, index: numbe
 // A private chat has no request IDs in plain-text replies. Expose only the
 // front request and bind each answer to the prompt actually sent to this peer.
 export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
-  record: (message: string, turn?: string, request?: string) => void, followup: (message: ChannelMessage) => void) {
+  record: (message: string, turn?: string, request?: string) => void,
+  followup: (message: ChannelMessage, responses: Item['responses']) => void) {
   // Keep the private conversation and every workflow turn in separate slots.
   // Only the front slot can receive unquoted replies.
   const queue = new Map<string, ChannelPrompt>()
@@ -133,7 +135,8 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
       }
       if (!reply && answers.length + 1 === questions.length) {
         const all = [...answers, answer]
-        followup({ id: message.id, text: questions.map((q, i) => q.text + ' ' + all[i]).join('\n') })
+        const result = answerMessage(questions, Object.fromEntries(questions.map((q, i) => [q.id, all[i]])))
+        followup({ id: message.id, text: result.text }, result.responses)
         return true
       }
       save()

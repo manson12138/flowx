@@ -204,7 +204,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
         setUpload(null)
       }
       const result = steerable
-        ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text,
+        ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, answers: payload.answers,
           images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
         : await api('/turns', { ...payload, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
           ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
@@ -292,7 +292,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
     pending && !pending.async && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
     question && h(Request, { key: latest.id + '/' + question.itemId, request: question, hidden: question !== pending,
       sending: busy || (running ? !steerable : !provider || disconnected),
-      answer: text => submit({ text, model: chat.model, effort: chat.effort, after: latest.id }, question) }),
+      answer: answers => submit({ answers, model: chat.model, effort: chat.effort, after: latest.id }, question) }),
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),

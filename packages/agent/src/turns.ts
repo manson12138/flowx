@@ -10,6 +10,7 @@ import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
 import { filePrompt, type Attachment } from './attachments.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
+import { answerMessage } from './answers.ts'
 
 interface Active {
   replacing?: string
@@ -20,7 +21,7 @@ interface Active {
   revokeChannelPermissions(): void
   turn: Turn
   controller: AbortController
-  steer?(text: string, images?: string[], files?: Attachment[]): Promise<void>
+  steer?(message: Pick<TurnInput, 'text' | 'responses' | 'files'> & { images?: string[] }): Promise<void>
   question?: Request & { async: true }
   pending: Map<string, { request: Request; reply(answer: Answer): void }>
   pendingDetails: Map<string, StoredDetails>
@@ -28,6 +29,7 @@ interface Active {
 }
 
 export interface TurnOptions {
+  responses?: Item['responses']
   manualMode?: string
   edit?: { turn: string; session?: string }
   recordPosition?: boolean
@@ -133,7 +135,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       if (request && ((job.steer && running()) || turn.status === 'completed')) {
         const steer = job.steer
         options.dialog.update({ turn: turn.id, request, reply: steer && (answer =>
-          steer(request.questions!.map(q => q.text + ' ' + answer.answers[q.id]).join('\n'))) })
+          steer(answerMessage(request.questions, answer.answers))) })
       } else options.dialog.update()
     }
     function flush(refresh = false, reloadInput = false) {
@@ -217,7 +219,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (!running() || origin || options.direct) return
         turn.steerable = !!send
         turn.steerImages = !!send && !!supportsImages
-        job.steer = send && (async (text, images = [], files) => {
+        job.steer = send && (async ({ text, images = [], files, responses }) => {
           if (!running() || sending) throw new HttpError(409, 'BUSY', '请等待当前消息发送完成')
           const question = job.question
           const position = items.size
@@ -235,7 +237,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           const later = items.size === position ? [] : [...items].slice(position)
           const itemId = randomUUID()
           if (images.length) store.attachImages(turn.id, images, itemId)
-          sink.item({ type: 'user', id: itemId, text, files, sentAt })
+          sink.item({ type: 'user', id: itemId, text, responses, files, sentAt })
           for (const [id, item] of later) {
             items.delete(id)
             items.set(id, item)

@@ -6,6 +6,8 @@ ${themePalette({
   'agent-removed': ['#cf2722', 'var(--fx-red)'],
   'agent-effort': ['#bdbec2', '#848795'],
   'agent-user': ['#f4f4f4', 'var(--fx-panel-2)'],
+  'agent-response': ['#e7f3ff', '#1c334c'],
+  'agent-answer': ['#102b50', '#e5f1ff'],
   'agent-progress': ['#0666d8', 'var(--fx-blue)'],
   'agent-step-hover': ['#000', 'var(--fx-ink)'],
   'agent-panel': ['#f4f4f5', 'var(--fx-panel-2)'],
@@ -42,9 +44,11 @@ ${themePalette({
 .ag-section { padding:8px; height:37px; justify-content:space-between; color:var(--ag-muted) }
 .ag-section button { margin-right:-7px }
 .ag-tree { overflow-anchor:none; padding-bottom:18px; min-height:0; flex:1 }
-.ag-group { margin-bottom:10px }
+.ag-group { margin-bottom:8px }
+.ag-group > .ag-row button { cursor:default }
 .ag-row { height:31px; border-radius:10px; gap:2px; padding:0 8px }
-.ag-row:hover,.ag-row.selected { background:var(--ag-tint); color:var(--ag-ink) }
+.ag-row:hover,.ag-row.selected { color:var(--ag-ink) }
+.ag-row.selected,.ag-chat:hover,.ag-side > .ag-row:hover { background:var(--ag-tint) }
 .ag-row button { padding:0; height:100% }
 .ag-row .ag-label { flex:1; justify-content:start; gap:7px }
 :is(.ag-label,.ag-model,.ag-context,.ag-head,.ag-line) span,.ag-title > button { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
@@ -214,6 +218,11 @@ ${themePalette({
 .ag-messages > div { width:var(--ag-width); margin:0 auto; padding:22px 0 32px; line-height:1.65; overflow-wrap:anywhere; font-weight:450 }
 .ag-messages article + article { margin-top:36px }
 .ag-user { background:var(--fx-agent-user); padding:10px 16px; margin:0 0 0 auto; max-width:70%; width:fit-content; white-space:pre-wrap; border-radius:22px; color:var(--ag-ink) }
+.ag-user:has(> .ag-responses) { background:var(--fx-agent-response); color:var(--fx-agent-answer); max-width:min(100%, max(70%, 26.5rem)) }
+.ag-responses { margin:0 }
+.ag-responses > div + div { margin-top:12px }
+.ag-responses dt { color:color-mix(in srgb, currentColor 68%, var(--fx-agent-response)) }
+.ag-responses dd { margin:4px 0 0; font-weight:500 }
 .ag-user img { display:block; max-width:100%; max-height:230px; border-radius:9px }
 .ag-prompt { position:relative; margin-bottom:46px }
 .ag-prompt.ag-steer { margin-block:20px 36px }

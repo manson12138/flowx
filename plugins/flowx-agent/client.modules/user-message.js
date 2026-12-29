@@ -41,7 +41,7 @@ function Editor({ message, editor }) {
 }
 
 export function UserMessage({ message, images, edit, editor, sentAt = message.sentAt }) {
-  const { text, files } = message
+  const { text, files, responses } = message
   const editing = !!editor
   const restore = useRef(null)
   const pencil = useRef(null)
@@ -60,7 +60,10 @@ export function UserMessage({ message, images, edit, editor, sentAt = message.se
   return h('div', { className: message.type === 'user' ? 'ag-prompt ag-steer' : 'ag-prompt' },
     (!editing || !!images?.length || !!files?.length) && h('div', { className: message.type === 'user' ? 'ag-user ag-followup' : 'ag-user' },
       files?.map((attachment, i) => h(FileCard, { attachment, key: i })),
-      images?.map((src, i) => h('img', { src, key: i, alt: '附件' })), !editing && text),
+      images?.map((src, i) => h('img', { src, key: i, alt: '附件' })),
+      !editing && (responses?.length ? h('dl', { className: 'ag-responses' },
+        responses.map(({ question, answer }, i) => h('div', { key: i },
+          h('dt', null, question), h('dd', null, answer)))) : text)),
     editing ? h(Editor, { message, editor }) : h('div', { className: 'ag-user-actions' },
       sentTime(sentAt),
       !!text && h(Copy, { text, label: '复制消息' }),

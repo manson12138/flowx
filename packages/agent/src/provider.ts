@@ -104,6 +104,8 @@ export interface Item {
   files?: Attachment[]
   /** Non-blocking questions on an assistant message. Secret fields must use ask(). */
   questions?: Question[]
+  /** Ordered pairs for displaying a submitted async form. Model history uses text. */
+  responses?: { question: string; answer: string }[]
   card?: DiscoveryCard
   text: string
   detail?: string

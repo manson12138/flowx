@@ -11,6 +11,7 @@ import { withRuntimeMcp } from './mcp.ts'
 import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { channelDialog, type ChannelPrompt } from './channel-dialog.ts'
+import { answerMessage } from './answers.ts'
 import { channelProgress } from './channel-progress.ts'
 import { decodeImage, rasterType, viewedImage } from './tool-images.ts'
 import { attachmentStore, filePrompt, type Attachment } from './attachments.ts'
@@ -232,10 +233,10 @@ export function apply(ctx: Context, raw: unknown) {
         channel.spaceOwner ? ['account', channel.spaceOwner] : ['chat', id],
       ])).digest('hex')
       if (!store.bindChannelScope(id, memoryScope)) invalid('通讯会话与当前账号不匹配')
-      function launch(message: ChannelMessage) {
+      function launch(message: ChannelMessage, responses?: TurnOptions['responses']) {
         const { project, provider, model, effort, mode } = chat(id)
         const text = !message.text && message.loadImages ? '[图片]' : message.text
-        return start({ chat: id, project, provider, mode, model, effort, text }, { message })
+        return start({ chat: id, project, provider, mode, model, effort, text }, { message, responses })
       }
       const dialog = channelDialog((text, signal) => {
         try { return channel.send(text, signal) } catch (error) { return Promise.reject(error) }
@@ -653,10 +654,15 @@ export function apply(ctx: Context, raw: unknown) {
       throw new HttpError(409, 'EXPIRED', '当前提问或轮次已结束，请检查最新消息')
     }
     const steer = job.steer
+    if (data.answers !== undefined) {
+      if (!data.request || data.text !== undefined || data.images || data.files) invalid('请单独提交提问面板的回答')
+      await steer(answerMessage(job.question?.questions, data.answers))
+      return { ok: true }
+    }
     await attachments.submit(data.files, files => {
       const { text, images } = messageInput(data, files)
       if (images.length && !job.turn.steerImages) invalid('当前轮次不支持补充图片')
-      return steer(text, images, files)
+      return steer({ text, images, files })
     })
     return { ok: true }
   })
@@ -686,7 +692,7 @@ export function apply(ctx: Context, raw: unknown) {
     const blocked = channel?.sendBlocked?.()
     if (direct && blocked) throw new HttpError(409, 'CHANNEL_NOT_READY', blocked)
     const deliver = blocked ? undefined : channel?.send
-    const stored = { text: input.text, images: input.images, files: options.files, to: direct ? entry.channel : undefined,
+    const stored = { text: input.text, responses: options.responses, images: input.images, files: options.files, to: direct ? entry.channel : undefined,
       localOnly: blocked ? true : undefined }
     if (direct) channel?.dialog.update()
     const dialog = deliver && !direct ? channel?.dialog : undefined
@@ -916,6 +922,12 @@ export function apply(ctx: Context, raw: unknown) {
   post('/turns', data => {
     if (data.after !== undefined && store.latestTurn(string(data.chat)) !== string(data.after)) {
       throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查最新提问')
+    }
+    if (data.answers !== undefined) {
+      if (!data.after || data.direct || data.text !== undefined || data.images || data.files) invalid('请单独提交提问面板的回答')
+      const { text, responses } = answerMessage(store.finalQuestions(string(data.after)), data.answers)
+      const { turn } = start({ ...data, text }, { responses })
+      return { chat: turn.chat, turn: turn.id }
     }
     return attachments.submit(data.files, files => {
       const { turn } = start(data, { direct: data.direct === true, files })

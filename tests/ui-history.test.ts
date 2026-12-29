@@ -612,10 +612,11 @@ test('history dialog pages and filters the selected workflow independently of th
   const host = await hostFor(t, { workflowDir })
   const { definitions, runStore } = host.host.ctx
   const revision = definitions.get('history')!.revision
+  const workflowInstanceId = definitions.instanceId('history')!
   for (let i = 0; i < 13; i++) {
     const trigger = i < 2 ? { type: 'manual' } : { type: 'schedule', triggerId: 'daily' }
     runStore.append(i === 0 ? 'old-history-0' : `history-${i}`, [
-      { type: 'run/created', data: { definitionId: 'history', revision, trigger } },
+      { type: 'run/created', data: { definitionId: 'history', workflowInstanceId, revision, trigger } },
       i === 0 ? { type: 'run/failed', data: { error: { message: 'old failure' } } }
         : { type: 'run/completed', data: { output: 'sample output' } },
     ])
@@ -3267,7 +3268,8 @@ test('interruption badges and the tray reach older runs across workflows without
   ctx.definitions.setDisplayTitle('beta', '每日简报')
   for (let i = 0; i < 6; i++) {
     ctx.runStore.append('recent-' + i, [
-      { type: 'run/created', data: { definitionId: 'beta', revision: ctx.definitions.get('beta')!.revision } },
+      { type: 'run/created', data: { definitionId: 'beta', workflowInstanceId: ctx.definitions.instanceId('beta')!,
+        revision: ctx.definitions.get('beta')!.revision } },
       { type: 'run/completed', data: { output: 'ok' } },
     ])
   }

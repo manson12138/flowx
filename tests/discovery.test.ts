@@ -279,6 +279,13 @@ test('workflow save and run validates first, asks twice and returns the actual r
   const view = await ctx.workflows.get(created.run.runId)
   assert.equal(view?.revision, created.revision)
   assert.deepEqual(view?.input, args.run.input)
+  const overview = await d.call('run.inspect', { runId: created.run.runId })
+  assert.equal(overview.steps.total, view?.callCount)
+  assert.equal(overview.steps.items[0].type, 'step/completed')
+  const trace = await d.call('run.inspect', { runId: created.run.runId, callIndex: 1 })
+  assert.deepEqual(trace.events.items.map((item: { type: string }) => item.type), ['step/started', 'step/completed'])
+  assert.deepEqual(trace.events.items[0].input, { durationMs: 1 })
+  assert.deepEqual(trace.events.items[1].output, created.run.output)
   graph.nodes[0].config.durationMs = 2
   await d.call('workflow.update', { ...args, revision: 'stale' }, false)
   const updated = await d.call('workflow.update', { ...args, revision: created.revision })

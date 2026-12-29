@@ -1,5 +1,4 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { apiRequest } from '@flowx/client-modules/ui'
 
 const css = `
 .fx-market-card {
@@ -84,7 +83,7 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
     const repo = market?.repository
     // Share the marketplace view's revision cache. Chat history contains no image URLs.
     useEffect(() => {
-      if (market?.revision && !lifetime.aborted) cachedCatalog(market, apiRequest)
+      if (market?.revision && !lifetime.aborted) cachedCatalog(market)
     }, [market])
     const catalog = catalogs.get(repositoryId)?.result
     const listing = catalog && catalog.revision === market?.revision
@@ -116,7 +115,7 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
       setPhase('预览中')
       changed()
       try {
-        const preview = await post(apiRequest, signal, market, 'preview', { name, updateFrom })
+        const preview = await post(signal, market, 'preview', { name, updateFrom })
         if (signal.aborted) return
         const reviewed = { repository: repo, revision: preview.revision, source: preview.source }
         if (preview.plugin.name !== name || !preview.revision || preview.currentVersion !== updateFrom) {
@@ -125,7 +124,7 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
         setPhase('待批准')
         if (!await approve(owner.current, origin(reviewed), [preview]) || signal.aborted) return
         setPhase(action + '中')
-        const result = await post(apiRequest, signal, reviewed, updateFrom ? 'update' : 'install',
+        const result = await post(signal, reviewed, updateFrom ? 'update' : 'install',
           { name, updateFrom, fingerprint: preview.fingerprint })
         if (signal.aborted) return
         setDone(!result.plugin.enabled ? '已安装，插件未启用' : result.restartRequired ? '重启 Flowx 后生效' : '')

@@ -10,7 +10,6 @@ export const css = `
 .fx-transfer-note,.fx-transfer small { font-size:12px; color:var(--fx-muted) }
 .fx-transfer .fx-transfer-warning { color:var(--fx-amber) }
 .fx-transfer .fx-transfer-ok { color:var(--fx-green) }
-.fx-transfer .fx-transfer-error { color:var(--fx-red) }
 .fx-transfer-banner { background:var(--fx-amber-bg); padding:10px 20px; line-height:1.6 }
 .fx-transfer-main { display:grid; grid-template-columns:minmax(190px,29%) minmax(0,1fr); min-height:0; flex:1 }
 .fx-transfer-list { padding:10px; border-right:1px solid var(--fx-border); background:var(--fx-panel-2) }

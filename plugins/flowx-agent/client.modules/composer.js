@@ -1,16 +1,10 @@
 import { createElement as h, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { fileBase64 } from '@flowx/client-modules/ui'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { button, icon, Menu, PreviewContext } from './ui.js'
 import { ModelPicker, ModePicker } from './pickers.js'
 import { FileCard } from './files.js'
-
-const readImage = file => new Promise((resolve, reject) => {
-  const reader = new window.FileReader()
-  reader.onload = () => resolve(reader.result)
-  reader.onerror = () => reject(new Error('无法读取附件'))
-  reader.readAsDataURL(file)
-})
 
 function ImageAttachments({ images, remove }) {
   const Preview = useContext(PreviewContext)
@@ -46,20 +40,15 @@ function useFileDrop(main, attach) {
       event.preventDefault()
       add(event)
     }
-    area.addEventListener('dragenter', over)
-    area.addEventListener('dragover', over)
-    area.addEventListener('dragleave', leave)
-    area.addEventListener('drop', drop)
-    window.addEventListener('dragend', clear)
-    window.addEventListener('blur', clear)
-    return () => {
-      area.removeEventListener('dragenter', over)
-      area.removeEventListener('dragover', over)
-      area.removeEventListener('dragleave', leave)
-      area.removeEventListener('drop', drop)
-      window.removeEventListener('dragend', clear)
-      window.removeEventListener('blur', clear)
-    }
+    const controller = new window.AbortController()
+    const { signal } = controller
+    area.addEventListener('dragenter', over, { signal })
+    area.addEventListener('dragover', over, { signal })
+    area.addEventListener('dragleave', leave, { signal })
+    area.addEventListener('drop', drop, { signal })
+    window.addEventListener('dragend', clear, { signal })
+    window.addEventListener('blur', clear, { signal })
+    return () => controller.abort()
   }, [main])
   return dragging && createPortal(h('div', { className: 'ag-drop' }, h('span', null, '松开即可添加')), main.current)
 }
@@ -138,7 +127,7 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         const { file } = ref
         if (/^image\/(png|gif|webp|jpeg)$/.test(file?.type)) {
           if (file.size > 8 * 1024 * 1024) throw new Error('单张图片最大 8 MiB')
-          added.push(await readImage(file))
+          added.push('data:' + file.type + ';base64,' + await fileBase64(file))
         } else documents.push(ref)
       }
       if (target !== input.current) return

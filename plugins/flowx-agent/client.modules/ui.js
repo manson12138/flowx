@@ -124,17 +124,14 @@ export function ActionMenu({ target, label, dismiss, children }) {
       else if (!node.contains(e.target)) dismiss(null)
     }
     const close = () => dismiss(null)
-    document.addEventListener('pointerdown', outside, true)
+    const controller = new window.AbortController()
+    const { signal } = controller
+    document.addEventListener('pointerdown', outside, { capture: true, signal })
     const feed = trigger.closest('.ag-messages')
-    feed?.addEventListener('scroll', close)
-    window.addEventListener('blur', close)
-    window.addEventListener('resize', close)
-    return () => {
-      document.removeEventListener('pointerdown', outside, true)
-      feed?.removeEventListener('scroll', close)
-      window.removeEventListener('blur', close)
-      window.removeEventListener('resize', close)
-    }
+    feed?.addEventListener('scroll', close, { signal })
+    window.addEventListener('blur', close, { signal })
+    window.addEventListener('resize', close, { signal })
+    return () => controller.abort()
   }, [target, dismiss])
   return h('div', { className: 'ag-popup ag-chat-menu', role: 'menu', tabIndex: -1, 'aria-label': label, ref,
     onBlur(e) { if (!e.currentTarget.contains(e.relatedTarget)) dismiss(null) },

@@ -1,4 +1,4 @@
-import { pluginUploadLimit } from '@flowx/client-modules/ui'
+import { apiRequest, h, pluginUpload } from '@flowx/client-modules/ui'
 import { reviewPanel } from './reviews.js'
 import { deviceCodeModal } from '@flowx/client-modules/modal'
 
@@ -10,7 +10,7 @@ const labels = {
 const sources = { dev: '开发目录', external: '外部目录', installed: '安装副本' }
 const end = ['merged', 'published', 'delisted', 'closed']
 
-function platformPicker(h, initial = []) {
+function platformPicker(initial = []) {
   const inputs = []
   const groups = Object.entries({ macos: 'macOS', windows: 'Windows', linux: 'Linux' }).map(([os, title]) => {
     const group = []
@@ -37,7 +37,7 @@ function platformPicker(h, initial = []) {
   }
 }
 
-export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer, readFileBase64, desktop, showMarket }) {
+export function submissionPanel({ signal, owner, scrollContainer, desktop, showMarket }) {
   const button = (text, onClick, primary = false) => h('button', {
     class: 'fx-btn' + (primary ? ' fx-btn-primary' : ''), type: 'button', text, onClick,
   })
@@ -198,16 +198,13 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
       const source = picker.value
       const input = { source }
       if (source === 'folder') {
-        input.files = []
-        let size = 0
+        const upload = pluginUpload()
         for (const file of folder.files) {
           const path = file.webkitRelativePath.split('/').slice(1).join('/')
           if (/(^|\/)(\.git|node_modules|data|logs?|cache|coverage)(\/|$)/i.test(path)) continue
-          if ((size += file.size) > pluginUploadLimit.bytes || input.files.length >= pluginUploadLimit.files) {
-            throw new Error(pluginUploadLimit.label)
-          }
-          input.files.push({ path, contentBase64: await readFileBase64(file) })
+          await upload.add(path, file)
         }
+        input.files = upload.files
         if (!input.files.length) throw new Error('请先选择插件文件夹')
       }
       const result = await post('inspect', input)
@@ -281,7 +278,7 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
     const title = field('展示名称', saved?.title ?? info.title)
     const description = field('简介', saved?.description ?? info.description, true)
     const types = field('分类', (saved?.types || info.types).join('、'))
-    const platforms = platformPicker(h, saved?.platforms ?? info.platforms)
+    const platforms = platformPicker(saved?.platforms ?? info.platforms)
     const notes = field('更新说明', end.includes(row?.status) ? '' : saved?.notes || '', true)
     const image = h('select', { class: 'fx-plugin-input', 'aria-label': '图标' },
       h('option', { value: '', text: '默认图标' }), icons.map(value => h('option', { value, text: value })))
@@ -392,7 +389,7 @@ export function submissionPanel({ h, apiRequest, signal, owner, scrollContainer,
     close()
     editor = undefined
     reviews = new AbortController()
-    const view = reviewPanel({ h, apiRequest, signal: reviews.signal, button, link, actions, run, scrollContainer, onCount, onDecision })
+    const view = reviewPanel({ signal: reviews.signal, button, link, actions, run, scrollContainer, onCount, onDecision })
     page('reviews', view.node)
     run(() => view.list(), '正在读取待审核 PR…')
   }

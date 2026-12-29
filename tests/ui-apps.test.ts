@@ -453,6 +453,33 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   assert.equal(document.querySelector('dialog[open]'), null)
 })
 
+test('losing the OAuth poll releases the ticket and allows a clean retry', async t => {
+  const start = appsClient(t)
+  const polls: unknown[] = []
+  let attempt = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/connect')) return Response.json({ ticket: ++attempt + '' })
+    if (url.endsWith('/authorization')) {
+      const request = JSON.parse(String(init.body))
+      polls.push(request)
+      if (!request.cancel && attempt === 1) throw Error('connection lost')
+      return Response.json({ status: request.cancel ? 'cancelled' : 'connected' })
+    }
+    return Response.json([{ id: 'jira', name: 'Jira', category: '项目管理', view: 'projects', oauth: true,
+      status: attempt === 2 ? 'connected' : 'disconnected' }])
+  })
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
+  await flush()
+  find('.fx-apps-connect').click()
+  await flush()
+  assert.deepEqual(polls, [{ ticket: '1', cancel: false }, { ticket: '1', cancel: true }])
+  assert.equal(document.querySelector('dialog[open]'), null)
+  find('.fx-apps-connect').click()
+  await flush()
+  assert.deepEqual(polls.slice(2), [{ ticket: '2', cancel: false }])
+  assert.equal(find('.fx-apps-account[aria-current]').textContent, 'Jira')
+})
+
 test('Desktop Apps opens OAuth in the default browser immediately and updates in place', async t => {
   const start = appsClient(t)
   Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: { page: 'apps' } })

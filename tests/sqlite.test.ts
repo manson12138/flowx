@@ -5,6 +5,7 @@ import {
   openFlowxDatabase,
   withTransaction,
 } from '../packages/sqlite/src/index.ts'
+import { SqliteRunStore } from '../packages/run-store-sqlite/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
 test('sqlite shares a connection per data directory and preserves current data across restart', t => {
@@ -42,4 +43,20 @@ test('sqlite: withTransaction commits on success and rolls back on error', (t) =
   )
   const rows = db.prepare('SELECT value FROM t ORDER BY rowid').all() as Array<{ value: string }>
   assert.deepEqual(rows.map((row) => row.value), ['one', 'two', 'three'])
+})
+
+test('a failed journal batch leaves no partial run when its caller catches the error inside a transaction', t => {
+  const dir = makeTempDir('sqlite-batch-')
+  const db = openFlowxDatabase(dir)
+  t.after(() => closeFlowxDatabase(dir))
+  const store = new SqliteRunStore(db)
+  const start = { type: 'run/created', data: {} }
+  withTransaction(db, () => {
+    store.append('other', [start])
+    assert.throws(() => store.append('run', [start, { type: 'step/started', data: { input: 1n } }]), /BigInt/)
+    assert.deepEqual(store.read('run'), [])
+    store.append('run', [start, { type: 'run/completed', data: {} }])
+  })
+  assert.deepEqual(store.listRunIds(), ['other', 'run'])
+  assert.deepEqual(store.read('run').map(event => event.seq), [1, 2])
 })

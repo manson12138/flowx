@@ -2,19 +2,14 @@ import type { GraphRunTarget, SerializedError } from '@flowx/sdk'
 import type { NodesService } from './nodes.ts'
 import type { JournalEvent, RunStatus, RunView, WaitView } from './types.ts'
 
-export interface StepInfo {
-  callIndex: number
-  latest: JournalEvent
-  history: JournalEvent[]
-}
-
 export interface RunFold extends RunView {
   guardCommands?: boolean
   workflowTitle?: string
-  events: readonly JournalEvent[]
+  tail?: JournalEvent
   upstream?: Record<string, unknown>
   cancellationReason?: string
-  calls: Map<number, StepInfo>
+  calls: Map<number, JournalEvent>
+  contextCalls: Set<number>
   waits: Map<string, WaitView>
 }
 
@@ -45,7 +40,9 @@ function openWait({ data, ts }: JournalEvent, runId: string): WaitView {
 
 /** Index steps and waits in journal order. The first terminal event always wins. */
 export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold {
-  const calls = new Map<number, StepInfo>()
+  // Replay needs the last outcome and the original input mode, not every attempt.
+  const calls = new Map<number, JournalEvent>()
+  const contextCalls = new Set<number>()
   const waits = new Map<string, WaitView>()
   let created: JournalEvent | undefined
   let terminalEvent: JournalEvent | undefined
@@ -61,14 +58,8 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
       if (isTerminalStatus(statusFromTail(type))) terminalEvent ??= event
     }
     if (type.startsWith('step/') && typeof data.callIndex === 'number') {
-      const callIndex = data.callIndex
-      const call = calls.get(callIndex)
-      if (call) {
-        call.latest = event
-        call.history.push(event)
-      } else {
-        calls.set(callIndex, { callIndex, latest: event, history: [event] })
-      }
+      calls.set(data.callIndex, event)
+      if (data.graphContext === true) contextCalls.add(data.callIndex)
     }
     if (type === 'step/waiting') {
       const wait = openWait(event, runId)
@@ -86,7 +77,7 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
   const status = statusFromTail(tail?.type)
   const start = created?.data
   const fold: RunFold = {
-    runId, events, status, calls, waits, callCount: calls.size,
+    runId, tail, status, calls, contextCalls, waits, callCount: calls.size,
     definitionId: typeof start?.definitionId === 'string' ? start.definitionId : '',
     revision: typeof start?.revision === 'string' ? start.revision : '',
     input: start?.input, createdAt: created?.ts, updatedAt: events.at(-1)?.ts,
@@ -112,16 +103,16 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
 
 export function interruptedStep(fold: RunFold) {
   if (fold.status !== 'interrupted') return
-  const tail = fold.events.at(-1)!
+  const tail = fold.tail!
   const index = tail.data.callIndex
   if (typeof index !== 'number') return
-  const started = fold.calls.get(index)?.latest
+  const started = fold.calls.get(index)
   if (started?.type !== 'step/started' || typeof started.data.attempt !== 'number') return
   return { callIndex: index, attempt: started.data.attempt, started: started.data, seq: tail.seq }
 }
 
 export function toRunView(fold: RunFold, nodes?: NodesService): RunView {
-  const { events, calls, waits, upstream, workflowTitle, cancellationReason, guardCommands, ...view } = fold
+  const { tail, calls, contextCalls, waits, upstream, workflowTitle, cancellationReason, guardCommands, ...view } = fold
   const step = interruptedStep(fold)
   if (nodes && step) {
     const { callIndex, attempt, started } = step

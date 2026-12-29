@@ -117,3 +117,13 @@ test('export refuses linked files and upload rejects malformed base64', async t 
   assert.equal(res.status, 400)
   assert.match((await res.json()).error.message, /Base64/)
 })
+
+test('upload rejects conflicting file and directory names before staging', async t => {
+  const host = await hostFor(t)
+  for (const paths of [['assets/icon', 'assets'], ['assets', 'assets/icon']]) {
+    const files = ['plugin.json', ...paths].map(path => ({ path, contentBase64: 'e30=' }))
+    const result = await host.url('/api/plugins/preview/local', { method: 'POST', body: { files } })
+    assert.equal(result.status, 400)
+    assert.equal((await result.json()).error.code, 'BAD_REQUEST')
+  }
+})

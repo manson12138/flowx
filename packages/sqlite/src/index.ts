@@ -51,17 +51,18 @@ export function closeFlowxDatabase(dataDir: string): void {
   db.close()
 }
 
-/** Run `fn` in a write transaction.  Re-entrant calls reuse the open txn. */
+// Re-entrant writes share the outer commit. A caught error must undo the
+// entire inner operation. SQLite resolves the name to the innermost savepoint.
 export function withTransaction<T>(db: FlowxDatabase, fn: () => T): T {
-  if (db.isTransaction) return fn()
-  db.exec('BEGIN IMMEDIATE')
+  const nested = db.isTransaction
+  db.exec(nested ? 'SAVEPOINT flowx_write' : 'BEGIN IMMEDIATE')
   try {
     const result = fn()
-    db.exec('COMMIT')
+    db.exec(nested ? 'RELEASE flowx_write' : 'COMMIT')
     return result
   } catch (error) {
     try {
-      db.exec('ROLLBACK')
+      db.exec(nested ? 'ROLLBACK TO flowx_write; RELEASE flowx_write' : 'ROLLBACK')
     } catch {
       // the original error is more useful
     }

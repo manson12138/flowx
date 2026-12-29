@@ -79,12 +79,15 @@ export function createWorkbench(ctx) {
     if (!open) return showToast(app, '请启用 Agent 插件', 'error')
     open({ runId, callIndex, attempt }).catch(error => showToast(app, error.message, 'error'))
   }
-  const listeners = []
+  const listeners = new window.AbortController()
 
   function listen(target, type, handler, options) {
-    const listener = (event) => handler(app, event)
-    target.addEventListener(type, listener, options)
-    listeners.push(() => target.removeEventListener(type, listener))
+    target.addEventListener(type, event => handler(app, event), { ...options, signal: listeners.signal })
+  }
+
+  function reloadNodes() {
+    app.retryNodes = false
+    return refreshNodes(app).catch(() => { app.retryNodes = true })
   }
 
   app.importFiles = async entries => {
@@ -95,7 +98,7 @@ export function createWorkbench(ctx) {
     app.importing = null
     if (items.some(item => item.installed)) {
       ctx.emit?.('plugins/installed')
-      if (app.rootEl) await refreshNodes(app).catch(() => { app.retryNodes = true })
+      if (app.rootEl) await reloadNodes()
     }
     const imports = items.flatMap(item => item.saved ? [item.saved] : [])
     if (!imports.length) return
@@ -151,8 +154,7 @@ export function createWorkbench(ctx) {
     // A plugin change may have updated card heights while the canvas was detached.
     window.clearTimeout(app.runRefreshTimer)
     app.runRefreshTimer = null
-    app.retryNodes = false
-    void refreshNodes(app).catch(() => { app.retryNodes = true })
+    void reloadNodes()
     if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
     else void refreshRuns(app, { silent: true })
   }
@@ -239,15 +241,10 @@ export function createWorkbench(ctx) {
     listen(window, 'blur', cancelGesture)
     app.ready = loadAll(app)
     if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
-    connectEvents(app, () => {
-      void refreshNodes(app).catch(() => { app.retryNodes = true })
-    })
+    connectEvents(app, reloadNodes)
     function poll() {
       if (!needsRunRefresh(app)) return
-      if (app.retryNodes) {
-        app.retryNodes = false
-        void refreshNodes(app).catch(() => { app.retryNodes = true })
-      }
+      if (app.retryNodes) void reloadNodes()
       void refreshRuns(app, { silent: true })
     }
     listen(document, 'visibilitychange', () => {
@@ -261,7 +258,7 @@ export function createWorkbench(ctx) {
     app.importing?.abort()
     app.importing = null
     flushDrafts(app)
-    for (const remove of listeners.splice(0)) remove()
+    listeners.abort()
     window.clearTimeout(app.pendingInsert)
     window.clearInterval(app.pollTimer)
     window.clearTimeout(app.runRefreshTimer)

@@ -115,23 +115,54 @@ export function copyModal(owner, text, title = '复制内容') {
   return confirmModal(owner, { title, message: '无法写入剪贴板，请手动复制下方内容。', input })
 }
 
+function appRequest({ id }, action, body, signal) {
+  return apiRequest('/apps/' + id + '/' + action, {
+    method: 'POST', headers: { 'x-flowx-apps': '1' }, body, signal,
+  })
+}
+
+// An abandoned ticket can still complete a binding. Cancel it even if polling failed.
+export async function pollAuthorization(app, ticket, signal) {
+  const check = cancel => appRequest(app, 'authorization', { ticket, cancel }, cancel ? undefined : signal)
+  let timer, wake
+  function stop() {
+    clearTimeout(timer)
+    wake?.()
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    while (!signal.aborted) {
+      const result = await check(false)
+      if (result.status !== 'pending') return result
+      if (!signal.aborted) await new Promise(resolve => {
+        wake = resolve
+        timer = setTimeout(resolve, 1000)
+      })
+    }
+  } catch (error) {
+    if (!signal.aborted) {
+      check(true).catch(() => {})
+      throw error
+    }
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+  return check(true)
+}
+
 // Reserve the tab in the click handler, before the device-code request can
 // consume the browser's user activation. Desktop launches via the local host.
-export async function deviceCodeModal({ id, name, nativeHint }, desktop, signal) {
+export async function deviceCodeModal(app, desktop, signal) {
+  const { name, nativeHint } = app
   signal.throwIfAborted()
   const tab = desktop || nativeHint ? null : window.open('about:blank', '_blank')
   if (tab) tab.opener = null
   const connecting = new AbortController()
-  const post = (action, body, signal) => apiRequest('/apps/' + id + '/' + action, {
-    method: 'POST', headers: { 'x-flowx-apps': '1' }, body, signal,
-  })
-  let ticket, navigated = false, cancelled = false, wake
+  let navigated = false, ticket
   const cancel = () => {
-    cancelled = true
     connecting.abort()
     if (!navigated) tab?.close()
     dialog.close()
-    wake?.()
   }
   const title = 'fx-device-' + ++nextId
   const hint = h('p', { id: title + '-hint', role: 'status', text: nativeHint || '正在获取一次性代码…' })
@@ -145,9 +176,9 @@ export async function deviceCodeModal({ id, name, nativeHint }, desktop, signal)
   dialog.showModal()
   signal.addEventListener('abort', cancel, { once: true })
   try {
-    const login = await post('connect', desktop && !nativeHint ? { openBrowser: true } : {}, connecting.signal)
+    const login = await appRequest(app, 'connect', desktop && !nativeHint ? { openBrowser: true } : {}, connecting.signal)
     ticket = login.ticket
-    if (!cancelled && !nativeHint) {
+    if (!connecting.signal.aborted && !nativeHint) {
       if (tab && !tab.closed) {
         tab.location.replace(login.url)
         navigated = true
@@ -171,24 +202,15 @@ export async function deviceCodeModal({ id, name, nativeHint }, desktop, signal)
         }
       }
     }
-    for (;;) {
-      const result = await post('authorization', { ticket, cancel: cancelled })
-      if (result.status !== 'pending') {
-        ticket = undefined
-        return result
-      }
-      if (!cancelled) await new Promise(resolve => {
-        const timer = setTimeout(resolve, 1000)
-        wake = () => { clearTimeout(timer); resolve() }
-      })
-    }
+    ticket = undefined
+    return await pollAuthorization(app, login.ticket, connecting.signal)
   } catch (error) {
-    if (cancelled) return { status: 'cancelled' }
+    if (connecting.signal.aborted) return { status: 'cancelled' }
     throw error
   } finally {
     signal.removeEventListener('abort', cancel)
-    if (ticket) post('authorization', { ticket, cancel: true }).catch(() => {})
-    if (!cancelled && !navigated) tab?.close()
+    if (ticket) appRequest(app, 'authorization', { ticket, cancel: true }).catch(() => {})
+    if (!connecting.signal.aborted && !navigated) tab?.close()
     if (dialog.open) dialog.close()
     dialog.remove()
   }

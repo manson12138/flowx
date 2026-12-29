@@ -1,5 +1,29 @@
 export const pluginUploadLimit = { bytes: 32 * 1024 * 1024, files: 4000, label: '单个插件限 4000 个文件、32 MiB' }
 
+export async function fileBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (bytes.toBase64) return bytes.toBase64()
+  // Older WebKit limits argument counts. Complete triples avoid padding between chunks.
+  const chunk = 3 * 8192
+  let encoded = ''
+  for (let i = 0; i < bytes.length; i += chunk) {
+    encoded += btoa(String.fromCharCode(...bytes.subarray(i, i + chunk)))
+  }
+  return encoded
+}
+
+// All three folder entry points enforce the same budget before reading each file.
+export function pluginUpload(hint = '') {
+  const files = []
+  let size = 0
+  async function add(path, file) {
+    size += file.size
+    if (size > pluginUploadLimit.bytes || files.length >= pluginUploadLimit.files) throw new Error(pluginUploadLimit.label + hint)
+    files.push({ path, contentBase64: await fileBase64(file) })
+  }
+  return { files, add }
+}
+
 const SVG_TAGS = new Set(['svg', 'path', 'defs', 'linearGradient', 'stop'])
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

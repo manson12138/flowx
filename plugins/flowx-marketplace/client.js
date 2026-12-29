@@ -1,3 +1,4 @@
+import { apiRequest, h } from '@flowx/client-modules/ui'
 import { submissionPanel } from './client.modules/submissions.js'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { recommendations } from './client.modules/banner.js'
@@ -7,7 +8,7 @@ import { registerCards } from './client.modules/card.js'
 
 const base = '/marketplace/repositories'
 
-function marketRequest(apiRequest, signal, market, action, data) {
+function marketRequest(signal, market, action, data) {
   return apiRequest(base + '/' + market.repository.id + '/' + action, {
     method: 'POST', signal, body: { revision: market.revision, ...data },
   })
@@ -40,7 +41,7 @@ export function apply(ctx) {
   }
 
   // Requests belong to the plugin, so remounting a view can reuse a pending read.
-  function cachedCatalog({ repository: { id }, revision, imageCount }, apiRequest) {
+  function cachedCatalog({ repository: { id }, revision, imageCount }) {
     if (!revision) return
     const previous = catalogs.get(id)
     if (previous?.revision === revision && previous.imageCount === imageCount) return previous
@@ -91,7 +92,7 @@ export function apply(ctx) {
     }
   })
   ctx.provide('pluginMarketplace', ({
-    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer, readFileBase64, page,
+    icon, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer, page,
   }) => {
     let catalog
     let featured = []
@@ -99,8 +100,8 @@ export function apply(ctx) {
     let busy = false
     let type = ''
     let exactName
-    const grid = marketGrid(h, icon, scrollContainer, signal)
-    const banner = recommendations(h, grid.logo, searchRecommendation, signal)
+    const grid = marketGrid(icon, scrollContainer, signal)
+    const banner = recommendations(grid.logo, searchRecommendation, signal)
     const { list } = grid
     const pending = new Map()
     const messages = new Map()
@@ -191,7 +192,7 @@ export function apply(ctx) {
       return items.filter(item => !pending.has(item.name))
     }
 
-    const posting = submissionPanel({ h, apiRequest, signal, scrollContainer, readFileBase64, owner: page, desktop: ctx.get('desktop'),
+    const posting = submissionPanel({ signal, scrollContainer, owner: page, desktop: ctx.get('desktop'),
       showMarket(name) {
         selected = 'flowx'
         switchList(false)
@@ -385,7 +386,7 @@ export function apply(ctx) {
         const repos = new Set(summary.plugins.map(item => item.repository.id))
         for (const item of summary.catalogs) {
           if (!repos.has(item.repository.id)) continue
-          const result = cachedCatalog(item, apiRequest)?.result
+          const result = cachedCatalog(item)?.result
           if (result?.revision !== item.revision) continue
           for (const plugin of result.plugins) {
             updateListings.set(item.repository.id + '/' + plugin.name, plugin)
@@ -404,7 +405,7 @@ export function apply(ctx) {
       remove.hidden = !selected || selected === 'flowx'
       refresh.disabled = !!current?.checking
       refresh.setAttribute('aria-busy', String(!!current?.checking))
-      const entry = current && cachedCatalog(current, apiRequest)
+      const entry = current && cachedCatalog(current)
       catalog = entry?.result
       featured = catalog?.plugins.filter(item => item.banner && !item.platformError).slice(0, 3) || []
       if (catalog && catalog.revision === current.revision) {
@@ -491,7 +492,7 @@ export function apply(ctx) {
       }
       const first = groups.values().next().value
       const failures = []
-      const post = (market, action, data) => marketRequest(apiRequest, signal, market, action, data)
+      const post = (market, action, data) => marketRequest(signal, market, action, data)
       function failed(group, choices, error) {
         failures.push(choices.map(item => item.name).join('、') + '：' + error.message)
         for (const { name } of choices) {

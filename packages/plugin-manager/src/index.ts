@@ -3,18 +3,16 @@ import { isDeepStrictEqual, promisify } from 'node:util'
 import {
   cpSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { objectBody, HttpError, HttpResult } from '@flowx/server'
 import { exportDirectory, saveJsonExport } from '@flowx/server/export'
@@ -23,11 +21,12 @@ import {
   validatePluginDirectory, writePluginState, type HotPlugins,
 } from '@flowx/host'
 import { fingerprint, registrations } from './preview.ts'
-import { MAX_UPLOAD_BODY_BYTES, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, packPlugin } from './transfer.ts'
+import { MAX_UPLOAD_BODY_BYTES, packPlugin, parseUploadedFiles, stageFile } from './transfer.ts'
 import { isNewer } from './version.ts'
 import { pauseDisabledWorkflows, stopPlan, stopWorkflows } from './workflows.ts'
 
-export { isNewer, registrations, parseUploadedFiles, MAX_UPLOAD_BODY_BYTES, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES }
+export { isNewer, registrations }
+export { parseUploadedFiles, pluginFiles, stageFile, MAX_UPLOAD_BODY_BYTES, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES } from './transfer.ts'
 export { validVersion } from './version.ts'
 const execFileAsync = promisify(execFile)
 
@@ -109,30 +108,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function isInside(root: string, candidate: string): boolean {
-  const rel = relative(resolve(root), resolve(candidate))
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
-
 function expandHome(value: string): string {
   if (value === '~') return homedir()
   if (value.startsWith('~/')) return join(homedir(), value.slice(2))
   return value
-}
-
-function safeRelativePath(raw: unknown): string {
-  if (typeof raw !== 'string') {
-    throw new HttpError(400, 'BAD_REQUEST', 'uploaded file path must be a string')
-  }
-  const normalized = raw.replaceAll('\\', '/').replace(/^(\.\/)+/, '')
-  if (!normalized || /^[A-Za-z]:/.test(normalized) || normalized.startsWith('/') || normalized.includes('\0')) {
-    throw new HttpError(400, 'BAD_REQUEST', `invalid uploaded file path "${raw}"`)
-  }
-  const parts = normalized.split('/')
-  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
-    throw new HttpError(400, 'BAD_REQUEST', `invalid uploaded file path "${raw}"`)
-  }
-  return parts.join('/')
 }
 
 function validateStagedPlugin(dir: string): PluginManifest {
@@ -160,26 +139,11 @@ function locatePluginDirectory(root: string): string {
   }
   if (existsSync(join(absolute, 'plugin.json'))) return absolute
   const children = readdirSync(absolute, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isDirectory() &&
-        !entry.name.startsWith('.') &&
-        existsSync(join(absolute, entry.name, 'plugin.json')),
-    )
-    .map((entry) => join(absolute, entry.name))
-  if (children.length === 1) return children[0]!
-  if (children.length === 0) {
-    throw new HttpError(
-      400,
-      'INVALID_PLUGIN',
-      `folder "${root}" has no plugin.json (at its root or in a single child folder)`,
-    )
-  }
-  throw new HttpError(
-    400,
-    'INVALID_PLUGIN',
-    `folder "${root}" contains multiple plugins; select one plugin folder`,
-  )
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && existsSync(join(absolute, entry.name, 'plugin.json')))
+  if (children.length === 1) return join(absolute, children[0].name)
+  const detail = children.length ? 'contains multiple plugins; select one plugin folder'
+    : 'has no plugin.json (at its root or in a single child folder)'
+  throw new HttpError(400, 'INVALID_PLUGIN', `folder "${root}" ${detail}`)
 }
 
 function copyRepositoryPlugin(source: string, destination: string): void {
@@ -198,50 +162,27 @@ function copyPluginDir(source: string, destination: string): void {
   })
 }
 
-function parseUploadedFiles(raw: unknown): Array<{ path: string; data: Buffer }> {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new HttpError(400, 'BAD_REQUEST', 'files must be a non-empty array')
+async function stageGit(data: Record<string, unknown>, stagingRoot: string, stagedDir: string, signal: AbortSignal) {
+  const url = validateGitUrl(data.url)
+  const ref = typeof data.ref === 'string' && data.ref.trim().length > 0 ? data.ref.trim() : undefined
+  if (ref !== undefined && /[\0\r\n]/.test(ref)) {
+    throw new HttpError(400, 'BAD_REQUEST', 'invalid git ref')
   }
-  if (raw.length > MAX_UPLOAD_FILES) {
-    throw new HttpError(400, 'BAD_REQUEST', `too many files (limit ${MAX_UPLOAD_FILES})`)
+  const cloneDir = join(stagingRoot, 'repo')
+  try {
+    await execFileAsync(
+      'git',
+      ['clone', '--depth', '1', ...(ref === undefined ? [] : ['--branch', ref]), url, cloneDir],
+      { signal, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+    )
+  } catch (error) {
+    const detail =
+      error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string'
+        ? error.stderr.trim()
+        : errorMessage(error)
+    throw new HttpError(400, 'PLUGIN_GIT_CLONE_FAILED', detail || 'git clone failed')
   }
-  const seen = new Set<string>()
-  let totalBytes = 0
-  const files: Array<{ path: string; data: Buffer }> = []
-  for (const item of raw) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new HttpError(400, 'BAD_REQUEST', 'each uploaded file must be an object')
-    }
-    const record = item as Record<string, unknown>
-    const path = safeRelativePath(record.path)
-    if (seen.has(path)) {
-      throw new HttpError(400, 'BAD_REQUEST', `duplicate uploaded file path "${path}"`)
-    }
-    seen.add(path)
-    if (typeof record.contentBase64 !== 'string') {
-      throw new HttpError(400, 'BAD_REQUEST', `uploaded file "${path}" needs contentBase64`)
-    }
-    const data = Buffer.from(record.contentBase64, 'base64')
-    if (data.toString('base64') !== record.contentBase64) {
-      throw new HttpError(400, 'BAD_REQUEST', '无效的 Base64 文件内容：' + path)
-    }
-    totalBytes += data.length
-    if (totalBytes > MAX_UPLOAD_BYTES) {
-      throw new HttpError(413, 'PAYLOAD_TOO_LARGE', 'plugin upload is too large')
-    }
-    files.push({ path, data })
-  }
-  // A browser folder picker includes the selected folder name in every path.
-  // Strip single top-level folders until plugin.json is at the root.
-  let current = files
-  for (let depth = 0; depth < 6 && !current.some((file) => file.path === 'plugin.json'); depth += 1) {
-    const tops = new Set(current.map((file) => file.path.split('/')[0]))
-    if (tops.size !== 1) break
-    current = current
-      .map((file) => ({ ...file, path: file.path.split('/').slice(1).join('/') }))
-      .filter((file) => file.path.length > 0)
-  }
-  return current
+  copyRepositoryPlugin(locatePluginDirectory(cloneDir), stagedDir)
 }
 
 function validateGitUrl(raw: unknown): string {
@@ -553,12 +494,12 @@ class PluginManager {
     }
   }
 
-  private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal?: AbortSignal): Promise<InstallResult>
+  private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal: AbortSignal): Promise<InstallResult>
   private finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal: AbortSignal, review: Review): Promise<InstallResult | Preview>
   private async finalizeStagedPlugin(
-    stagingRoot: string, stagedDir: string, signal?: AbortSignal, review: Review = {},
+    stagingRoot: string, stagedDir: string, signal: AbortSignal, review: Review = {},
   ): Promise<InstallResult | Preview> {
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     const manifest = validateStagedPlugin(stagedDir)
     if (
       [...this.system, ...this.externalManifests()].some(
@@ -572,7 +513,7 @@ class PluginManager {
       )
     }
     const target = join(this.installedDir, manifest.name)
-    if (!isInside(this.installedDir, target) || dirname(target) !== this.installedDir) {
+    if (dirname(target) !== this.installedDir) {
       throw new HttpError(400, 'INVALID_PLUGIN', `invalid plugin name "${manifest.name}"`)
     }
     const info = this.describe(manifest, 'installed')
@@ -592,7 +533,7 @@ class PluginManager {
     }
     if (review.preview || review.fingerprint !== undefined) {
       const digest = await fingerprint(stagedDir, currentVersion, info.enabled, signal)
-      signal?.throwIfAborted()
+      signal.throwIfAborted()
       if (review.preview) return {
         plugin: { ...info, dir: target, updatedAt: undefined }, currentVersion,
         registrations: registrations(manifest), fingerprint: digest,
@@ -664,59 +605,19 @@ class PluginManager {
     })
   }
 
-  async installLocal(body: unknown, signal: AbortSignal, preview: boolean) {
+  async install(source: 'git' | 'local', body: unknown, signal: AbortSignal, preview: boolean) {
     const data = objectBody(body)
-    if (typeof data.path === 'string' && data.path.trim().length > 0) {
-      const source = resolve(expandHome(data.path.trim()))
-      const pluginDir = locatePluginDirectory(source)
-      return this.withStaging(async (stagingRoot, stagedDir) => {
-        copyPluginDir(pluginDir, stagedDir)
-        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal, { preview, fingerprint: data.fingerprint })
-      })
-    }
-    if (Array.isArray(data.files)) {
-      const files = parseUploadedFiles(data.files)
-      return this.withStaging(async (stagingRoot, stagedDir) => {
-        mkdirSync(stagedDir, { recursive: true })
-        for (const file of files) {
-          const target = resolve(stagedDir, file.path)
-          if (!isInside(stagedDir, target)) {
-            throw new HttpError(400, 'BAD_REQUEST', `invalid uploaded file path "${file.path}"`)
-          }
-          mkdirSync(dirname(target), { recursive: true })
-          writeFileSync(target, file.data, { flag: 'wx' })
-        }
-        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal, { preview, fingerprint: data.fingerprint })
-      })
-    }
-    throw new HttpError(400, 'BAD_REQUEST', 'provide a local folder path or a files array')
-  }
-
-  async installGit(body: unknown, signal: AbortSignal, preview: boolean) {
-    const data = objectBody(body)
-    const url = validateGitUrl(data.url)
-    const ref = typeof data.ref === 'string' && data.ref.trim().length > 0 ? data.ref.trim() : undefined
-    if (ref !== undefined && /[\0\r\n]/.test(ref)) {
-      throw new HttpError(400, 'BAD_REQUEST', 'invalid git ref')
-    }
-    return this.withStaging(async (stagingRoot, stagedDir) => {
-      const cloneDir = join(stagingRoot, 'repo')
-      try {
-        await execFileAsync(
-          'git',
-          ['clone', '--depth', '1', ...(ref === undefined ? [] : ['--branch', ref]), url, cloneDir],
-          { signal, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
-        )
-      } catch (error) {
-        const detail =
-          error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string'
-            ? error.stderr.trim()
-            : errorMessage(error)
-        throw new HttpError(400, 'PLUGIN_GIT_CLONE_FAILED', detail || 'git clone failed')
+    return this.withStaging(async (root, staged) => {
+      if (source === 'git') {
+        await stageGit(data, root, staged, signal)
+      } else if (typeof data.path === 'string' && data.path.trim()) {
+        copyPluginDir(locatePluginDirectory(expandHome(data.path.trim())), staged)
+      } else if (Array.isArray(data.files)) {
+        for (const file of parseUploadedFiles(data.files)) stageFile(staged, file)
+      } else {
+        throw new HttpError(400, 'BAD_REQUEST', 'provide a local folder path or a files array')
       }
-      const pluginDir = locatePluginDirectory(cloneDir)
-      copyRepositoryPlugin(pluginDir, stagedDir)
-      return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal, { preview, fingerprint: data.fingerprint })
+      return this.finalizeStagedPlugin(root, staged, signal, { preview, fingerprint: data.fingerprint })
     })
   }
 
@@ -873,11 +774,11 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   ctx.server.route('POST', '/api/plugins/reload', request =>
     change(() => manager.reload(request.body, operation(request.signal))))
   for (const action of ['preview', 'install']) {
-    ctx.server.route('POST', '/api/plugins/' + action + '/local', request =>
-      change(() => manager.installLocal(request.body, operation(request.signal), action === 'preview')),
-      { maxBodyBytes: MAX_UPLOAD_BODY_BYTES })
-    ctx.server.route('POST', '/api/plugins/' + action + '/git', request =>
-      change(() => manager.installGit(request.body, operation(request.signal), action === 'preview')))
+    for (const source of ['local', 'git'] as const) {
+      ctx.server.route('POST', '/api/plugins/' + action + '/' + source, request =>
+        change(() => manager.install(source, request.body, operation(request.signal), action === 'preview')),
+        source === 'local' ? { maxBodyBytes: MAX_UPLOAD_BODY_BYTES } : {})
+    }
   }
 }
 

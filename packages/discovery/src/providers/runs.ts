@@ -24,18 +24,21 @@ export async function run(ctx: Context, action: string, args: Args, approve: App
       input: preview(input), output: preview(output), reason: preview(fold.cancellationReason),
       wait: wait && { ...wait, payload: preview(wait.payload), responseSchema: preview(wait.responseSchema) } }
     if (args.callIndex !== undefined) {
-      const call = fold.calls.get(index(args.callIndex))
-      if (!call) throw new Error('Call not found')
-      const history = call.history.map(({ seq, ts, type, data }) => ({
+      const callIndex = index(args.callIndex)
+      if (!fold.calls.has(callIndex)) throw new Error('Call not found')
+      const history = events.filter(event => event.type.startsWith('step/') && event.data.callIndex === callIndex)
+      const result = page(history, index(args.offset), 3)
+      const items = result.items.map(({ seq, ts, type, data }) => ({
         seq, ts, type, node: data.node, graph: data.graph, attempt: data.attempt, effect: data.effect,
         input: preview(data.input, 4096), output: preview(data.output, 4096), error: preview(data.error, 2048),
       }))
-      return { ...summary, callIndex: call.callIndex, events: page(history, index(args.offset), 3) }
+      return { ...summary, callIndex, events: { ...result, items } }
     }
-    const steps = [...fold.calls.values()].reverse().map(({ callIndex, latest: { type, data, ts } }) => ({
+    const result = page([...fold.calls].reverse(), index(args.offset), 20)
+    const items = result.items.map(([callIndex, { type, data, ts }]) => ({
       callIndex, type, ts, node: data.node, graph: data.graph, attempt: data.attempt, error: preview(data.error, 512),
     }))
-    return { ...summary, steps: page(steps, index(args.offset), 20) }
+    return { ...summary, steps: { ...result, items } }
   }
   const view = await workflows.get(runId)
   if (!view) throw new Error('Run not found')

@@ -1,10 +1,11 @@
+import { apiRequest, h } from '@flowx/client-modules/ui'
 import { confirmModal } from '@flowx/client-modules/modal'
 
 const labels = { APPROVED: '已批准', CHANGES_REQUESTED: '要求修改', COMMENTED: '评论', DISMISSED: '已撤销' }
 const states = { draft: '草稿', self: '本人提交', pending: '待审核', approved: '已批准', changes: '已要求修改' }
 const files = { added: '新增', removed: '删除', modified: '修改', renamed: '重命名' }
 
-export function reviewPanel({ h, apiRequest, signal, actions, button, link, run, onCount, onDecision, scrollContainer }) {
+export function reviewPanel({ signal, actions, button, link, run, onCount, onDecision, scrollContainer }) {
   const queue = h('div', { class: 'fx-post-list' })
   const detail = h('div', { class: 'fx-post-form', hidden: true })
   const refresh = button('刷新 PR', () => run(() => list(page), '正在刷新…'))

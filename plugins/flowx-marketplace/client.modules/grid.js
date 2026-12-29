@@ -1,9 +1,9 @@
-import { officialPluginIcon, renderPluginOwner } from '@flowx/client-modules/ui'
+import { h, officialPluginIcon, renderPluginOwner } from '@flowx/client-modules/ui'
 
 export const typesOf = item => item.types?.length ? item.types : ['其他']
 const versionLabel = version => version.startsWith('v') ? version : 'v' + version
 
-export function marketGrid(h, icon, scrollContainer, signal) {
+export function marketGrid(icon, scrollContainer, signal) {
   const list = h('div', { class: 'fx-market-list' })
   const tiles = new Map()
   let open

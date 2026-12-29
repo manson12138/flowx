@@ -1,6 +1,6 @@
-import { officialPluginIcon } from '@flowx/client-modules/ui'
+import { h, officialPluginIcon } from '@flowx/client-modules/ui'
 
-export function recommendations(h, logo, select, signal) {
+export function recommendations(logo, select, signal) {
   let items = []
   let index = 0
   let queued

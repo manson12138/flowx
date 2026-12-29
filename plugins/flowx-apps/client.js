@@ -1,5 +1,5 @@
 import { apiRequest, el, groupBy, h, workflowImpact } from '@flowx/client-modules/ui'
-import { deviceCodeModal, remindToEnableWorkflows } from '@flowx/client-modules/modal'
+import { deviceCodeModal, pollAuthorization, remindToEnableWorkflows } from '@flowx/client-modules/modal'
 export const inject = ['slots', 'shell']
 
 const CSS = `
@@ -579,14 +579,11 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
     const hint = el('p', '', (url ? '请登录 ' : '请在系统默认浏览器中登录 ') + app.name
       + ' 并确认授权。完成后，连接状态会自动更新。')
     const actions = el('div', 'fx-apps-actions')
-    let cancel = false
-    let wake
+    const polling = new AbortController()
     cancelAuthorization = () => {
-      if (cancel) return
-      cancel = true
+      polling.abort()
       actions.replaceChildren()
       hint.textContent = '正在取消授权…'
-      wake?.()
     }
     actions.append(button('取消授权', '', cancelAuthorization))
     if (url) actions.append(externalLink(url, '前往授权', 'fx-btn fx-btn-primary'))
@@ -594,22 +591,12 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
     dialog.replaceChildren(title, hint, actions)
     if (owner.active) dialog.showModal()
     try {
-      while (!disposed) {
-        const { ok, result } = await post(app, 'authorization', { ticket, cancel })
-        if (!ok) throw new Error()
-        if (disposed) return
-        if (result.status !== 'pending') {
-          notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
-          await load({ connected: result.status === 'connected' ? app.id : undefined })
-          return result
-        }
-        if (!cancel) await new Promise(resolve => {
-          const timer = setTimeout(resolve, 1000)
-          wake = () => { clearTimeout(timer); resolve() }
-        })
-      }
+      const result = await pollAuthorization(app, ticket, polling.signal)
+      if (disposed) return
+      notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
+      await load({ connected: result.status === 'connected' ? app.id : undefined })
+      return result
     } finally {
-      if (disposed) post(app, 'authorization', { ticket, cancel: true }).catch(() => {})
       cancelAuthorization = null
       dialog.close()
       dialog.replaceChildren()

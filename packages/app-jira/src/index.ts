@@ -71,22 +71,32 @@ const jira = {
       return identify(fields.url, token, fields.account)
     },
   },
-  oauth: {
+} satisfies Connector
+
+function oauth(site?: string): OAuthMethod {
+  return {
+    issuer: site,
     clientIdEnv: 'FLOWX_JIRA_CLIENT_ID',
     clientSecretEnv: 'FLOWX_JIRA_CLIENT_SECRET',
     authorize({ clientId, redirectUri, state }) {
-      const url = new URL('https://auth.atlassian.com/authorize')
-      url.search = new URLSearchParams({
-        audience: 'api.atlassian.com', client_id: clientId, redirect_uri: redirectUri,
-        response_type: 'code', scope: 'read:jira-work read:jira-user write:jira-work offline_access', prompt: 'consent', state,
-      }).toString()
+      const url = new URL(site ? site + '/rest/oauth2/latest/authorize' : 'https://auth.atlassian.com/authorize')
+      const params = new URLSearchParams({
+        client_id: clientId, redirect_uri: redirectUri, response_type: 'code', state,
+        scope: site ? 'WRITE' : 'read:jira-work read:jira-user write:jira-work offline_access',
+      })
+      if (!site) {
+        params.set('audience', 'api.atlassian.com')
+        params.set('prompt', 'consent')
+      }
+      url.search = params.toString()
       return url
     },
     async exchange({ clientId, clientSecret, code, redirectUri }) {
       const token = await requestToken({
         grant_type: 'authorization_code', client_id: clientId, client_secret: clientSecret,
         code, redirect_uri: redirectUri,
-      })
+      }, site)
+      if (site) return { ...token, ...await identify(site, token.accessToken), writableResourceIds: [site] }
       const response = await fetch('https://api.atlassian.com/oauth/token/accessible-resources', {
         headers: { authorization: 'Bearer ' + token.accessToken, accept: 'application/json' },
         redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -107,54 +117,26 @@ const jira = {
       }
     },
     async refresh({ clientId, clientSecret, connection }) {
-      const token = await requestToken({
+      const params: Record<string, string> = {
         grant_type: 'refresh_token', client_id: clientId, client_secret: clientSecret,
         refresh_token: connection.refreshToken!,
-      })
-      return { ...connection, ...token }
-    },
-  },
-} satisfies Connector
-
-function dataCenter(site: string): OAuthMethod {
-  return {
-    issuer: site,
-    clientIdEnv: 'FLOWX_JIRA_CLIENT_ID',
-    clientSecretEnv: 'FLOWX_JIRA_CLIENT_SECRET',
-    authorize({ clientId, redirectUri, state }) {
-      const url = new URL(site + '/rest/oauth2/latest/authorize')
-      url.search = new URLSearchParams({
-        client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'WRITE', state,
-      }).toString()
-      return url
-    },
-    async exchange({ clientId, clientSecret, code, redirectUri }) {
-      const token = await requestToken({
-        grant_type: 'authorization_code', client_id: clientId, client_secret: clientSecret,
-        code, redirect_uri: redirectUri,
-      }, site)
-      return { ...token, ...await identify(site, token.accessToken), writableResourceIds: [site] }
-    },
-    async refresh({ clientId, clientSecret, connection }) {
-      const token = await requestToken({
-        grant_type: 'refresh_token', client_id: clientId, client_secret: clientSecret,
-        refresh_token: connection.refreshToken!, redirect_uri: connection.redirectUri,
-      }, site)
-      return { ...connection, ...token }
+      }
+      if (site) params.redirect_uri = connection.redirectUri
+      return { ...connection, ...await requestToken(params, site) }
     },
   }
 }
 
 export function apply(ctx: Context, raw?: unknown) {
   const config = (raw ?? {}) as { dataDir: string; callbackPort?: number; allowToken?: boolean; baseUrl?: string }
-  const oauth = config.baseUrl === undefined ? jira.oauth : dataCenter(validateSite(config.baseUrl))
+  const site = config.baseUrl === undefined ? undefined : validateSite(config.baseUrl)
   // A configured issuer must not implicitly enable a user-selected token destination.
   const fallback = config.baseUrl === undefined && config.allowToken === undefined
   ctx.provide('jira', jiraService(ctx))
   const directory = registerProjects(ctx, config.dataDir, {
     ...jira,
     token: fallback ? { ...jira.token, onlyWithoutOAuth: true } : config.allowToken === true ? jira.token : undefined,
-    oauth: { ...oauth, callbackPort: config.callbackPort ?? 18782 },
+    oauth: { ...oauth(site), callbackPort: config.callbackPort ?? 18782 },
   }, { ...projects, options })
   if (ctx.nodes) {
     registerCatalogNodes(ctx, directory, true)

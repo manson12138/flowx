@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, extname, join } from 'node:path'
+import { extname, join } from 'node:path'
 import { probePlugin, validatePluginDirectory } from '@flowx/host'
-import { isNewer, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, registrations, validVersion } from '@flowx/plugin-manager'
+import { isNewer, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, pluginFiles, registrations, stageFile, validVersion } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { parseIndex, type Listing } from './catalog.ts'
 import { imageTypes } from './repository.ts'
@@ -27,25 +27,13 @@ function accept(part: string) {
 }
 
 export function readSource(dir: string) {
-  const files: File[] = []
-  let size = 0
-  function visit(root: string, prefix: string) {
-    if (!lstatSync(root).isDirectory()) invalid('必须选择普通插件文件夹')
-    for (const name of readdirSync(root).sort()) {
-      if (!accept(name)) continue
-      const path = prefix + name
-      const file = join(root, name)
-      const stat = lstatSync(file)
-      if (stat.isDirectory()) visit(file, path + '/')
-      else {
-        if (!stat.isFile()) invalid('不能提交链接或特殊文件：' + path)
-        if ((size += stat.size) > MAX_UPLOAD_BYTES || files.length >= MAX_UPLOAD_FILES) invalid('插件限 4000 个文件、32 MiB')
-        files.push({ path, data: readFileSync(file) })
-      }
-    }
+  try {
+    return [...pluginFiles(dir, accept)]
+  } catch (error) {
+    if (error instanceof HttpError) throw error
+    if ((error as NodeJS.ErrnoException).code) invalid('无法读取插件文件，请检查目录和访问权限')
+    invalid((error as Error).message)
   }
-  visit(dir, '')
-  return files
 }
 
 export function metadata(input: Partial<Metadata>): Metadata {
@@ -82,9 +70,7 @@ export function inspectFiles(input: File[], systems: string[], strict = false) {
       seen.add(key)
       if ((size += data.length) > MAX_UPLOAD_BYTES || files.length >= MAX_UPLOAD_FILES) invalid('插件限 4000 个文件、32 MiB')
       if (secret.test(data.toString())) invalid('文件中可能包含密钥，请检查：' + path)
-      const dest = join(root, path)
-      mkdirSync(dirname(dest), { recursive: true })
-      writeFileSync(dest, data, { flag: 'wx' })
+      stageFile(root, file)
       files.push(file)
     }
     const manifest = validatePluginDirectory(root)
@@ -211,11 +197,7 @@ export async function publicationFiles(snapshot: Snapshot, previous: string, tre
 export async function syntaxCheck(snapshot: Snapshot) {
   const root = mkdtempSync(join(tmpdir(), 'flowx-syntax-'))
   try {
-    for (const { path, data } of snapshot.files) {
-      const dest = join(root, path)
-      mkdirSync(dirname(dest), { recursive: true })
-      writeFileSync(dest, data, { flag: 'wx' })
-    }
+    for (const file of snapshot.files) stageFile(root, file)
     const report = await probePlugin(root, 'check')
     if (!report.ok) invalid('入口语法或模块检查失败：' + report.error)
   } finally { rmSync(root, { recursive: true, force: true }) }

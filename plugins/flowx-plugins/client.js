@@ -2,7 +2,7 @@ import { confirmModal, remindToEnableWorkflows } from '@flowx/client-modules/mod
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { approveInstall, summary } from './client.modules/approval.js'
 import { css } from './client.modules/style.js'
-import { h, apiRequest, pluginUploadLimit, officialPluginIcon, setChildren, workflowImpact } from '@flowx/client-modules/ui'
+import { h, apiRequest, pluginUpload, pluginUploadLimit, officialPluginIcon, setChildren, workflowImpact } from '@flowx/client-modules/ui'
 import { icon } from './client.modules/ui.js'
 import { details, installedOwner, policyLabels, status, viewFacts } from './client.modules/details.js'
 
@@ -176,8 +176,8 @@ function render() {
   view.request = new AbortController()
   const notice = state.busy ? { kind: 'info', message: state.busy } : state.notice
   view.marketView = marketOpen && !state.loading ? view.marketplace({
-    h, icon, apiRequest, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
-    refreshPlugins: refreshInstalled, scrollContainer: root, readFileBase64, page: view.page,
+    icon, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
+    refreshPlugins: refreshInstalled, scrollContainer: root, page: view.page,
   }) : null
   const content = marketOpen ? view.marketView?.node
     : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal, view.ctx) : installPage()
@@ -249,19 +249,6 @@ async function loadPlugins() {
   }
 }
 
-function readFileBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const text = String(reader.result || '')
-      const comma = text.indexOf(',')
-      resolve(comma >= 0 ? text.slice(comma + 1) : text)
-    }
-    reader.onerror = () => reject(reader.error || new Error(`读取文件失败：${file.name}`))
-    reader.readAsDataURL(file)
-  })
-}
-
 async function installed(result) {
   if (view) {
     view.marketOpen = false
@@ -307,19 +294,11 @@ function installFolder(fileList) {
   const files = [...(fileList || [])]
   if (files.length === 0) return
   return install('local', '上传文件夹 · ' + (files[0].webkitRelativePath || files[0].name).split('/')[0], async () => {
-    let total = 0
-    const payload = []
-    for (const file of files) {
-      total += file.size
-      if (total > pluginUploadLimit.bytes || files.length > pluginUploadLimit.files) {
-        throw new Error(pluginUploadLimit.label + '，可改用主机路径或 Git 仓库安装')
-      }
-      payload.push({
-        path: file.webkitRelativePath || file.name,
-        contentBase64: await readFileBase64(file),
-      })
-    }
-    return { files: payload }
+    const hint = '，可改用主机路径或 Git 仓库安装'
+    if (files.length > pluginUploadLimit.files) throw new Error(pluginUploadLimit.label + hint)
+    const upload = pluginUpload(hint)
+    for (const file of files) await upload.add(file.webkitRelativePath || file.name, file)
+    return { files: upload.files }
   })
 }
 

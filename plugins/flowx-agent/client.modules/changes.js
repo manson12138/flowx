@@ -79,16 +79,13 @@ function Preview({ id, file, chat, turn, index, close }) {
         close()
       }
     }
-    document.addEventListener('keydown', dismiss)
-    document.addEventListener('pointerdown', dismiss, true)
-    list.addEventListener('scroll', close)
-    window.addEventListener('resize', close)
-    return () => {
-      document.removeEventListener('keydown', dismiss)
-      document.removeEventListener('pointerdown', dismiss, true)
-      list.removeEventListener('scroll', close)
-      window.removeEventListener('resize', close)
-    }
+    const controller = new window.AbortController()
+    const { signal } = controller
+    document.addEventListener('keydown', dismiss, { signal })
+    document.addEventListener('pointerdown', dismiss, { capture: true, signal })
+    list.addEventListener('scroll', close, { signal })
+    window.addEventListener('resize', close, { signal })
+    return () => controller.abort()
   }, [])
   return h('div', { id, ref, popover: 'manual', className: 'ag-diff', role: 'region', 'aria-label': file.path },
     h('div', { className: 'ag-diff-head' }, h('span', null, file.path), stats(file)),

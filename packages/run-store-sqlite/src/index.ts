@@ -8,6 +8,14 @@ import {
   type FlowxDatabase,
 } from '@flowx/sqlite'
 
+// Both projections seek the tail for status without decoding any step payloads.
+function runWindow(definitionId?: string) {
+  return `FROM run_events first JOIN run_events last ON last.run_id=first.run_id
+    AND last.seq=(SELECT max(seq) FROM run_events WHERE run_id=first.run_id)
+    WHERE first.type='run/created'
+    ${definitionId === undefined ? '' : "AND json_extract(first.data,'$.definitionId')=?"}`
+}
+
 export class SqliteRunStore implements RunStore {
   private readonly db: FlowxDatabase
   private readonly insertNext: ReturnType<FlowxDatabase['prepare']>
@@ -47,6 +55,20 @@ export class SqliteRunStore implements RunStore {
     return { runId, seq, ts, type: event.type, data: event.data }
   }
 
+  append(runId: string, events: NewJournalEvent[]): JournalEvent[] {
+    if (!events.length) return []
+    return withTransaction(this.db, () => {
+      const tail = this.db.prepare('SELECT MAX(seq) AS seq FROM run_events WHERE run_id=?').get(runId)
+      let seq = Number(tail?.seq ?? 0)
+      const insert = this.db.prepare('INSERT INTO run_events (run_id, seq, ts, type, data) VALUES (?, ?, ?, ?, ?)')
+      return events.map(({ type, data }) => {
+        const ts = nowIso()
+        insert.run(runId, ++seq, ts, type, JSON.stringify(data))
+        return { runId, seq, ts, type, data }
+      })
+    })
+  }
+
   findWaitRun(waitId: string): string | undefined {
     const row = this.db.prepare(`SELECT run_id FROM run_events
       WHERE type='step/waiting' AND json_extract(data,'$.waitId')=? LIMIT 1`).get(waitId)
@@ -67,10 +89,7 @@ export class SqliteRunStore implements RunStore {
         (SELECT json_extract(step.data, '$.callIndex') FROM run_events step
           WHERE step.run_id=first.run_id AND step.type GLOB 'step/*'
           ORDER BY step.seq DESC LIMIT 1) AS calls
-      FROM run_events first JOIN run_events last ON last.run_id=first.run_id
-        AND last.seq=(SELECT max(seq) FROM run_events WHERE run_id=first.run_id)
-      WHERE first.type='run/created'
-        ${definitionId === undefined ? '' : "AND json_extract(first.data,'$.definitionId')=?"}
+      ${runWindow(definitionId)}
     `).all(...(definitionId === undefined ? [] : [definitionId]))
     return rows.map(row => {
       const source = row.source && JSON.parse(String(row.source))
@@ -85,47 +104,19 @@ export class SqliteRunStore implements RunStore {
 
   recentRuns(limit: number, definitionId?: string): RecentRun[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new RangeError('Invalid run window')
-    // A single driver only leaves a wait via wait/resolved or cancellation.
-    // A retry timer or interruption is also represented by the tail event.
-    // The tail of a valid journal therefore determines its current status.
-    const sql = `SELECT run_id, ts, CASE WHEN json_type(data,'$.definitionId')='text'
-        THEN substr(json_extract(data,'$.definitionId'),1,128) END AS workflow
-      FROM run_events WHERE type='run/created'
-      ${definitionId === undefined ? '' : "AND json_extract(data,'$.definitionId')=?"}
-      ORDER BY ts DESC, rowid DESC LIMIT ?`
-    const rows = this.db.prepare(sql).all(...(definitionId === undefined ? [limit] : [definitionId, limit]))
-    const tail = this.db.prepare('SELECT type, ts FROM run_events WHERE run_id=? ORDER BY seq DESC LIMIT 1')
-    return rows.map(row => {
-      const last = tail.get(row.run_id)!
-      return {
-        runId: String(row.run_id),
-        definitionId: row.workflow === null ? null : String(row.workflow),
-        status: statusFromTail(String(last.type)),
-        createdAt: String(row.ts), updatedAt: String(last.ts),
-      }
-    })
-  }
-
-  append(runId: string, events: NewJournalEvent[]): JournalEvent[] {
-    if (events.length === 0) return []
-    return withTransaction(this.db, () => {
-      const maxRow = this.db
-        .prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM run_events WHERE run_id = ?')
-        .get(runId) as { seq?: number } | undefined
-      let seq = Number(maxRow?.seq ?? 0)
-      const insert = this.db.prepare(
-        'INSERT INTO run_events (run_id, seq, ts, type, data) VALUES (?, ?, ?, ?, ?)',
-      )
-      const appended: JournalEvent[] = []
-      for (const event of events) {
-        seq += 1
-        const ts = nowIso()
-        const serialized = JSON.stringify(event.data)
-        insert.run(runId, seq, ts, event.type, serialized)
-        appended.push({ runId, seq, ts, type: event.type, data: event.data })
-      }
-      return appended
-    })
+    const rows = this.db.prepare(`
+      SELECT first.run_id, first.ts AS created, last.ts AS updated, last.type,
+        CASE WHEN json_type(first.data,'$.definitionId')='text'
+          THEN substr(json_extract(first.data,'$.definitionId'),1,128) END AS workflow
+      ${runWindow(definitionId)}
+      ORDER BY first.ts DESC, first.rowid DESC LIMIT ?
+    `).all(...(definitionId === undefined ? [limit] : [definitionId, limit]))
+    return rows.map(row => ({
+      runId: String(row.run_id),
+      definitionId: row.workflow === null ? null : String(row.workflow),
+      status: statusFromTail(String(row.type)),
+      createdAt: String(row.created), updatedAt: String(row.updated),
+    }))
   }
 
   read(runId: string): JournalEvent[] {

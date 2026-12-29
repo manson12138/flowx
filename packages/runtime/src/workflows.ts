@@ -41,6 +41,11 @@ import type {
 
 class StopDrive extends Error {}
 
+interface Driver {
+  again: boolean
+  controller?: AbortController
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -98,10 +103,8 @@ export class RuntimeService implements WorkflowsService {
   private readonly journal: RunJournal
   private readonly definitions: DefinitionsService
   private readonly nodes: NodesService
-  // Presence means a driver owns the run. True queues one additional pass.
-  private readonly drives = new Map<string, boolean>()
+  private readonly drives = new Map<string, Driver>()
   private readonly idleWaiters = new Set<() => void>()
-  private readonly abortControllers = new Map<string, AbortController>()
   private readonly retryTimers = new Map<string, NodeJS.Timeout>()
   private shuttingDown = false
 
@@ -127,16 +130,16 @@ export class RuntimeService implements WorkflowsService {
     if (!record) throw new FlowxError('UPSTREAM_UNAVAILABLE', '找不到来源运行的画布版本')
     // Reuse the last occurrence in a loop. A run stopped just before this
     // step (including a template error) may also supply its entire prefix.
-    const occurrence = [...source.calls.values()].findLast(call =>
-      (call.latest.data.graph as GraphCallInfo | undefined)?.nodeId === nodeId)
+    const occurrence = [...source.calls].findLast(([, event]) =>
+      (event.data.graph as GraphCallInfo | undefined)?.nodeId === nodeId)
     const upstream = restoreGraphUpstream(graph, nodeId, {
       graph: this.loadDefinition(record).graph,
       input: source.input,
       target: source.target,
       upstream: source.upstream,
-      prefixLength: occurrence ? occurrence.callIndex - 1 : source.calls.size,
+      prefixLength: occurrence ? occurrence[0] - 1 : source.calls.size,
       read(index, type, info) {
-        const event = source.calls.get(index)?.latest
+        const event = source.calls.get(index)
         if (!event?.data.graph || event.data.node !== type || canonicalJson(event.data.graph) !== canonicalJson(info)) {
           throw new FlowxError('UPSTREAM_UNAVAILABLE', '上游路径已变化，请先选择「运行到此节点」')
         }
@@ -199,7 +202,7 @@ export class RuntimeService implements WorkflowsService {
     if (!this.journal.append(runId, 0, { type: 'run/created', data })) {
       throw new FlowxError('RUN_ALREADY_EXISTS', `run "${runId}" already exists`)
     }
-    this.requestDrive(runId)
+    void this.requestDrive(runId)
     return { runId }
   }
 
@@ -241,12 +244,12 @@ export class RuntimeService implements WorkflowsService {
       )
     }
     const answer = JSON.parse(journalJson(parsedPayload, 'resume payload'))
-    const appended = this.journal.append(fold.runId, fold.events.at(-1)!.seq,
+    const appended = this.journal.append(fold.runId, fold.tail!.seq,
       { type: 'wait/resolved', data: { waitId, payload: answer, ...restrictions?.guardCommands && { guardCommands: true } } })
     if (!appended) {
       throw new FlowxError('WAIT_ALREADY_RESOLVED', `wait "${waitId}" is no longer open`)
     }
-    this.requestDrive(fold.runId)
+    void this.requestDrive(fold.runId)
     return { runId: fold.runId }
   }
 
@@ -257,7 +260,7 @@ export class RuntimeService implements WorkflowsService {
     const data = reason === undefined ? {} : { reason }
     if (this.journal.append(runId, events.at(-1)!.seq, { type: 'run/cancelled', data })) {
       this.clearRetry(runId)
-      this.abortControllers.get(runId)?.abort('cancelled')
+      this.drives.get(runId)?.controller?.abort('cancelled')
     }
   }
 
@@ -279,7 +282,7 @@ export class RuntimeService implements WorkflowsService {
     if (!this.journal.append(runId, seq, event)) {
       throw new FlowxError('INVALID_STATE', 'the interruption has changed')
     }
-    this.requestDrive(runId)
+    void this.requestDrive(runId)
   }
 
   async retry(runId: string, expected: { callIndex: number; attempt: number }, restrictions?: RunRestrictions): Promise<void> {
@@ -410,7 +413,7 @@ export class RuntimeService implements WorkflowsService {
   /** Schedule every run that can make progress after a host restart. */
   recover(): void {
     for (const { runId, status } of this.journal.recover()) {
-      if (status === 'running') this.requestDrive(runId)
+      if (status === 'running') void this.requestDrive(runId)
       if (status === 'retry_wait') this.armRetry(runId)
     }
   }
@@ -433,7 +436,7 @@ export class RuntimeService implements WorkflowsService {
       try {
         const appended = this.journal.append(runId, tail.seq,
           { type: 'run/retrying', data: { callIndex: tail.data.callIndex, attempt: tail.data.attempt } })
-        if (appended) this.requestDrive(runId)
+        if (appended) void this.requestDrive(runId)
       } catch (error) {
         this.errors.push({ runId, error })
         console.error(`[flowx] retry failed for run ${runId}:`, error)
@@ -445,8 +448,7 @@ export class RuntimeService implements WorkflowsService {
   shutdown(): void {
     this.shuttingDown = true
     for (const id of this.retryTimers.keys()) this.clearRetry(id)
-    for (const controller of this.abortControllers.values()) controller.abort('shutdown')
-    this.abortControllers.clear()
+    for (const drive of this.drives.values()) drive.controller?.abort('shutdown')
     for (const check of this.idleWaiters) check()
   }
 
@@ -475,25 +477,25 @@ export class RuntimeService implements WorkflowsService {
     if (fold && wait) return { fold, wait }
   }
 
-  private requestDrive(runId: string): void {
+  // A synchronous resume or retry queues one pass on the existing owner.
+  private async requestDrive(runId: string): Promise<void> {
     if (this.shuttingDown) return
-    if (this.drives.has(runId)) {
-      this.drives.set(runId, true)
+    const active = this.drives.get(runId)
+    if (active) {
+      active.again = true
       return
     }
-    void this.driveLoop(runId)
-  }
-
-  private async driveLoop(runId: string): Promise<void> {
+    const drive: Driver = { again: false }
+    this.drives.set(runId, drive)
     try {
       do {
-        this.drives.set(runId, false)
+        drive.again = false
         try {
-          await this.driveOnce(runId)
+          await this.driveOnce(runId, drive)
         } catch (error) {
           if (!(error instanceof StopDrive)) throw error
         }
-      } while (!this.shuttingDown && this.drives.get(runId))
+      } while (!this.shuttingDown && drive.again)
     } catch (error) {
       this.errors.push({ runId, error })
       console.error(`[flowx] drive failed for run ${runId}:`, error)
@@ -503,13 +505,13 @@ export class RuntimeService implements WorkflowsService {
     }
   }
 
-  private async driveOnce(runId: string): Promise<void> {
+  private async driveOnce(runId: string, drive: Driver): Promise<void> {
     const initialFold = this.readFold(runId)
     if (!initialFold || initialFold.status !== 'running') return
 
     // Any other writer (including a synchronous cancellation listener)
     // invalidates the cursor. A stale driver cannot publish a result.
-    const tail = initialFold.events.at(-1)!
+    const tail = initialFold.tail!
     let seq = tail.seq
     let stopped = false
     function stop(): never {
@@ -591,7 +593,7 @@ export class RuntimeService implements WorkflowsService {
         signal: controller.signal,
         idempotencyKey: `${runId}:${index}`,
         suspend: (payload: JsonValue): never => {
-          if (this.abortControllers.get(runId) !== controller) throw new StopDrive()
+          if (drive.controller !== controller) throw new StopDrive()
           const { payload: normalized, responseSchema } = prepareSuspension(node, payload)
           settle({
             type: 'step/waiting',
@@ -606,7 +608,7 @@ export class RuntimeService implements WorkflowsService {
 
       let result: unknown
       // A synchronous step/started listener can cancel or stop the host.
-      this.abortControllers.set(runId, controller)
+      drive.controller = controller
       try {
         startedSeq = append({
           type: 'step/started',
@@ -645,9 +647,7 @@ export class RuntimeService implements WorkflowsService {
         if (itemFailure) failedCallIndex = index
         throw deserializeError(serialized)
       } finally {
-        if (this.abortControllers.get(runId) === controller) {
-          this.abortControllers.delete(runId)
-        }
+        drive.controller = undefined
       }
 
       if (stopped || controller.signal.aborted || this.shuttingDown) throw new StopDrive()
@@ -677,7 +677,7 @@ export class RuntimeService implements WorkflowsService {
     ): Promise<unknown> => {
       if (this.shuttingDown) throw new StopDrive()
       const inputHash = sha256(journalJson(context ? { input: rawInput, context } : rawInput, 'ctx.call input'))
-      const record = initialFold.calls.get(index)?.latest
+      const record = initialFold.calls.get(index)
       if (record) {
         const { attempt } = record.data
         if (record.data.node !== name || record.data.inputHash !== inputHash ||
@@ -762,8 +762,8 @@ export class RuntimeService implements WorkflowsService {
           // A finished call must use the input mode it was hashed with, even
           // if the plugin was removed or has changed since it ran.
           const installed = this.nodes.get(name)
-          if (call && (!installed || call.latest.type !== 'step/started')) {
-            return call.history.some(event => event.data.graphContext === true)
+          if (call && (!installed || call.type !== 'step/started')) {
+            return initialFold.contextCalls.has(callIndex + 1)
           }
           return installed?.graphContext === true
         },

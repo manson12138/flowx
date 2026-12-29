@@ -630,7 +630,7 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
         if (dialog.open) dialog.close()
         const result = await deviceCodeModal(app, ctx.get('desktop'), lifetime.signal)
         if (disposed || result.status === 'cancelled') return
-        if (result.status !== 'connected') return notice(results.get(result.status) || results.get('invalid'), true)
+        if (result.status !== 'connected') return notice(result.message || results.get(result.status) || results.get('invalid'), true)
         notice(results.get('connected'))
         await load({ connected: app.id })
         remindAfterConnect(app, result)

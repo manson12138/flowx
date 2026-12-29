@@ -1,6 +1,6 @@
 import { el, h, scrollPane, themePalette } from '@flowx/client-modules/ui'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
-import { installNavTabs, installNavLayout } from './client.modules/nav.js'
+import { installNavTabs, installNavLayout, watchRunning } from './client.modules/nav.js'
 import { installTitleScroll } from './client.modules/title-scroll.js'
 import { installFonts } from './client.modules/fonts.js'
 import { storageSettings, storageStyles } from './client.modules/storage.js'
@@ -235,6 +235,12 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 }
 .fx-nav-item-icon { display: grid; place-items: center; height: 19px; font-size: 15px; }
 .fx-nav-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-nav-running {
+  position: absolute; top: 1px; right: 0; min-width: 15px; padding: 0 2px; border-radius: 99px;
+  background: var(--fx-blue); color: var(--fx-inverse); font-size: 10px; font-weight: 600;
+  line-height: 15px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.fx-nav-running.capped { top: 0; line-height: 13px; font-size: 9px; letter-spacing: -.4px; }
 .fx-nav-item:is(.active, :hover) { color: var(--fx-ink); }
 .fx-nav-item:not(.active):hover { background: var(--fx-hover); }
 .fx-nav-list:has(.fx-nav-overflow:not([hidden])), .fx-nav-list.reordering { z-index: 39; }
@@ -1958,6 +1964,7 @@ export function apply(ctx) {
       const icon = pageIcon(caller.pluginName, id, iconPath, textIcon)
       const unregister = views.declare(slot, meta.cache)
       pages.set(id, { id, label, icon, slot, order, sidebar: meta.sidebar === true })
+      if (caller.pluginName === 'flowx-agent' && id === 'agent') watchRunning(caller, id, 'runningChats', ' 个会话')
       caller.effect(() => () => {
         unregister()
         if (pages.get(id)?.slot === slot) pages.delete(id)
@@ -1991,6 +1998,7 @@ export function apply(ctx) {
       pages: () => [...pages.keys()],
     })
 
+    watchRunning(ctx, 'main', 'runningWorkflows', ' 个工作流实例')
     renderNav()
     renderMain()
     const off = ctx.slots.onChange((name) => {

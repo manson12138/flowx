@@ -50,8 +50,11 @@ export function requests(job?: Active) {
   return list
 }
 
-export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType<typeof eventStream>, blobs: () => BlobStore | undefined) {
+export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType<typeof eventStream>,
+  blobs: () => BlobStore | undefined, activityChanged: () => void) {
   const active = new Map<string, Active>()
+  // One job per chat. Queued jobs and direct deliveries don't run an Agent.
+  let runningChats = 0
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
   type Grants = Map<string, { provider: string; project: string; keys: Set<string> }>
   const grants: Grants = new Map()
@@ -166,12 +169,17 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           turn.status = 'running'
           flush(true)
         }
+        if (!options.direct) {
+          runningChats++
+          activityChanged()
+        }
         options.progress?.start(turn)
         void Promise.resolve().then(() => execute(turn, sink))
           .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
       },
       finish(error) {
         if (turn.status !== 'running' && turn.status !== 'queued') return
+        const counted = turn.status === 'running' && !options.direct
         options.progress?.stop()
         if (changes?.length) turn.changes = changes.map(({ path, added, removed }) => ({ path, added, removed }))
         turn.status = signal.aborted ? 'interrupted' : error ? 'failed' : 'completed'
@@ -188,6 +196,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         turn.steerImages = false
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
         active.delete(entry.id)
+        if (counted) {
+          runningChats--
+          activityChanged()
+        }
         flush(true, !!job.replacing)
         done.resolve()
         if (origin && active.size) dispatch(entry.project)
@@ -343,5 +355,5 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     return job
   }
 
-  return { active, enqueue, dispatchQueued, stopTurns, grants }
+  return { active, enqueue, dispatchQueued, stopTurns, grants, runningCount: () => runningChats }
 }

@@ -7,7 +7,7 @@ import type { AgentProvider, IssueLink } from '../packages/agent/src/provider.ts
 import { agentStore } from '../packages/agent/src/store.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
-import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const issue: IssueLink = { app: 'tapd', id: '19', kind: 'bug', site: '', project: '42', title: '无法登录' }
 
@@ -39,6 +39,60 @@ function register(h: TestHost, run: AgentProvider['run']) {
       modes: [{ id: 'default', policy: 'ask', name: 'Default' }], async models() { return [] }, run })
   } })
 }
+
+test('navigation streams running project, private channel and workflow chats independently of workflow runs', async t => {
+  const workflowDir = makeTempDir()
+  const provider = 'fixture'
+  writeSteps(workflowDir, 'work', ['agent.call', { provider, text: 'private task' }])
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent'] })
+  const { agents, workflows } = h.host.ctx
+  const project = agents.channelProjects()[0].id
+  const messagesDone = Promise.withResolvers<void>(), taskDone = Promise.withResolvers<void>()
+  register(h, ({ text }) => text === 'private task' ? taskDone.promise : messagesDone.promise)
+  const connect = (name: string) => {
+    const chat = agents.prepareChannel({ name, title: name, project, provider })()
+    const channel = agents.attachChannel(chat, new AbortController().signal, { async send() {} })
+    return { chat, channel }
+  }
+  const wx = connect('微信'), tg = connect('Telegram')
+  const url = h.base + '/flowx/client-events'
+  const stream = await openSse(url)
+  t.after(() => stream.close())
+  const check = async (runningChats: number, runningWorkflows: number) => {
+    const { data } = await stream.waitForEvent(e => e.event === 'activity', 'running counts')
+    assert.deepEqual(data, { activity: { runningChats, runningWorkflows } })
+  }
+  assert.deepEqual((await stream.waitForEvent(e => e.event === 'hello', 'idle')).data.activity,
+    { runningChats: 0, runningWorkflows: 0 })
+  // Direct delivery must not emit even a transient increment before the local chat starts.
+  await read(h, '/turns', { project, provider, chat: wx.chat, text: 'send as-is', direct: true })
+  await read(h, '/turns', { project, provider, text: 'local' })
+  await check(1, 0)
+  const messages = [wx, tg].map(({ channel }) => channel.receive({ id: '1', text: 'private' }))
+  await check(2, 0)
+  await check(3, 0)
+  await workflows.start('work', {})
+  await check(3, 1)
+  await check(4, 1)
+  const second = await workflows.start('work', {})
+  await check(4, 2)
+  await until(async () => (await read(h)).tasks.some((task: any) => task.status === 'queued'))
+  const other = await openSse(url)
+  t.after(() => other.close())
+  assert.deepEqual((await other.waitForEvent(e => e.event === 'hello', 'reconnect')).data.activity,
+    { runningChats: 4, runningWorkflows: 2 })
+  assert.match(await (await h.url('/')).text(), /"activity":\{"runningChats":4,"runningWorkflows":2\}/)
+  await workflows.cancel(second.runId)
+  await check(4, 1)
+  taskDone.resolve()
+  await check(3, 1)
+  await check(3, 0)
+  messagesDone.resolve()
+  await Promise.all(messages)
+  await check(2, 0)
+  await check(1, 0)
+  await check(0, 0)
+})
 
 test('Agent nodes without a project keep their own directories, sessions and queue history', async t => {
   const workflowDir = makeTempDir('unbound-agent-')
@@ -260,12 +314,15 @@ test('Workflow queue reserves chats, cancels pending calls, separates projects a
   const tasks = (await read(h)).tasks
   assert.deepEqual(entered, ['first', 'fourth'])
   assert.deepEqual(tasks.map((task: any) => task.status), ['running', 'queued', 'queued', 'running'])
+  assert.equal(agents.runningCount(), 2)
   assert.equal(agents.sessions({ project, provider: 'fixture', taskKey: 'second' })[0].running, true)
   cancel.abort()
   await assert.rejects(second)
+  assert.equal(agents.runningCount(), 2)
   assert.equal((await read(h, '/chats/' + tasks[1].chat)).turns[0].status, 'interrupted')
   gate.resolve()
   await Promise.all([first, third, fourth])
+  assert.equal(agents.runningCount(), 0)
   assert.deepEqual(entered, ['first', 'fourth', 'third'])
   const db = openFlowxDatabase(h.dataDir)
   db.prepare("UPDATE agent_turns SET status='queued' WHERE id=?").run(tasks[2].turn)

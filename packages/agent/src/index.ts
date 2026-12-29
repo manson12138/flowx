@@ -68,7 +68,8 @@ export function apply(ctx: Context, raw: unknown) {
   const attachments = attachmentStore(directory(dataDir))
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
-  const { active, enqueue, dispatchQueued, stopTurns, grants } = turnQueue(store, send, () => ctx.blobs)
+  const { active, enqueue, dispatchQueued, stopTurns, grants, runningCount } = turnQueue(
+    store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'))
   const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
   // Keep waiting workflow requests independent of the connector's lifetime.
   const approvals = new Map<string, Map<string, ChannelPrompt>>()
@@ -152,6 +153,7 @@ export function apply(ctx: Context, raw: unknown) {
   }
   const needsApproval = '请在此节点的权限模式中重新选择「完全访问」并手动确认'
   ctx.provide<AgentsService>('agents', {
+    runningCount,
     sessions,
     requiredApp: id => providers.get(id)?.provider.requiresApp,
     checkWorkflow(config, dynamic, location) {

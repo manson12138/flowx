@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mockEventSource, moduleUrl, setupClient } from './dom.ts'
+import { clientPlugin, mockEventSource, moduleUrl, setupClient } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
 const marketPlugins = ['flowx-marketplace', 'ui-plugins', 'ui-shell']
@@ -111,6 +111,44 @@ test('the shell shows focus indicators only for keyboard navigation, including t
   assert.ok(!keyboard())
   press(root, 'Tab')
   assert.ok(!keyboard())
+})
+
+test('running badges follow the shared stream without opening pages or moving the navigation', async t => {
+  const start = setupClient(t)
+  const sources = mockEventSource(t)
+  const shell = clientPlugin('ui-shell'), agent = clientPlugin('flowx-agent')
+  const kernel = await start([shell, agent], { lastPage: 'plugins' }, '/flowx/client-events')
+  assert.deepEqual(sources.map(source => source.url), ['/flowx/client-events'])
+  const update = (type: string, runningChats: number, runningWorkflows: number) =>
+    sources[0].emit(type, { activity: { runningChats, runningWorkflows } })
+  const badge = (id: string) => find(`[data-nav="${id}"] .fx-nav-running`)
+  const tab = button('[data-nav="agent"]')
+  const sidebar = find('.fx-page-sidebar')
+  tab.focus()
+  sidebar.scrollTop = 218
+  assert.equal(badge('agent'), null)
+  update('hello', 3, 1)
+  assert.equal(badge('agent').textContent, '3')
+  assert.equal(badge('agent').getAttribute('aria-label'), '3 个会话正在运行')
+  assert.equal(badge('main').textContent, '1')
+  assert.equal(window.getComputedStyle(badge('main')).position, 'absolute')
+  const previous = badge('main'), chats = badge('agent')
+  update('activity', 120, 1)
+  assert.equal(badge('main'), previous)
+  assert.equal(badge('agent'), chats)
+  assert.equal(badge('agent').textContent, '99+')
+  assert.equal(badge('agent').title, '120 个会话正在运行')
+  assert.equal(document.activeElement, tab)
+  assert.equal(find('.fx-page-sidebar'), sidebar)
+  assert.equal(sidebar.scrollTop, 218)
+  assert.equal(kernel.get('shell').activeView(), 'plugins')
+  await kernel.updateModules([shell])
+  update('activity', 1, 0)
+  await kernel.updateModules([shell, agent])
+  assert.equal(badge('agent').textContent, '1')
+  assert.equal(badge('main'), null)
+  update('hello', 0, 0)
+  assert.equal(find('.fx-nav-running'), null)
 })
 
 test('navigation moves one highlight, skips stale page updates and respects reduced motion', async t => {

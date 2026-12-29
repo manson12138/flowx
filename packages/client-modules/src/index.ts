@@ -32,6 +32,7 @@ interface BootManifest {
   plugins: ClientModuleRecord[]
   title: string
   events: string
+  activity?: { runningChats: number; runningWorkflows: number }
   splash?: { name: string; url: string }
 }
 
@@ -277,7 +278,17 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       lastPage: typeof lastPage === 'string' ? lastPage : undefined,
     }
   }
-  const send = eventStream(ctx, '/flowx/client-events', () => ({ plugins: modules.list(), preferences: preferences() }))
+  // Keep navigation current even when neither page is mounted. Only send counts.
+  const activity = () => ({
+    runningChats: ctx.agents?.runningCount() ?? 0,
+    runningWorkflows: ctx.workflows?.activity().running ?? 0,
+  })
+  const send = eventStream(ctx, '/flowx/client-events', () => ({
+    plugins: modules.list(), preferences: preferences(), activity: activity(),
+  }))
+  const sendActivity = () => send('activity', { activity: activity() })
+  ctx.on('flowx/activity-changed', sendActivity)
+  ctx.on('flowx/agent-activity-changed', sendActivity)
   ctx.on('flowx/client-invalidate', key => send('invalidate', { key }))
   ctx.effect(() => modules.subscribe(() => send('modules', { plugins: modules.list() })))
   ctx.effect(() => {
@@ -319,6 +330,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
 
   ctx.server.route('GET', '/', () => {
     const manifest = modules.bootManifest()
+    manifest.activity = activity()
     const value = manifest.splash && ctx.storage.get(encodeURIComponent(manifest.splash.name) + ':splash')
     return Result.html(shellHtml(manifest, preferences(), value), {
       headers: {

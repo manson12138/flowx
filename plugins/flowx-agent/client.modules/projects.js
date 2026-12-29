@@ -103,9 +103,14 @@ const projectChatLimit = 5
 export function Sidebar({ data, project, chatId, section, select, open, showQueue, shell, updateChat, visit }) {
   const spin = useMemo(() => progressMotion(visit), [visit])
   const [search, filter] = useState('')
-  const [fold, collapse] = useState({})
+  const [openProjects, setOpenProjects] = useState({})
   const [more, expand] = useState({})
   const [menu, setMenu] = useState(null)
+  function setProjectOpen(id, expanded) {
+    setOpenProjects(previous => ({ ...previous, [id]: expanded }))
+  }
+  // Remember the first selection just like an explicit expansion, including after async loading.
+  if (project?.id && !Object.hasOwn(openProjects, project.id)) setProjectOpen(project.id, true)
   function showMenu(e, chat) {
     e.preventDefault()
     const trigger = e.target.closest('button') || e.currentTarget.querySelector('.ag-label')
@@ -123,7 +128,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
   const groups = data.projects.map(p => {
     const current = project?.id === p.id
     const chats = data.chats.filter(c => c.project === p.id && (matches(p.name) || matches(c.title)))
-    const expanded = !!search || !(fold[p.id] ?? !current)
+    const expanded = !!search || openProjects[p.id] === true
     const showAll = !!search || !!more[p.id]
     return { p, current, chats, expanded, showAll }
   })
@@ -159,7 +164,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
         return h('div', { key: p.id, className: 'ag-group' },
           h('div', { className: 'ag-row' + (current && !chatId && section !== 'queue' ? ' selected' : '') },
             button(p.cwd, () => {
-              collapse({ ...fold, [p.id]: current && !chatId ? expanded : false })
+              setProjectOpen(p.id, current && !chatId ? !expanded : true)
               if (!current || chatId || section === 'queue') select(p.id)
             }, [icon(expanded ? 'open' : 'folder'), scrollTitle(p.name)], {
               className: 'ag-label', 'aria-expanded': !!expanded, title: undefined,
@@ -167,7 +172,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
               ref(node) { if (node) titleDetails.set(node, () => [['项目目录', p.cwd]]) },
             }),
             !p.self && button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
-            button('在 ' + p.name + ' 新建聊天', () => { collapse({ ...fold, [p.id]: false }); select(p.id) },
+            button('在 ' + p.name + ' 新建聊天', () => { setProjectOpen(p.id, true); select(p.id) },
               icon('new', 15), { className: 'ag-hover' })),
           chats.length > 0 && h(Reveal, { open: expanded }, () => h('div', { className: 'ag-nested' },
             chats.slice(0, projectChatLimit).map(row('project')),

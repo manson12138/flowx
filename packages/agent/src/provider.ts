@@ -300,6 +300,7 @@ export interface ChannelWorkflowMessage {
 }
 
 export interface AgentsService {
+  runningCount(): number
   register(provider: AgentProvider): Disposer
   requiredApp(provider: string): string | undefined
   checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>, location?: NodeLocation): string | undefined

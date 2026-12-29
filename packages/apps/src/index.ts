@@ -21,6 +21,8 @@ interface Grant {
 
 export interface OAuthGrant extends Grant {
   accessToken: string
+  /** Connector-private metadata encrypted with the device grant. */
+  deviceFields?: Record<string, string>
   writableResourceIds?: string[]
   refreshToken?: string
   expiresAt: number
@@ -115,16 +117,26 @@ export interface OAuthMethod {
   refresh?(input: { clientId: string; clientSecret: string; connection: OAuthConnection }): Promise<OAuthConnection>
 }
 
-export interface DeviceMethod {
+interface DeviceSession {
+  expires: number
+  wait(): Promise<OAuthGrant | undefined>
+}
+
+interface DeviceProvider {
   clientId: string
   issuer: string
-  start(signal: AbortSignal): Promise<{
-    url: URL; userCode: string; expires: number
-    wait(): Promise<OAuthGrant | undefined>
-  }>
   refresh(connection: OAuthConnection): Promise<OAuthGrant>
   probe(connection: OAuthConnection): Promise<void>
 }
+
+export type DeviceMethod = DeviceProvider & ({
+  nativeHint?: never
+  start(signal: AbortSignal): Promise<DeviceSession & { url: URL; userCode: string }>
+} | {
+  /** Local-only. The connector launches its own trusted client on the host. */
+  nativeHint: string
+  start(signal: AbortSignal, previous?: OAuthConnection): Promise<DeviceSession>
+})
 
 export interface AppsService {
   register(connector: Connector, clearData?: () => void): Disposer
@@ -155,7 +167,7 @@ interface Registration {
   owner: string
   credentials?: OAuthClient
   tokenMethod?: TokenMethod
-  receipt?: { ticket: string; status: Outcome }
+  receipt?: { ticket: string; status: Outcome; message?: string }
   probeFailed?: boolean
   subscription?: SubscriptionCache
   bindingEpoch?: symbol
@@ -214,7 +226,7 @@ function matches(current: Connection | undefined, grant: Connection) {
 
 // An app has at most one interactive authorization. Drop its identity before
 // closing resources, so a late callback cannot affect the next attempt.
-function finish(app: Registration, status: Outcome = 'invalid') {
+function finish(app: Registration, status: Outcome = 'invalid', message?: string) {
   const pending = app.pending
   if (!pending) return
   app.pending = undefined
@@ -222,7 +234,7 @@ function finish(app: Registration, status: Outcome = 'invalid') {
   if (pending.method === 'qr') {
     if (status !== 'connected') pending.controller.abort()
   } else {
-    app.receipt = { ticket: pending.ticket, status }
+    app.receipt = { ticket: pending.ticket, status, message }
     if (pending.method === 'device') pending.controller.abort()
     else pending.close?.()
   }
@@ -526,6 +538,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const meta = {
         id, name, description, category, view, icon: `/api/apps/${id}/icon`, oauth: !!app.credentials || !!app.connector.device,
         device: app.connector.device && true,
+        nativeHint: app.connector.device?.nativeHint,
         qr: app.connector.qr && true,
         scanHint: app.connector.qr?.hint, scanner: app.connector.qr?.scanner,
         scanEnvironment: app.connector.qr?.environment,
@@ -785,8 +798,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   post('connect', async (app, req) => {
     if (app.connector.local) return verifyLocal(app, true)
     const external = (req.body as { openBrowser?: boolean })?.openBrowser === true
-    if (external) checkBrowserLaunch(req)
     const device = app.connector.device
+    if (external || device?.nativeHint !== undefined) checkBrowserLaunch(req)
     if (device) {
       const pending = begin<DeviceAttempt>(app, { method: 'device', ticket: random(), controller: new AbortController() })
       app.receipt = undefined
@@ -794,13 +807,24 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         if (!req.response.writableFinished && app.pending === pending) finish(app, 'cancelled')
       }, { once: true })
       try {
-        const login = await device.start(pending.controller.signal)
-        pending.controller.signal.throwIfAborted()
-        if (login.url.protocol !== 'https:') throw new Error()
-        if (external) {
-          await openBrowser(login.url)
-          pending.controller.signal.throwIfAborted()
+        const { signal } = pending.controller
+        let login: DeviceSession
+        let url: string | undefined, userCode: string | undefined
+        if (device.nativeHint !== undefined) {
+          const saved = store.read(app.owner)
+          const previous = saved?.method === 'oauth' && saved.issuer === device.issuer &&
+            saved.clientId === device.clientId ? saved : undefined
+          login = await device.start(signal, previous)
+        } else {
+          const code = await device.start(signal)
+          signal.throwIfAborted()
+          if (code.url.protocol !== 'https:') throw new Error()
+          if (external) await openBrowser(code.url)
+          else url = code.url.href
+          userCode = code.userCode
+          login = code
         }
+        signal.throwIfAborted()
         pending.timer = setTimeout(() => {
           if (app.pending === pending) finish(app)
         }, login.expires * 1000).unref()
@@ -808,12 +832,15 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
           if (app.pending !== pending) return
           if (grant) replace(app, { ...grant, method: 'oauth', issuer: device.issuer, clientId: device.clientId, redirectUri: '' })
           finish(app, grant ? 'connected' : 'cancelled')
-        }).catch(() => { if (app.pending === pending) finish(app, 'failed') })
+        }).catch(error => {
+          if (app.pending === pending) finish(app, 'failed',
+            device.nativeHint && error instanceof HttpError ? error.message : undefined)
+        })
         req.response.setHeader('cache-control', 'no-store')
-        return { ticket: pending.ticket, url: external ? undefined : login.url.href, userCode: login.userCode }
+        return { ticket: pending.ticket, url, userCode }
       } catch (error) {
         if (app.pending === pending) finish(app, 'failed')
-        if (error instanceof HttpError && error.code === 'BROWSER_FAILED') throw error
+        if (error instanceof HttpError && (device.nativeHint || error.code === 'BROWSER_FAILED')) throw error
         throw new HttpError(502, 'DEVICE_FAILED', '无法获取设备授权码，请检查网络并重新连接')
       }
     }
@@ -865,8 +892,9 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (body.cancel !== true) return { status: 'pending' }
       finish(app, 'cancelled')
     }
-    const status = ticket && app.receipt?.ticket === ticket ? app.receipt.status : 'invalid'
-    return { status, ...status === 'connected' && reconnectionNotice(app) }
+    const receipt = ticket && app.receipt?.ticket === ticket ? app.receipt : undefined
+    const status = receipt?.status ?? 'invalid'
+    return { status, message: receipt?.message, ...status === 'connected' && reconnectionNotice(app) }
   })
 
   // Explicit publicOrigin deployments and connectors without a dedicated

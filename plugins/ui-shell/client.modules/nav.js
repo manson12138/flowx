@@ -1,6 +1,25 @@
 import { h } from '@flowx/client-modules/ui'
 import { navIcon } from './icons.js'
 
+export function watchRunning(ctx, id, field, unit) {
+  const badge = h('span', { class: 'fx-nav-running', role: 'status' })
+  let count = 0
+  function update(activity) {
+    const next = activity?.[field] ?? 0
+    if (count === next) return
+    const visible = count > 0
+    count = next
+    if (!count) return ctx.shell.setPageBadge(id, null)
+    badge.title = count + unit + '正在运行'
+    badge.setAttribute('aria-label', badge.title)
+    badge.classList.toggle('capped', count > 99)
+    badge.textContent = count > 99 ? '99+' : String(count)
+    if (!visible) ctx.shell.setPageBadge(id, badge)
+  }
+  update(ctx.manifest.activity)
+  ctx.on('activity', update)
+}
+
 export function installNavTabs(list, size, gap, select, onReorder) {
   const pitch = size + gap
   const more = h('button', {

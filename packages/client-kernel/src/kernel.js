@@ -565,6 +565,10 @@ class ClientKernel {
       const onSnapshot = (event) => {
         try {
           const data = JSON.parse(event.data)
+          if (data.activity) {
+            this.manifest.activity = data.activity
+            this.emit('activity', data.activity)
+          }
           if (event.type === 'hello' || event.type === 'invalidate') this.emit('invalidate', data.key)
           if (data.preferences) this.manifest.preferences = data.preferences
           if (data.preferences || data.plugin) this.emit('storage', data)
@@ -577,7 +581,7 @@ class ClientKernel {
           console.error('[flowx client] invalid client-modules event:', error)
         }
       }
-      for (const type of ['hello', 'invalidate', 'storage', 'modules']) source.addEventListener(type, onSnapshot)
+      for (const type of ['hello', 'activity', 'invalidate', 'storage', 'modules']) source.addEventListener(type, onSnapshot)
     } catch (error) {
       console.error('[flowx client] cannot watch client modules:', error)
     }

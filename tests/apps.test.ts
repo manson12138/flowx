@@ -197,6 +197,81 @@ test('replacing a pending scan with OAuth rejects the late grant without consumi
   assert.equal((await h.host.ctx.apps.connection('mixed'))?.label, 'current')
 })
 
+test('native device authorization keeps private credentials on the host and rejects late approvals', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
+  const grant = {
+    accessToken: 'private-token', deviceFields: { secret: 'private-client' },
+    label: 'Signed in', resourceIds: ['account'], expiresAt: Date.now() + 3600_000,
+  }
+  const approvals: Array<ReturnType<typeof Promise.withResolvers<typeof grant>>> = []
+  const previous: (string | undefined)[] = []
+  const signals: AbortSignal[] = []
+  const open = t.mock.method(childProcess, 'execFile', () => assert.fail('unexpected browser'))
+  h.host.ctx.plugin({ name: 'native-test', inject: ['apps'], apply(ctx) {
+    ctx.apps.register({
+      id: 'native', name: 'Native', view: 'native', category: 'test', description: '',
+      device: {
+        clientId: 'test', issuer: 'https://example.org', nativeHint: '请在本机应用中确认',
+        async start(signal, old) {
+          signals.push(signal)
+          previous.push(old?.deviceFields?.secret)
+          const approval = Promise.withResolvers<typeof grant>()
+          approvals.push(approval)
+          return { expires: 60, wait: () => approval.promise }
+        },
+        async refresh(current) { return current },
+        async probe() {},
+      },
+    })
+  } })
+  const path = '/api/apps/native/'
+  const start = async () => {
+    const result = await (await h.url(path + 'connect', { ...post, body: { openBrowser: true } })).json()
+    assert.deepEqual(Object.keys(result), ['ticket'])
+    return result.ticket
+  }
+  const status = async (ticket: string, cancel = false) =>
+    (await (await h.url(path + 'authorization', { ...post, body: { ticket, cancel } })).json()).status
+  assert.equal((await h.url(path + 'connect', { ...post, headers: { ...post.headers, origin: 'https://other.example' } })).status, 403)
+  assert.equal((await h.url(path + 'scan', post)).status, 409)
+  const first = await start()
+  assert.equal(await status(first), 'pending')
+  const second = await start()
+  assert.equal(signals[0].aborted, true)
+  approvals[0].resolve(grant)
+  assert.equal(await status(first), 'invalid')
+  assert.equal(await h.host.ctx.apps.connection('native'), undefined)
+  approvals[1].resolve(grant)
+  assert.equal(await status(second), 'connected')
+  const apps = await (await h.url('/api/apps')).json()
+  assert.equal(apps[0].nativeHint, '请在本机应用中确认')
+  assert.doesNotMatch(JSON.stringify(apps), /private-|deviceFields|accessToken/)
+  const third = await start()
+  assert.deepEqual(previous, [undefined, undefined, 'private-client'])
+  assert.equal(await status(third, true), 'cancelled')
+  assert.equal(signals[2].aborted, true)
+  approvals[2].resolve({ ...grant, label: 'late' })
+  assert.equal((await h.host.ctx.apps.connection('native'))?.label, 'Signed in')
+  assert.equal(open.mock.callCount(), 0)
+})
+
+test('native device authorization refuses a public deployment even without openBrowser', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'],
+    plugins: { 'flowx-apps': { publicOrigin: 'https://example.org' } } })
+  h.host.ctx.plugin({ name: 'native-test', inject: ['apps'], apply(ctx) {
+    ctx.apps.register({
+      id: 'native', name: 'Native', view: 'native', category: 'test', description: '',
+      device: {
+        clientId: 'test', issuer: 'https://example.org', nativeHint: '等待授权',
+        async start() { throw Error('unexpected launch') },
+        async refresh(current) { return current },
+        async probe() {},
+      },
+    })
+  } })
+  assert.equal((await h.url('/api/apps/native/connect', post)).status, 403)
+})
+
 test('Private Apps distribution supplies credentials without user setup and isolates issuers', async t => {
   credentials(t, false)
   const dir = makeTempDir('apps-release-')

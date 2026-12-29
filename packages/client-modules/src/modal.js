@@ -117,9 +117,9 @@ export function copyModal(owner, text, title = '复制内容') {
 
 // Reserve the tab in the click handler, before the device-code request can
 // consume the browser's user activation. Desktop launches via the local host.
-export async function deviceCodeModal({ id, name }, desktop, signal) {
+export async function deviceCodeModal({ id, name, nativeHint }, desktop, signal) {
   signal.throwIfAborted()
-  const tab = desktop ? null : window.open('about:blank', '_blank')
+  const tab = desktop || nativeHint ? null : window.open('about:blank', '_blank')
   if (tab) tab.opener = null
   const connecting = new AbortController()
   const post = (action, body, signal) => apiRequest('/apps/' + id + '/' + action, {
@@ -134,10 +134,10 @@ export async function deviceCodeModal({ id, name }, desktop, signal) {
     wake?.()
   }
   const title = 'fx-device-' + ++nextId
-  const hint = h('p', { id: title + '-hint', role: 'status', text: '正在获取一次性代码…' })
-  const code = h('code', { text: '····-····' })
-  const copy = h('button', { type: 'button', class: 'fx-btn', disabled: true, text: '复制代码' })
-  const dialog = h('dialog', { class: 'fx-modal fx-device', 'aria-labelledby': title, 'aria-describedby': hint.id,
+  const hint = h('p', { id: title + '-hint', role: 'status', text: nativeHint || '正在获取一次性代码…' })
+  const code = !nativeHint && h('code', { text: '····-····' })
+  const copy = !nativeHint && h('button', { type: 'button', class: 'fx-btn', disabled: true, text: '复制代码' })
+  const dialog = h('dialog', { class: nativeHint ? 'fx-modal' : 'fx-modal fx-device', 'aria-labelledby': title, 'aria-describedby': hint.id,
     onCancel: event => { event.preventDefault(); cancel() } },
     h('h2', { id: title, text: '连接 ' + name }), hint, code,
     h('footer', {}, h('button', { type: 'button', class: 'fx-btn', text: '取消授权', onClick: cancel }), copy))
@@ -145,9 +145,9 @@ export async function deviceCodeModal({ id, name }, desktop, signal) {
   dialog.showModal()
   signal.addEventListener('abort', cancel, { once: true })
   try {
-    const login = await post('connect', desktop ? { openBrowser: true } : {}, connecting.signal)
+    const login = await post('connect', desktop && !nativeHint ? { openBrowser: true } : {}, connecting.signal)
     ticket = login.ticket
-    if (!cancelled) {
+    if (!cancelled && !nativeHint) {
       if (tab && !tab.closed) {
         tab.location.replace(login.url)
         navigated = true

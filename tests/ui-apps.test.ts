@@ -136,6 +136,44 @@ test('GitHub opens a tab on click and displays only the copyable device code and
   assert.equal(root.scrollTop, 128)
 })
 
+test('native device authorization shows the local hint and cancel action without opening a tab or asking for a code', async t => {
+  const start = appsClient(t)
+  Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: { page: 'apps' } })
+  const open = t.mock.method(window, 'open', () => null)
+  const nativeHint = '请在本机应用中确认'
+  let cancelled = false
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/api/apps/native/connect') {
+      assert.deepEqual(JSON.parse(String(init.body)), {})
+      return Response.json({ ticket: 'private-ticket' })
+    }
+    if (path === '/api/apps/native/authorization') {
+      const body = JSON.parse(String(init.body))
+      assert.equal(body.ticket, 'private-ticket')
+      cancelled = body.cancel
+      return Response.json({ status: cancelled ? 'cancelled' : 'pending' })
+    }
+    return Response.json([{ id: 'native', name: 'Native', category: 'Test', icon: '/api/apps/native/icon',
+      status: 'disconnected', oauth: true, device: true, nativeHint, view: 'github' }])
+  })
+  await start(['flowx-app-github', 'flowx-apps', 'ui-shell'])
+  await flush()
+  const root = find('.fx-apps')
+  root.scrollTop = 110
+  find('.fx-apps-connect').click()
+  await flush()
+  const dialog = find('dialog[open]')
+  assert.equal(dialog.querySelector('p')?.textContent, nativeHint)
+  assert.equal(dialog.querySelector('a,code,input,img'), null)
+  assert.doesNotMatch(dialog.textContent, /private-ticket|扫码|浏览器/)
+  find('dialog[open] button').click()
+  await flush()
+  assert.equal(cancelled, true)
+  assert.equal(open.mock.callCount(), 0)
+  assert.equal(document.querySelector('dialog[open]'), null)
+  assert.equal(root.scrollTop, 110)
+})
+
 test('desktop GitHub cancels a pending device request and completes a fresh login without a popup', async t => {
   const start = appsClient(t)
   Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: { page: 'apps' } })

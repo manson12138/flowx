@@ -242,7 +242,7 @@
 | POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。GitHub 设备 OAuth 返回 `url`、`userCode` 和 `ticket`。回调式 OAuth 返回 `url` 和查询用的 `ticket`。本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，GitHub 返回 `userCode` 和 `ticket`，回调式 OAuth 只返回 `ticket`。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1`。声明 `nativeHint` 的设备连接器只允许本机调用 connect，返回 `ticket`，由主机唤起客户端。授权失败时可返回可展示的 `message` |
 | GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |
 | POST | `/api/apps/:id/disconnect-preview` | 只读预览将关闭画布自动触发的工作流。返回 `{ workflows: [{ id, title }], fingerprint }`，没有受影响的工作流时返回空列表。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效。可传 `{ confirmation: fingerprint }` 核对预览。若列表已变化，返回 409 `APP_WORKFLOWS_CHANGED` 并保留连接。需 `X-Flowx-Apps: 1` |
@@ -255,7 +255,7 @@ AI 订阅的 `details` 和 `quotas` 按绑定共享 30 秒缓存。默认不传�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/flowx/client-events` | SSE：`hello` 和 `modules` 事件携带当前客户端插件清单 `{ plugins: [{ name, url, rev }] }` |
+| GET | `/flowx/client-events` | SSE：`hello` 和 `modules` 事件携带当前客户端插件清单 `{ plugins: [{ name, url, rev }] }`。`hello` 和 `activity` 事件携带 `{ activity: { runningChats, runningWorkflows } }`，分别表示正在运行的 Agent 会话数和工作流执行数 |
 | GET | `/flowx/client/:name.js?rev=...` | 按名称读取当前入口，多文件插件以 307 重定向到带版本的路径 |
 | GET | `/flowx/client/:name/:rev/*` | 当前版本的入口及子模块，旧版本或未发布的文件返回 404 |
 | GET | `/flowx/vendor/dropdown.js` | 首方视图共用的单选下拉框模块 |
